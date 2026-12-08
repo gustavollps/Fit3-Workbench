@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <attr name="accentColor" format="color" />
+    <attr name="accentTextColor" format="color" />
+    <attr name="onAccentColor" format="color" />
+</resources>

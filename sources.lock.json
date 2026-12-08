@@ -1,0 +1,30 @@
+{
+  "reviewed_at": "2026-11-23",
+  "sources": [
+    {
+      "name": "fit3-toolkit",
+      "url": "https://github.com/yksen/fit3-toolkit",
+      "commit": "c9ecea8a3278553c3e768d648dc090fc4725de4f",
+      "license": "Apache-2.0",
+      "use": "Pinned build SDK; no Samsung firmware distributed"
+    },
+    {
+      "name": "Fit3-App",
+      "url": "https://github.com/yuriyurin/Fit3-App",
+      "commit": "1ac39f063fe5d0bcae72c71acf40d40218752365",
+      "license": "GPL-3.0 (see upstream LICENSE for exact grant)",
+      "use": "Research only; no source copied"
+    },
+    {
+      "name": "fit3-flasher",
+      "url": "https://github.com/yuriyurin/fit3-flasher",
+      "commit": "588454f473254aac814fe53ee79709d8516c9e33",
+      "license": "No LICENSE file found; research only, no source copied",
+      "use": "Read-only recovery/package research; no tooling or stock package redistributed"
+    }
+  ],
+  "community_stock_aza3": {
+    "sha256": "25e692badec82afe111c517c19c5dbdb1d28c8558c2b027143c43f5c8d05998a",
+    "verification": "Computed against upstream fit3-flasher firmware/stock-aza3.bin; matches its validation-worker.js reference. Samsung provenance/signature and actual device compatibility NOT established."
+  }
+}

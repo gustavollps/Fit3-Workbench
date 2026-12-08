@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Installation only: no app launch, UI navigation, settings changes or diagnostics.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+serial=
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -s|--serial) [[ $# -ge 2 && -n "$2" ]] || { echo 'A device serial is required.' >&2; exit 2; }; serial=$2; shift 2 ;;
+    -h|--help) echo 'usage: scripts/install-companion -s SERIAL'; echo 'Rebuilds and verifies all bundled .f3x apps and the companion APK before installing it.'; echo 'For later individual updates, see docs/install.md#private-band-app-updates.'; exit 0 ;;
+    *) echo 'usage: scripts/install-companion -s SERIAL' >&2; exit 2 ;;
+  esac
+done
+[[ -n "$serial" ]] || { echo 'usage: scripts/install-companion -s SERIAL' >&2; exit 2; }
+echo 'Rebuilding all bundled .f3x apps and verifying the companion APK before installation.'
+scripts/build-personal-apk --no-cloud-secret
+apk=.cache/tuya-direct/personal-debug-no-secret.apk
+python3 scripts/verify-f3x-bundle.py "$apk"
+exec adb -s "$serial" install -r "$apk"

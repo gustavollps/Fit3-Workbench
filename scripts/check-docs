@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Documentation checks for this checkout.
+
+1. Every relative Markdown link resolves to a file, and a #section anchor to a heading in it.
+2. Every backticked `name.md` in a doc names an existing doc (relative to the file, docs/ or the repo).
+3. Every doc under docs/ is linked from the index docs/README.md.
+
+Run from anywhere: scripts/check-docs. Exit 1 lists every problem.
+"""
+import re
+import sys
+from pathlib import Path
+from urllib.parse import unquote
+
+ROOT = Path(__file__).resolve().parent.parent
+SKIP = {".git", ".cache", ".research", "build", "node_modules", ".codex-attachments", ".gradle"}
+LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+TICK = re.compile(r"`([A-Za-z0-9_./-]+\.md)(?:#[^`]*)?`")
+FENCE = re.compile(r"^```.*?^```", re.S | re.M)
+CODE = re.compile(r"`[^`\n]*`")
+# Backticked names that are not docs of this repo: the fit3-toolkit's own docs (.research/fit3-toolkit/docs) and
+# standard community files that may be referenced as conventions.
+EXTERNAL = {"protocol.md", "f3x.md", "details.md", "howto.md", "docs/howto.md", "firmware.md", "docs/replies.md",
+            "SECURITY.md", "CONTRIBUTING.md"}
+
+
+def docs():
+    for p in sorted(ROOT.rglob("*.md")):
+        rel = p.relative_to(ROOT)
+        if any(part in SKIP for part in rel.parts) or rel.parts[:3] == ("android", "app", "build"):
+            continue
+        yield p
+
+
+def slug(heading):
+    """GitHub's anchor for a heading: lower case, punctuation dropped, spaces to hyphens."""
+    h = re.sub(r"[`*]", "", heading.strip().lower())
+    h = re.sub(r"[^\w\- ]", "", h)
+    return h.replace(" ", "-")
+
+
+def anchors(path, cache={}):
+    if path not in cache:
+        text = FENCE.sub("", path.read_text(encoding="utf-8"))
+        seen, out = {}, set()
+        for m in re.finditer(r"^#{1,6}\s+(.+?)\s*#*\s*$", text, re.M):
+            s = slug(m.group(1)); n = seen.get(s, 0); seen[s] = n + 1
+            out.add(s if n == 0 else "%s-%d" % (s, n))
+        out.update(re.findall(r"<a\s+(?:id|name)=\"([^\"]+)\"", text))
+        cache[path] = out
+    return cache[path]
+
+
+def main():
+    problems = []
+    all_docs = list(docs())
+    for p in all_docs:
+        rel = p.relative_to(ROOT)
+        text = FENCE.sub("", p.read_text(encoding="utf-8"))
+        for target in LINK.findall(CODE.sub("", text)):
+            target = unquote(target)
+            if re.match(r"[a-z]+:", target) or target.startswith("mailto:"):
+                continue
+            file_part, _, anchor = target.partition("#")
+            dest = (p.parent / file_part).resolve() if file_part else p
+            if not dest.exists():
+                problems.append("%s: broken link %s" % (rel, target)); continue
+            if anchor and dest.suffix == ".md" and anchor not in anchors(dest):
+                problems.append("%s: no section #%s in %s" % (rel, anchor, dest.relative_to(ROOT)))
+        for name in set(TICK.findall(text)) - EXTERNAL:
+            if not any((base / name).exists() for base in (p.parent, ROOT / "docs", ROOT)):
+                problems.append("%s: `%s` names no existing doc" % (rel, name))
+    index = ROOT / "docs" / "README.md"
+    if not index.exists():
+        problems.append("docs/README.md (the index) is missing")
+    else:
+        linked = {(index.parent / unquote(t).partition("#")[0]).resolve() for t in LINK.findall(CODE.sub("", index.read_text(encoding="utf-8")))}
+        for p in all_docs:
+            if p.is_relative_to(ROOT / "docs") and p != index and p.resolve() not in linked:
+                problems.append("%s: not listed in docs/README.md" % p.relative_to(ROOT))
+    for line in problems:
+        print(line)
+    print("check-docs: %d problem(s) in %d docs" % (len(problems), len(all_docs)))
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

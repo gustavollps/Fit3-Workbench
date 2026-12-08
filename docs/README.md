@@ -1,0 +1,8 @@
+# Documentation index
+
+- [To-do lists and band sync](todo-sync.md): local editing, reminders, permissions, transfer and limits.
+- [Visual catalog](catalog/index.html): emulator previews and feature descriptions. Screens may show earlier versions.
+- [Controller protocol](../protocol/README.md): home control wire contract.
+- [Emulator startup notes](../watch/emu_startup.md): firmware emulator implementation notes.
+
+The root README covers build and installation. Edit each topic in its owning document; run `scripts/check-docs` and `scripts/catalog-readme --check` after documentation changes. Catalog data lives in the HTML and generates the README showcase.

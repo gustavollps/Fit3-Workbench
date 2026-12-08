@@ -1,0 +1,36 @@
+<resources>
+    <string name="notes_delete">Delete</string>
+    <string name="lists_title">Lists</string>
+    <string name="lists_new">New list</string>
+    <string name="lists_empty">To-do and shopping lists will appear here.</string>
+    <string name="lists_name_hint">List name</string>
+    <string name="lists_rename">Rename list</string>
+    <string name="lists_delete">Delete list</string>
+    <string name="lists_delete_confirm">Delete the list "%1$s" and all its items? This cannot be undone.</string>
+    <plurals name="lists_open"><item quantity="one">%d to do</item><item quantity="other">%d to do</item></plurals>
+    <plurals name="lists_done"><item quantity="one">%d done</item><item quantity="other">%d done</item></plurals>
+    <string name="lists_add_hint">Add an item</string>
+    <string name="lists_add">Add</string>
+    <string name="lists_items_empty">This list is empty.</string>
+    <string name="lists_all_done">Everything is done.</string>
+    <string name="lists_to_do">To do</string>
+    <string name="lists_completed">Completed (%1$d)</string>
+    <string name="lists_clear_done">Delete completed items</string>
+    <plurals name="lists_clear_confirm"><item quantity="one">Delete %d completed item?</item><item quantity="other">Delete %d completed items?</item></plurals>
+    <string name="lists_mark_done">Mark done</string>
+    <string name="lists_due">Due %1$s</string>
+    <string name="lists_overdue">%1$s, overdue</string>
+    <string name="lists_reminder_at">Reminder %1$s</string>
+    <string name="lists_item_hint">Item</string>
+    <string name="lists_no_due">No due date</string>
+    <string name="lists_no_reminder">No reminder</string>
+    <string name="lists_set_due">Set due date</string>
+    <string name="lists_set_reminder">Set reminder</string>
+    <string name="lists_clear">Clear</string>
+    <string name="lists_save">Save</string>
+    <string name="lists_reminder_past">Pick a reminder time in the future.</string>
+    <string name="lists_reminder_channel">List reminders</string>
+    <string name="lists_reminder_title">Reminder</string>
+    <string name="lists_reminder_locked">A list item is due. Unlock to see it.</string>
+    <string name="nav_back">Back</string>
+</resources>

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export LOCAL_UID="$(id -u)" LOCAL_GID="$(id -g)"
+mkdir -p .cache/home .cache/gradle
+exec docker compose run --rm --no-deps dev "$@"

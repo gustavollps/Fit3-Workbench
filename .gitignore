@@ -1,0 +1,21 @@
+.research/
+.cache/
+build/
+**/build/
+**/.gradle/
+**/.cxx/
+**/local.properties
+.env
+/.local-provenance.json
+*.jks
+*.keystore
+*.hprof
+__pycache__/
+*.pyc
+
+# Kotlin compiler project state
+/android/.kotlin/
+
+# Band apps bundled into the companion (scripts/bundle-f3x)
+/android/app/build-f3x/
+/build/f3x-stage/

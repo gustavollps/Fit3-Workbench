@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# This script never invokes host adb. Both APKs are unprovisioned emulator-only builds.
+container=fit3-home-control-emulator
+serial=emulator-5554
+out=/workspace/.cache/ping-harness-build/app
+mkdir -p build/evidence
+echo 'REQUIRED before every install: rebuild ALL bundled .f3x apps and verify the companion APK.'
+scripts/bundle-f3x
+scripts/dev env -u FIT3_PROVISION_DIR gradle -p android --no-daemon --max-workers=2 --offline   -Pfit3HarnessBuildDir="$out" testDebugUnitTest assembleDebug assembleDebugAndroidTest
+python3 scripts/verify-f3x-bundle.py .cache/ping-harness-build/app/outputs/apk/debug/app-debug.apk
+if docker container inspect "$container" >/dev/null 2>&1; then
+  echo 'Refusing to reuse an existing emulator container; stop it explicitly first' >&2
+  exit 2
+fi
+state="$(mktemp -d .cache/ping-harness-XXXXXX)"
+export FIT3_EMULATOR_STATE_DIR="$state"
+scripts/android-emulator start
+cleanup() {
+  code=$?
+  docker exec "$container" /sdk/platform-tools/adb -s "$serial" emu kill >/dev/null 2>&1 || true
+  timeout 20 docker wait "$container" >/dev/null 2>&1 || true
+  docker logs "$container" > build/evidence/android-safe-ping-emulator.log 2>&1 || true
+  docker inspect -f '{{json .State}}' "$container" > build/evidence/android-safe-ping-emulator-state.json || true
+  scripts/android-emulator stop >/dev/null || true
+  # Delete only this run's newly allocated test state; never shared preview/phone state.
+  docker run --rm --network none --entrypoint /bin/sh -v "$PWD/$state:/test-state" fit3-home-control-emulator:local -c 'rm -rf /test-state/avd /test-state/home' || true
+  rmdir "$state" || true
+  exit "$code"
+}
+trap cleanup EXIT
+# All device actions are inside this dedicated network-isolated container and exact serial.
+[[ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$container")" == none ]]
+adb() { docker exec "$container" /sdk/platform-tools/adb -s "$serial" "$@"; }
+timeout 180 docker exec "$container" /sdk/platform-tools/adb -s "$serial" wait-for-device
+timeout 180 docker exec "$container" python3 /workspace/scripts/wait-android-boot.py
+adb install -r "$out/outputs/apk/debug/app-debug.apk"
+adb install -r "$out/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+adb shell pm grant dev.fit3.home android.permission.POST_NOTIFICATIONS
+timeout 90 docker exec "$container" /sdk/platform-tools/adb -s "$serial" shell am instrument -w -r -e emulatorOnly true dev.fit3.home.test/dev.fit3.home.SafePingInstrumentation   > build/evidence/android-safe-ping.txt
+cat build/evidence/android-safe-ping.txt
+rg -q 'SAFE_PING_HARNESS_PASS 8 tests' build/evidence/android-safe-ping.txt
+rg -q 'INSTRUMENTATION_CODE: -1' build/evidence/android-safe-ping.txt
+! rg -q 'SAFE_PING_HARNESS_FAIL' build/evidence/android-safe-ping.txt

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "${HOME}" "${GRADLE_USER_HOME}"
+if [[ ! -e "${GRADLE_USER_HOME}/.fit3-seed-v1" ]]; then
+  cp -a /opt/gradle-seed/. "${GRADLE_USER_HOME}/"
+  touch "${GRADLE_USER_HOME}/.fit3-seed-v1"
+fi
+exec "$@"

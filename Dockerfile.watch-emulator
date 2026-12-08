@@ -1,0 +1,2 @@
+FROM fit3-home-control-dev:local
+RUN pip3 install --no-cache-dir unicorn==2.1.4 capstone==5.0.6

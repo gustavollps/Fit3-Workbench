@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Personal APK for direct Tuya cloud control. Never prints config contents.
+#   scripts/build-personal-apk                    -> .cache/tuya-direct/personal-debug.apk (bundles the Tuya secret)
+#   scripts/build-personal-apk --no-cloud-secret  -> .cache/tuya-direct/personal-debug-no-secret.apk (same app, no asset;
+#                                                    for updates once the config was imported into encrypted storage)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+secret=1
+case "${1:-}" in
+  "") ;;
+  --no-cloud-secret) secret=0 ;;
+  *) echo "usage: $0 [--no-cloud-secret]" >&2; exit 2 ;;
+esac
+echo 'Rebuilding all bundled .f3x apps and verifying them in the companion APK.'
+scripts/bundle-f3x
+umask 077
+mkdir -p .cache/tuya-direct
+chmod 700 .cache/tuya-direct
+# Separate ignored build directory so secret-bearing intermediates never land in android/app/build.
+build=/workspace/.cache/tuya-direct/gradle-build
+asset_dir=.cache/tuya-direct/android-asset
+asset=assets/fit3_tuya_cloud.json
+if [[ "$secret" == 1 ]]; then
+  trap 'rm -rf "$asset_dir"' EXIT
+  scripts/dev python3 scripts/prepare-personal-apk.py
+  scripts/dev env FIT3_PROVISION_DIR=/workspace/$asset_dir gradle -p android --no-daemon --max-workers=2 --offline \
+    -Pfit3HarnessBuildDir="$build" testDebugUnitTest assembleDebug
+  out=.cache/tuya-direct/personal-debug.apk
+else
+  scripts/dev env -u FIT3_PROVISION_DIR gradle -p android --no-daemon --max-workers=2 --offline \
+    -Pfit3HarnessBuildDir="$build" testDebugUnitTest assembleDebug
+  out=.cache/tuya-direct/personal-debug-no-secret.apk
+fi
+cp ".cache/tuya-direct/gradle-build/outputs/apk/debug/app-debug.apk" "$out"
+chmod 600 "$out"
+# grep -c reads all input (grep -q could SIGPIPE unzip and fail the pipeline under pipefail).
+present="$(unzip -Z1 "$out" | grep -cxF "$asset" || true)"
+if [[ "$present" != "$secret" ]]; then
+  rm -f "$out"
+  echo "Cloud asset presence does not match the requested variant; APK removed" >&2
+  exit 1
+fi
+if ! python3 scripts/verify-f3x-bundle.py "$out"; then
+  rm -f "$out"
+  exit 1
+fi
+if [[ "$secret" == 1 ]]; then
+  printf '%s\n' "Private APK: $out (bundles the Tuya cloud secret, which can control the whole Tuya account; do not publish)"
+else
+  printf '%s\n' "Personal APK without the cloud asset: $out (uses the config already imported on the phone)"
+fi

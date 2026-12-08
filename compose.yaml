@@ -1,0 +1,14 @@
+services:
+  dev:
+    image: fit3-home-control-dev:local
+    build: .
+    working_dir: /workspace
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+    environment:
+      HOME: /workspace/.cache/home
+      JAVA_TOOL_OPTIONS: -Duser.home=/workspace/.cache/home
+      ANDROID_USER_HOME: /workspace/.cache/android
+      GRADLE_USER_HOME: /workspace/.cache/gradle
+    volumes:
+      - .:/workspace
+    init: true

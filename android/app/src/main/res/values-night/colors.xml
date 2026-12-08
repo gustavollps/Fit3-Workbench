@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="background">#000000</color>
+    <color name="surface">#222222</color>
+    <color name="surface_raised">#383838</color>
+    <color name="border">#222222</color>
+    <color name="border_strong">#454545</color>
+    <color name="text">#F7F7F7</color>
+    <color name="text_secondary">#AAAAAA</color>
+    <color name="danger">#FFB9B9</color>
+    <color name="success">#A8D9B3</color>
+    <color name="ripple">#33FFFFFF</color>
+    <color name="nav_pill">#171717</color>
+</resources>

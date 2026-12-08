@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd /workspace
+python3 -m unittest discover -s scripts/tests -v
+python3 scripts/check-docs
+python3 scripts/catalog-readme --check
+make -C watch test
+python3 watch/build.py --toolkit /opt/fit3-toolkit --out build/watch/home_controls.f3x
+gradle -p android --no-daemon --max-workers=2 --offline testDebugUnitTest assembleDebug

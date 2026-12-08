@@ -1,0 +1,58 @@
+--- a/watch/build.py	2026-12-10 14:11:06.149221639 -0300
++++ b/watch/build.py	2026-12-10 14:11:06.162115603 -0300
+@@ -24,6 +24,7 @@
+ parser.add_argument("--flag-probe-out", type=Path, default=Path("build/watch/flag_probe.f3x"))
+ parser.add_argument("--list-probe-out", type=Path, default=Path("build/watch/list_probe.f3x"))
+ parser.add_argument("--space-probe-out", type=Path, default=Path("build/watch/space_probe.f3x"))
++parser.add_argument("--opus-bench-out", type=Path, default=Path("build/watch/opus_bench.f3x"))
+ parser.add_argument("--flag-arm-out", type=Path, default=Path("build/watch/flag_arm.f3x"))
+ parser.add_argument("--gps-pin-check-out", type=Path, default=Path("build/watch/gps_pin_check.f3x"))
+ parser.add_argument("--photo-out", type=Path, default=Path("build/watch/photo_app.f3x"))
+@@ -37,7 +38,7 @@
+     "notice_dump": "notice_dump_out", "shortcuts": "shortcuts_out", "gps_pin_test": "gps_pin_test_out",
+     "tick_test": "tick_test_out", "tick_fault": "tick_fault_out", "flag_probe": "flag_probe_out",
+     "list_probe": "list_probe_out", "space_probe": "space_probe_out", "flag_arm": "flag_arm_out",
+-    "gps_pin_check": "gps_pin_check_out", "photo_app": "photo_out", "music_app": "music_out",
++    "gps_pin_check": "gps_pin_check_out", "photo_app": "photo_out", "music_app": "music_out", "opus_bench": "opus_bench_out",
+ }
+ parser.add_argument("--only", choices=APP_OUTPUTS, help="build only this app (use the bundle filename stem)")
+ parser.add_argument("--single-out", type=Path, help="output path for --only")
+@@ -283,6 +284,18 @@
+     space_probe = Path(__file__).resolve().parent / "space_probe.c"
+     subprocess.run(["python3", "-I", str(builder), str(space_probe), str(args.space_probe_out.resolve()), "--name", "Space probe", "--icon", str(icon)], check=True)
+     subprocess.run(["python3", "-I", str(builder), "--check", str(args.space_probe_out.resolve())], check=True)
++# Opus bench (diagnostic, docs/music-opus.md "Other codecs"): decodes a clip with the libopus plugin and times it. Icon and recipe as in watch/codec-study/build_bench.py.
++if not args.only or args.only == "opus_bench":
++    icon = args.opus_bench_out.resolve().with_suffix(".png")
++    d = IconDraw()
++    d.ellipse((0, 0, 63, 63), fill=(120, 60, 170))
++    d.ellipse((14, 18, 50, 54), outline=(255, 255, 255), width=5)
++    d.rectangle((28, 8, 36, 14), fill=(255, 255, 255))
++    d.line((32, 36, 32, 25), fill=(255, 255, 255), width=4); d.line((32, 36, 41, 31), fill=(255, 255, 255), width=4)
++    d.save(icon)
++    bench = Path(__file__).resolve().parent / "codec-study" / "opusbench_app.c"
++    subprocess.run(["python3", "-I", str(builder), str(bench), str(args.opus_bench_out.resolve()), "--name", "Opus bench", "--icon", str(icon)], check=True)
++    subprocess.run(["python3", "-I", str(builder), "--check", str(args.opus_bench_out.resolve())], check=True)
+ # Flag arm test (diagnostic, writes ONE RAM word on a tap, docs/arming-flag.md section 5): the Flag probe flag in amber on a dark red chip.
+ if not args.only or args.only == "flag_arm":
+     icon = args.flag_arm_out.resolve().with_suffix(".png")
+--- a/scripts/bundle_f3x.py	2026-12-10 14:11:06.150284957 -0300
++++ b/scripts/bundle_f3x.py	2026-12-10 14:11:06.162164685 -0300
+@@ -22,7 +22,7 @@
+ # (file in stage, kind). The names come from the .f3x headers.
+ REPO_APPS = [("home_controls", "app"), ("map_app", "app"), ("todo", "app"), ("shortcuts", "app"), ("sets_timer", "app"), ("level", "app"), ("photo_app", "app"), ("music_app", "app"),
+              ("sensor_probe", "test"), ("step_probe", "test"), ("map_probe", "test"), ("notice_probe", "test"), ("notice_dump", "test"),
+-             ("gps_pin_test", "test"), ("tick_test", "test"), ("tick_fault", "test"), ("flag_probe", "test"), ("flag_arm", "test"), ("list_probe", "test"), ("space_probe", "app"), ("gps_pin_check", "test")]
++             ("gps_pin_test", "test"), ("tick_test", "test"), ("tick_fault", "test"), ("flag_probe", "test"), ("flag_arm", "test"), ("list_probe", "test"), ("space_probe", "app"), ("gps_pin_check", "test"), ("opus_bench", "test")]
+ TOOLKIT_APPS = ["counter", "dice", "tennis", "mars"]
+ 
+ 
+@@ -63,7 +63,7 @@
+         "--map-probe-out", files["map_probe"], "--map-app-out", files["map_app"], "--todo-out", files["todo"], "--notice-probe-out", files["notice_probe"],
+         "--notice-dump-out", files["notice_dump"], "--shortcuts-out", files["shortcuts"],
+         "--gps-pin-test-out", files["gps_pin_test"], "--tick-test-out", files["tick_test"], "--tick-fault-out", files["tick_fault"],
+-        "--flag-probe-out", files["flag_probe"], "--flag-arm-out", files["flag_arm"], "--list-probe-out", files["list_probe"], "--space-probe-out", files["space_probe"], "--gps-pin-check-out", files["gps_pin_check"], "--sets-out", files["sets_timer"], "--photo-out", files["photo_app"], "--music-out", files["music_app"])
++        "--flag-probe-out", files["flag_probe"], "--flag-arm-out", files["flag_arm"], "--list-probe-out", files["list_probe"], "--space-probe-out", files["space_probe"], "--gps-pin-check-out", files["gps_pin_check"], "--sets-out", files["sets_timer"], "--photo-out", files["photo_app"], "--music-out", files["music_app"], "--opus-bench-out", files["opus_bench"])
+     sources = [(n, k, files[n]) for n, k in REPO_APPS]
+     for a in TOOLKIT_APPS:
+         dest = stage / f"{a}.f3x"

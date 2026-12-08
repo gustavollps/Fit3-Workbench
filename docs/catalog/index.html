@@ -1,0 +1,973 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fit3 Workbench feature catalog</title>
+<!--
+  Core organizer of the feature catalog. The data below (#catalog-data) is the single source:
+  this page renders it, and scripts/catalog-readme renders only the compact README app showcase from it and checks that every image exists.
+  Edit the JSON, not the generated README section. Each app has a group; showcase selects one band image for the README. Images: img/band/<app>/ (firmware emulator, 256x402) and img/companion/ (Android emulator).
+-->
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#14181f;--mute:#5b6573;--line:#dde1e7;--accent:#0b6bcb;--chip:#e8f0fb;--fw:#fdeedd;--fwink:#8a4b00;--shot:#0d0f12}
+@media (prefers-color-scheme:dark){:root{--bg:#101318;--card:#181c23;--ink:#e8ebf0;--mute:#98a2b3;--line:#2a303a;--accent:#6aaeff;--chip:#1c2a3f;--fw:#3a2a14;--fwink:#f0b872;--shot:#000}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--accent)}
+header{padding:28px 16px 12px;max-width:1180px;margin:0 auto}
+h1{margin:0 0 4px;font-size:1.8rem}
+header p{margin:4px 0;color:var(--mute);max-width:70ch}
+nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
+nav .in{max-width:1180px;margin:0 auto;padding:8px 16px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+nav button,nav input{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:4px 12px}
+nav button[aria-pressed=true]{background:var(--accent);color:#fff;border-color:var(--accent)}
+nav input{min-width:12ch;flex:1;max-width:22ch;border-radius:8px}
+main{max-width:1180px;margin:0 auto;padding:12px 16px 64px}
+section.app,section.fw{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin:16px 0}
+section.app>h3,section.fw>h3{margin:0 0 2px;font-size:1.35rem;text-transform:none;letter-spacing:normal;color:var(--ink)}
+[id]{scroll-margin-top:8rem}
+.sub{color:var(--mute);margin:0 0 10px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.chip{background:var(--chip);border-radius:999px;padding:1px 10px;font-size:.82rem;text-decoration:none;color:var(--ink)}
+.chip.fw{background:var(--fw);color:var(--fwink)}
+.chip.state{border:1px solid var(--line);background:transparent;color:var(--mute)}
+h4{font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);margin:18px 0 6px}
+ul.feat{margin:6px 0 0;padding-left:1.2em}
+.gal{display:flex;gap:14px;overflow-x:auto;padding:4px 2px 10px;scroll-snap-type:x proximity}
+figure{margin:0;flex:0 0 auto;width:168px;scroll-snap-align:start}
+figure.wide{width:200px}
+figure button{display:block;width:100%;padding:0;border:0;background:none;cursor:zoom-in}
+figure img{display:block;width:100%;height:auto;background:var(--shot);border-radius:10px;border:1px solid var(--line)}
+figcaption{font-size:.8rem;color:var(--mute);margin-top:4px}
+.links a{margin-right:12px;font-size:.9rem}
+.none{color:var(--mute);font-style:italic;font-size:.9rem}
+dialog{border:0;border-radius:12px;padding:10px;max-width:92vw;background:var(--card);color:var(--ink)}
+dialog::backdrop{background:#000a}
+dialog img{max-height:84vh;max-width:88vw;display:block;margin:auto}
+dialog p{margin:6px 0 0;text-align:center}
+table{border-collapse:collapse;width:100%;font-size:.92rem}
+th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+footer{max-width:1180px;margin:0 auto;padding:0 16px 40px;color:var(--mute);font-size:.85rem}
+.group>h2,details.group>summary{font-size:1.5rem;margin:24px 0 8px;font-weight:700}
+details.group>summary h2{display:inline;font:inherit}
+details.group>summary{cursor:pointer}
+.hide{display:none!important}
+@media (max-width:520px){figure{width:140px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Fit3 Workbench feature catalog</h1>
+  <p>Explore the apps on your Galaxy Fit3 and the companion screens that configure them. Platform capabilities and developer tools are grouped separately below.</p>
+  <p id="stats"></p>
+  <p>For implementation contracts and development guidance, use the <a href="../README.md">documentation index</a>. Screens illustrate an earlier emulator build; behavior may differ from the current app.</p>
+</header>
+<nav><div class="in" id="filters"></div></nav>
+<main id="main"></main>
+<footer>Band screens are frames from the real firmware's LVGL renderer running in the emulator, not photos of a band: fonts differ slightly and animations are absent. Companion screens are the compiled APK on an API 35 emulator with no credentials. Optional test apps (probes, benches) are listed under Developer tools without screens.</footer>
+<dialog id="dlg" aria-label="Screen preview"><button type="button" id="close-dlg">Close</button><img alt=""><p></p></dialog>
+
+<script type="application/json" id="catalog-data">
+{
+ "firmware": [
+  {
+   "id": "hub",
+   "name": "Application Hub and app loader",
+   "purpose": "Replaces the World Clock app entry with an Application Hub that loads installable .f3x apps, so apps update without reflashing.",
+   "docs": []
+  },
+  {
+   "id": "bt",
+   "name": "Bluetooth access",
+   "purpose": "Keeps the band connectable and opens its serial service without the setup screen: the PC and companion connection used to install apps and recover firmware.",
+   "docs": []
+  },
+  {
+   "id": "tiles",
+   "name": "Five custom tile hosts",
+   "purpose": "Repurposes five stock tile descriptors (World Clock, Together, Stress, Steps, Food) to host chosen apps in the tile carousel.",
+   "docs": []
+  },
+  {
+   "id": "ring",
+   "name": "Carousel ring",
+   "purpose": "Joins the ends of the tile carousel so swiping wraps around.",
+   "docs": []
+  },
+  {
+   "id": "gpspin",
+   "name": "GPS watch-face pin",
+   "purpose": "Shows a pin on the watch face while the companion is transmitting GPS for the Map app.",
+   "docs": []
+  },
+  {
+   "id": "tilecap",
+   "name": "Tile capability response",
+   "purpose": "Lets the companion ask a package what tiles it supports before it writes the tile configuration.",
+   "docs": []
+  },
+  {
+   "id": "bigimg",
+   "name": "Larger app images",
+   "purpose": "Raises the loader's accepted app image size so larger apps (such as Shortcuts) fit.",
+   "docs": []
+  },
+  {
+   "id": "origtiles",
+   "name": "Original tiles",
+   "purpose": "Build option that restores four of the repurposed stock tiles where their original function is wanted.",
+   "optional": true,
+   "docs": []
+  },
+  {
+   "id": "musicnative",
+   "name": "Native Music control",
+   "purpose": "Build option that lets the stock Music controller, always-on page and tile show and control the band's player.",
+   "optional": true,
+   "docs": []
+  }
+ ],
+ "apps": [
+  {
+   "id": "music",
+   "name": "Music",
+   "summary": "Plays music stored on the band to Bluetooth earphones.",
+   "features": [
+    "Play music stored on the band to Bluetooth earphones, with transport and volume controls",
+    "Resident background player for listening while using other apps or with the screen off",
+    "Track browser and playlists",
+    "Live equalizer for Opus playback",
+    "Phone: import MP3, convert to Opus, manage the music library and send tracks to the band",
+    "Phone: choose earphones and manage songs and playlists on the band"
+   ],
+   "firmware": [
+    "hub",
+    "bt",
+    "musicnative"
+   ],
+   "band": [
+    {
+     "file": "01-now-playing.png",
+     "caption": "Now playing: Beta / Artist B, progress 0:00/0:00, Browse row, transport with pause highlighted."
+    },
+    {
+     "file": "02-paused.png",
+     "caption": "Alpha / Artist A paused (play button), Bluetooth, volume and menu buttons, Browse row."
+    },
+    {
+     "file": "03-equalizer-off.png",
+     "caption": "Equalizer screen with toggle off: five bands (31-500 Hz) with curve points, \"Opus playback only\"."
+    },
+    {
+     "file": "04-equalizer-on.png",
+     "caption": "Equalizer toggle on (blue); curve +6/0/-3/0/0 on the low bands."
+    },
+    {
+     "file": "05-equalizer-high-bands.png",
+     "caption": "Equalizer scrolled to high bands (1k-16k Hz), all flat at 0."
+    }
+   ],
+   "companion": [
+    {
+     "file": "46-music-tab.png",
+     "caption": "Music tab, empty: Earphones card, segmented Music library / On the band / Playlists, empty library."
+    },
+    {
+     "file": "47-music-add-options.png",
+     "caption": "Add menu expanded: Opus 96 kbps format selector, Add MP3."
+    },
+    {
+     "file": "49-music-library-track.png",
+     "caption": "Music library with one imported track (Conversion check, Opus 96 kbps)."
+    },
+    {
+     "file": "50-music-library-selected.png",
+     "caption": "Track selected: Send to band (1) / Remove (1) / Clear action bar."
+    },
+    {
+     "file": "53-music-earphones.png",
+     "caption": "Earphones card expanded: Paired devices, Scan for new devices, Bluetooth settings, Enter address."
+    }
+   ],
+   "docs": [],
+   "group": "apps",
+   "showcase": "01-now-playing.png"
+  },
+  {
+   "id": "app-hub",
+   "name": "App Hub",
+   "summary": "The launcher that replaces the World Clock entry: lists every installed app and opens it. The companion's Band apps card installs, reorders and removes apps.",
+   "features": [
+    "Applications list with icons, scrolling",
+    "Install, update, reorder and uninstall apps from the phone",
+    "Per-app versions and previews in the companion",
+    "Firmware flashing card (guarded by a typed confirmation)"
+   ],
+   "firmware": [
+    "hub",
+    "bt",
+    "bigimg"
+   ],
+   "band": [
+    {
+     "file": "01-hub-list.png",
+     "caption": "Applications list of the demo Hub: Counter, Dice and Home controls rows with their icons."
+    },
+    {
+     "file": "02-hub-list-scrolled.png",
+     "caption": "Applications list with Home controls and a partly visible fourth row (Level) at the bottom edge, showing the list scrolls."
+    }
+   ],
+   "companion": [
+    {
+     "file": "01-band-tab.png",
+     "caption": "Band tab: Galaxy Fit3 workbench with watch face preview, Refresh, Tiles, Shortcuts, Band apps and Settings."
+    },
+    {
+     "file": "09-band-apps-card.png",
+     "caption": "Band apps card: installed apps grid (Home controls, Map, To-do, Shortcuts, Sets timer, Level, Photo, Music, Space probe) with versions."
+    },
+    {
+     "file": "11-band-apps-installed-on-band.png",
+     "caption": "'Installed on band' list expanded: slot, size, version and Uninstall per app."
+    },
+    {
+     "file": "12-band-apps-test-apps.png",
+     "caption": "'Test apps (13)' expanded: probe/test apps shown Not installed."
+    },
+    {
+     "file": "54-band-apps-app-detail.png",
+     "caption": "Band apps > Home controls detail page: screen preview, installed flag, versions."
+    },
+    {
+     "file": "17-settings-check-data-libraries-b.png",
+     "caption": "Check band data checklist (Band apps, Tiles, Shortcuts, Music songs, Playlists, Maps, Watch face, Libraries) with Check now; Libraries / services expanded."
+    },
+    {
+     "file": "20-firmware-card.png",
+     "caption": "Firmware card expanded: risk warning, Before you start (Nearby devices, notifications, battery optimisation), package chooser (no package chosen)."
+    }
+   ],
+   "docs": [],
+   "group": "platform"
+  },
+  {
+   "id": "tiles",
+   "name": "Tiles",
+   "summary": "Hosts band apps inside the stock tile carousel; the phone picks which app each of the five tiles shows.",
+   "features": [
+    "Apps in carousel tiles with page dots",
+    "Wraparound carousel",
+    "Empty and not-installed states",
+    "Phone chooses the app per tile with a preview"
+   ],
+   "firmware": [
+    "tiles",
+    "ring",
+    "tilecap"
+   ],
+   "band": [
+    {
+     "file": "01-home-controls.png",
+     "caption": "Home controls hosted in a stock tile with carousel page dots on top (second dot active)."
+    },
+    {
+     "file": "02-level.png",
+     "caption": "Level app hosted in a tile with page dots (shows \"No sensor\", 0.00 because emulator has no sensor)."
+    },
+    {
+     "file": "03-sets-timer.png",
+     "caption": "Sets timer hosted in a tile with page dots."
+    },
+    {
+     "file": "06-command-sent.png",
+     "caption": "Home controls in a tile after a tap: Kitchen \"Sending\", Pool \"No reply\"."
+    },
+    {
+     "file": "07-todo-no-lists.png",
+     "caption": "To-do tile empty state: \"No lists yet - Sync from the phone app\"."
+    },
+    {
+     "file": "08-slot-not-installed.png",
+     "caption": "Tile whose assigned app is missing: \"World Clock slot 0 empty or damaged\"."
+    }
+   ],
+   "companion": [
+    {
+     "file": "03-tiles-card.png",
+     "caption": "Tiles card: carousel of the five stock tiles (World clock first), preview of the app assigned."
+    }
+   ],
+   "docs": [],
+   "group": "platform"
+  },
+  {
+   "id": "original-tiles",
+   "name": "Original tiles",
+   "summary": "Optional firmware build that brings stock tiles back next to hosted apps.",
+   "features": [
+    "Optional restoration of Together, Stress, Steps and Food tiles"
+   ],
+   "firmware": [
+    "origtiles",
+    "tilecap"
+   ],
+   "band": [],
+   "companion": [],
+   "docs": [],
+   "group": "platform",
+   "captureNote": "Screenshots omitted: the current emulator does not reproduce original tiles accurately."
+  },
+  {
+   "id": "home-controls",
+   "name": "Home controls",
+   "summary": "Smart-home buttons on the band that run Tuya scenes through the phone and report the outcome.",
+   "features": [
+    "Grid of room buttons with icons",
+    "Per-button result: Sending, Accepted, Failed, No reply, No phone",
+    "Phone edits the layout and assigns Tuya scenes to buttons"
+   ],
+   "firmware": [
+    "hub"
+   ],
+   "band": [
+    {
+     "file": "01-grid.png",
+     "caption": "Home controls grid of six round buttons (Kitchen, Living room, Climbing wall, Porch, Pool, Office) with icons; long names are clipped mid-scroll."
+    },
+    {
+     "file": "02-sending.png",
+     "caption": "A command was tapped: Kitchen label reads \"Sending\" while the other names are unchanged; Pool shows \"2/2/1\"."
+    },
+    {
+     "file": "03-accepted.png",
+     "caption": "All six buttons show \"Accepted\" after the phone reports success."
+    },
+    {
+     "file": "04-failed.png",
+     "caption": "Porch shows a yellow \"Failed\" result while the other buttons show \"Accepted\"."
+    },
+    {
+     "file": "05-no-reply.png",
+     "caption": "Pool shows a yellow \"No reply\" (phone did not answer) while the others show \"Accepted\"."
+    },
+    {
+     "file": "06-no-phone.png",
+     "caption": "Kitchen shows a yellow \"No phone\" (link down) after a tap; names of the other buttons unchanged."
+    }
+   ],
+   "companion": [
+    {
+     "file": "40-home-tab.png",
+     "caption": "Home tab: Band buttons layout editor (8 room buttons, Settings)."
+    },
+    {
+     "file": "41-home-edit-button.png",
+     "caption": "Button edit dialog: Remove button, choose a room (icons) for the position."
+    },
+    {
+     "file": "43-home-settings.png",
+     "caption": "Home settings: Tuya cloud form (data center selector, Access ID/secret, Home ID empty), Check connection."
+    },
+    {
+     "file": "44-home-settings-button-scenes.png",
+     "caption": "Button scenes list: each room 'Not assigned' with + to pick a Tuya scene."
+    }
+   ],
+   "docs": [],
+   "group": "apps",
+   "showcase": "01-grid.png"
+  },
+  {
+   "id": "map",
+   "name": "Map",
+   "summary": "Offline route map with GPS position, driven by a map file the phone prepares from a GPX route or an area.",
+   "features": [
+    "Pan, zoom, rotate and recenter",
+    "Live GPS position with accuracy circle and permission prompts",
+    "Track playback and pace targets",
+    "Phone: import GPX, choose layers and size budget, area selector, library, send to band"
+   ],
+   "firmware": [
+    "hub",
+    "gpspin"
+   ],
+   "band": [
+    {
+     "file": "01-overview.png",
+     "caption": "Map fitted to the whole file: grid of streets, orange route, blue water line, 1.2km top badge, zoom +/- buttons and a 200 m scale bar."
+    },
+    {
+     "file": "02-controls-menu.png",
+     "caption": "Controls panel open: View / Track / Pace tabs, rotate left, recenter, compass and rotate right buttons below the map."
+    },
+    {
+     "file": "03-rotated.png",
+     "caption": "Map rotated by the rotate buttons, with the Controls panel open on the View tab."
+    },
+    {
+     "file": "04-zoom-in.png",
+     "caption": "Map zoomed in close (50 m scale): thick street, orange route segment."
+    },
+    {
+     "file": "05-gps-fix.png",
+     "caption": "GPS fix shown as a blue dot with white ring on the route, green progress line at the top."
+    },
+    {
+     "file": "06-gps-accuracy.png",
+     "caption": "Approximate GPS fix: blue dot inside a large translucent blue accuracy circle."
+    },
+    {
+     "file": "07-gps-prompt.png",
+     "caption": "\"Enable GPS?\" popup with Yes / No buttons over the Controls panel."
+    },
+    {
+     "file": "08-gps-permission-denied.png",
+     "caption": "\"GPS unavailable - Location permission denied\" message over the map with the accuracy circle behind."
+    },
+    {
+     "file": "09-track-playback.png",
+     "caption": "Track tab: offline playback transport (previous, play, stop, next) with a green position marker on the route."
+    },
+    {
+     "file": "10-pace.png",
+     "caption": "Pace tab: Mode/Pace setting with 5:00 min/km and minus/plus buttons."
+    },
+    {
+     "file": "11-no-valid-map.png",
+     "caption": "Empty state: \"No valid map - Hold compass to select\" message."
+    }
+   ],
+   "companion": [
+    {
+     "file": "22-map-tab.png",
+     "caption": "Map tab, empty: My maps (0 of 20), Create a map (Import GPX / Google Maps link / Select an area), Your route."
+    },
+    {
+     "file": "24-map-import-route-ready.png",
+     "caption": "After importing a GPX: 'Route ready', Prepare the imported route (Map area width, Download route map, Prepare route only)."
+    },
+    {
+     "file": "26-map-route-prepared.png",
+     "caption": "After 'Prepare route only': 'Map ready 0.2 of 512 KB' budget badge with route preview."
+    },
+    {
+     "file": "27-map-layers-preview.png",
+     "caption": "Choose map layers dialog: preview, size budget (0.2 / 512 KiB), layer toggles, Use this map."
+    },
+    {
+     "file": "31-map-band-map-settings-b.png",
+     "caption": "Band map settings: step counter, offline speed, pace and Send settings (sending needs a band and Bluetooth permission)."
+    },
+    {
+     "file": "34-map-area-selector.png",
+     "caption": "Select map area dialog with OpenStreetMap tiles, search, zoom controls and DOWNLOAD. The map tiles were composited into the original screenshot."
+    },
+    {
+     "file": "36-map-library.png",
+     "caption": "My maps library dialog (1/20) with the saved loop thumbnail."
+    }
+   ],
+   "docs": [],
+   "group": "apps",
+   "showcase": "05-gps-fix.png"
+  },
+  {
+   "id": "todo",
+   "name": "To-do",
+   "summary": "Shows and checks the companion's local to-do lists on the band, syncing changes back.",
+   "features": [
+    "Lists with progress, items, long item detail",
+    "Checking items and pending-sync note",
+    "Empty list state",
+    "Phone: local list editing, reminders and sync status"
+   ],
+   "firmware": [
+    "hub"
+   ],
+   "band": [
+    {
+     "file": "01-lists.png",
+     "caption": "To-do lists with progress counts for Groceries, Work and General."
+    },
+    {
+     "file": "02-items.png",
+     "caption": "Groceries tasks in English, with check circles and a shortened long item."
+    },
+    {
+     "file": "03-checked-items.png",
+     "caption": "Checked tasks shown alongside the remaining Groceries items."
+    },
+    {
+     "file": "04-item-detail.png",
+     "caption": "A long task opened in full, with its check control."
+    },
+    {
+     "file": "05-pending-sync.png",
+     "caption": "Lists with two changes waiting to sync to the phone."
+    },
+    {
+     "file": "06-empty-list.png",
+     "caption": "Empty General list with the Show checked control."
+    }
+   ],
+   "companion": [],
+   "docs": [
+    {
+     "text": "todo-sync.md",
+     "href": "../todo-sync.md"
+    }
+   ],
+   "group": "apps",
+   "showcase": "01-lists.png"
+  },
+  {
+   "id": "shortcuts",
+   "name": "Shortcuts",
+   "summary": "A grid of up to eight app shortcuts, on the Hub or inside a tile.",
+   "features": [
+    "Grid with icons and labels",
+    "Cell picker, placeholders for missing apps",
+    "Launching an app from a cell",
+    "Phone: fill the cells from the installed apps"
+   ],
+   "firmware": [
+    "hub",
+    "bigimg"
+   ],
+   "band": [
+    {
+     "file": "01-grid.png",
+     "caption": "Shortcuts in the Hub: Home controls, To-do and Level, with empty cells for more apps."
+    },
+    {
+     "file": "02-tile-grid.png",
+     "caption": "Shortcuts tile with Home controls, To-do and Sets timer in rounded cells."
+    },
+    {
+     "file": "03-placeholders.png",
+     "caption": "Configured cells whose app is not installed show a dimmed placeholder."
+    },
+    {
+     "file": "04-picker.png",
+     "caption": "App picker inside the tile, with its back control above the app rows."
+    },
+    {
+     "file": "05-picker-empty.png",
+     "caption": "Empty app picker when no other installed apps are available."
+    },
+    {
+     "file": "06-open-todo.png",
+     "caption": "English To-do lists opened from a shortcut in the Hub."
+    }
+   ],
+   "companion": [
+    {
+     "file": "06-shortcuts-card.png",
+     "caption": "Shortcuts card, empty: eight positions (2x4 grid), Read from band / Save."
+    },
+    {
+     "file": "07-shortcuts-chooser.png",
+     "caption": "Cell chooser dialog: Clear plus the installed apps list to assign to a cell."
+    },
+    {
+     "file": "08-shortcuts-filled.png",
+     "caption": "Shortcuts card after assigning seven cells through the UI (Home controls, To-do, Level, Map, Sets timer, Counter, Dice); 'Unsaved changes'."
+    }
+   ],
+   "docs": [],
+   "group": "apps",
+   "showcase": "01-grid.png"
+  },
+  {
+   "id": "sets-timer",
+   "name": "Sets timer",
+   "summary": "Workout timer for series and rest periods.",
+   "features": [
+    "Setup of series, rest and optional work time",
+    "Working, rest countdown and ready warning",
+    "Timed work mode and the finish summary"
+   ],
+   "firmware": [
+    "hub"
+   ],
+   "band": [
+    {
+     "file": "01-setup.png",
+     "caption": "Setup: Series 3, Rest between 2:00, Work time Off, Start button."
+    },
+    {
+     "file": "02-working.png",
+     "caption": "Series 1 of 3 working, 0:42 count-up, Rest button."
+    },
+    {
+     "file": "03-rest.png",
+     "caption": "Rest countdown 1:25 in yellow, \"Next: series 2\", Skip rest button."
+    },
+    {
+     "file": "04-ready-warning.png",
+     "caption": "Series 2 of 3, 0:07 in red, \"Tap Working\" with red Working button (rest ending)."
+    },
+    {
+     "file": "05-timed-work.png",
+     "caption": "Timed work mode: \"Time left\" 0:20 countdown with Rest button."
+    },
+    {
+     "file": "06-done.png",
+     "caption": "Workout done: total 3:51, \"3 series done\", Again button."
+    }
+   ],
+   "companion": [
+    {
+     "file": "60-band-apps-detail-sets-timer-top.png",
+     "caption": "Sets timer app page: preview (Series, Rest between, Start). No phone-side configuration; set on the band."
+    }
+   ],
+   "docs": [],
+   "group": "apps",
+   "showcase": "01-setup.png"
+  },
+  {
+   "id": "level",
+   "name": "Level",
+   "summary": "Spirit level using the band's accelerometer.",
+   "features": [
+    "Live bubble with X/Y angles and inclination",
+    "Hold to lock a reading, calibrate and clear",
+    "Tunable thresholds"
+   ],
+   "firmware": [
+    "hub"
+   ],
+   "band": [
+    {
+     "file": "01-live.png",
+     "caption": "Live spirit level: blue bubble in crosshair circle, X/Y degrees, inclination 6.50 deg, Hold and Calib buttons."
+    },
+    {
+     "file": "02-holding.png",
+     "caption": "Holding: \"Keep still 1.6\" countdown with shake readout and Cancel button."
+    },
+    {
+     "file": "03-locked.png",
+     "caption": "Locked reading: orange bubble, \"Locked\", Again and Done buttons."
+    },
+    {
+     "file": "04-calibrated.png",
+     "caption": "Calibrated reading (-2.84/-1.69) with Hold and Clear cal buttons."
+    },
+    {
+     "file": "05-settings.png",
+     "caption": "Settings: still limit 0.20 m/s2, hold time 3.0 s, live shake 0.14, sensor 60 Hz, Back button."
+    }
+   ],
+   "companion": [
+    {
+     "file": "56-band-apps-detail-level-top.png",
+     "caption": "Level app page: live-looking preview of the band Level app (bubble, X/Y/Incl, Hold, Calib) with versions. Level has no phone-side configuration."
+    }
+   ],
+   "docs": [],
+   "group": "apps",
+   "showcase": "01-live.png"
+  },
+  {
+   "id": "photo",
+   "name": "Photo",
+   "summary": "Remote camera: takes pictures with the phone's camera and shows them on the band.",
+   "features": [
+    "Shutter and self-timer controls",
+    "Picture-size selection, cached pictures and latest-photo request",
+    "Zoom, pan and browsing of received pictures",
+    "Messages when the phone or camera does not answer"
+   ],
+   "firmware": [
+    "hub"
+   ],
+   "band": [
+    {
+     "file": "01-empty.png",
+     "caption": "Photo app before loading a picture, with timer, size, picture-menu, zoom and shutter controls."
+    },
+    {
+     "file": "02-opening-camera.png",
+     "caption": "Opening the phone camera; captured controls composited on black."
+    },
+    {
+     "file": "03-countdown.png",
+     "caption": "Self-timer countdown; captured controls composited on black."
+    },
+    {
+     "file": "04-shown.png",
+     "caption": "Illustrative composite with captured app controls; photo by Nathan Anderson (Unsplash: https://unsplash.com/photos/SDCPcgB0B5I). Colors approximate the band’s palette."
+    },
+    {
+     "file": "05-zoom.png",
+     "caption": "Illustrative composite at 4x, with captured app controls; photo by Nathan Anderson (Unsplash: https://unsplash.com/photos/SDCPcgB0B5I). Colors approximate the band’s palette."
+    },
+    {
+     "file": "06-no-answer.png",
+     "caption": "No camera answer message with the self-timer switched off; captured controls composited on black."
+    },
+    {
+     "file": "07-no-photo-error.png",
+     "caption": "No camera photo message when the phone has no picture in DCIM/Camera; captured controls composited on black."
+    }
+   ],
+   "companion": [
+    {
+     "file": "14-settings-photo-card.png",
+     "caption": "Settings: Band photo card (access status, resolution selector, Allow access, Send latest) above the Band storage card."
+    }
+   ],
+   "docs": [],
+   "group": "apps",
+   "showcase": "04-shown.png"
+  },
+  {
+   "id": "space-probe",
+   "name": "Space probe",
+   "summary": "Reports the band's storage use, which cannot be read any other way, and saves it for the companion.",
+   "features": [
+    "Custom app and user/NAND storage figures",
+    "Phone: Band storage card"
+   ],
+   "firmware": [
+    "hub"
+   ],
+   "band": [
+    {
+     "file": "01-storage.png",
+     "caption": "Storage screen: custom apps 36.0 KB / 2 apps, User 52.3% used (58.5 of 123.0 MiB free), NAND 84.4% used, \"Saved for the companion\". Numbers are fake."
+    }
+   ],
+   "companion": [
+    {
+     "file": "15-settings-storage-card.png",
+     "caption": "Band storage card: user/system storage bars and the app-kept totals (Apps/Data/Diagnostic files)."
+    }
+   ],
+   "docs": [],
+   "group": "developer"
+  }
+ ],
+ "tests": [
+  {
+   "name": "Sensor probe",
+   "purpose": "Reads the accelerometer and gyroscope through the firmware subscription and shows raw values.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "Step probe",
+   "purpose": "Read-only comparison of the stock step count with the band UI.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "Map probe",
+   "purpose": "Measures the band's heap and drawing limits for the Map app.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "Notice probe",
+   "purpose": "Sends the safe PING quick reply to learn how long the band honours a notice id.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "Notice dump",
+   "purpose": "Scans the band's live notice store and writes a report file; sends nothing.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "GPS pin test",
+   "purpose": "Band proof of the GPS-pin patch's predicate code; sends nothing.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "GPS pin check",
+   "purpose": "Read-only log of the LVGL pointers the GPS pin follows.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "Tick test",
+   "purpose": "Shows and logs the firmware clock that gates the GPS pin.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "Tick fault",
+   "purpose": "Tick test plus a deliberate reboot button to check the clock after a reset.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "Flag probe",
+   "purpose": "Read-only comparison of the RAM copy of the free-flash area with flash.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "Flag arm test",
+   "purpose": "Shows the reset-cleared arming flag and arms it on a deliberate tap.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "List probe",
+   "purpose": "Read-only read of the stock app-list order record.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "Opus bench",
+   "purpose": "Benchmarks the Opus decoder plugin on the band.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  }
+ ]
+}
+</script>
+<script>
+const D = JSON.parse(document.getElementById('catalog-data').textContent);
+const $ = (s, r = document) => r.querySelector(s);
+const el = (t, a = {}, ...k) => { const e = document.createElement(t);
+  for (const [n, v] of Object.entries(a)) n === 'class' ? e.className = v : n === 'html' ? e.innerHTML = v : e.setAttribute(n, v);
+  for (const c of k.flat()) if (c != null) e.append(c.nodeType ? c : document.createTextNode(c)); return e; };
+const fwById = Object.fromEntries(D.firmware.map(f => [f.id, f]));
+const dlg = $('#dlg');
+$('#close-dlg').addEventListener('click', () => dlg.close());
+function shot(s, base, wide) {
+  const f = el('figure', { class: wide ? 'wide' : '' });
+  const i = el('img', { src: base + s.file, alt: s.caption, loading: 'lazy' });
+  const button = el('button', { type: 'button', 'aria-label': 'Enlarge screen: ' + s.caption }, i);
+  button.onclick = () => { $('img', dlg).src = i.src; $('p', dlg).textContent = s.caption; dlg.showModal(); };
+  f.append(button, el('figcaption', {}, s.caption)); return f;
+}
+function gal(list, base, wide) { return el('div', { class: 'gal' }, list.map(s => shot(s, base, wide))); }
+function links(l) { return el('div', { class: 'links' }, (l || []).map(x => el('a', { href: x.href }, x.text))); }
+
+function appSection(a) {
+  const s = el('section', { class: 'app', id: a.id, 'data-kind': a.group, 'data-text': JSON.stringify(a).toLowerCase() });
+  s.append(el('h3', {}, a.name), el('p', { class: 'sub' }, a.summary));
+  s.append(el('div', { class: 'chips' },
+    (a.firmware || []).map(id => el('a', { class: 'chip fw', href: '#fw-' + id, title: fwById[id]?.purpose || '' }, 'firmware: ' + (fwById[id]?.name || id))),
+    a.state ? el('span', { class: 'chip state' }, a.state) : null));
+  if (a.features?.length) s.append(el('ul', { class: 'feat' }, a.features.map(f => el('li', {}, f))));
+  if (a.captureNote) s.append(el('p', { class: 'none' }, a.captureNote));
+  if (a.band?.length) {
+    s.append(el('h4', {}, 'On the band (firmware emulator)'));
+    s.append(gal(a.band, 'img/band/' + a.id + '/'));
+  }
+  if (a.companion?.length) {
+    s.append(el('h4', {}, 'In the companion (control and configuration)'));
+    s.append(gal(a.companion, 'img/companion/', true));
+  }
+  s.append(links(a.docs));
+  return s;
+}
+function fwSection() {
+  const s = el('section', { class: 'fw', id: 'firmware', 'data-kind': 'platform', 'data-text': JSON.stringify(D.firmware).toLowerCase() });
+  s.append(el('h3', {}, 'Firmware changes that make the apps possible'),
+    el('p', { class: 'sub' }, 'Samsung R390XXU0AZA3 with this project’s patches (build scripts assert the stock bytes first). The table below lists the firmware changes and the features they enable.'),
+    links([]));
+  const t = el('table'); t.append(el('tr', {}, ['Change', 'What it enables', 'Used by', 'Details'].map(h => el('th', {}, h))));
+  for (const f of D.firmware) {
+    const users = D.apps.filter(a => (a.firmware || []).includes(f.id));
+    const tr = el('tr', { id: 'fw-' + f.id }, el('td', {}, el('b', {}, f.name), f.optional ? ' (optional build)' : ''), el('td', {}, f.purpose),
+      el('td', {}, users.map(u => el('a', { class: 'chip', href: '#' + u.id }, u.name))), el('td', {}, (f.docs || []).map(x => el('a', { href: x.href }, x.text + ' '))));
+    t.append(tr);
+  }
+  s.append(t); return s;
+}
+function testSection() {
+  const s = el('section', { class: 'app', id: 'tests', 'data-kind': 'developer', 'data-text': JSON.stringify(D.tests).toLowerCase() });
+  s.append(el('h3', {}, 'Test apps'), el('p', { class: 'sub' }, 'Optional probes and benches, catalogued by the companion but not bundled in the APK. Referenced only: no screens.'));
+  const t = el('table'); t.append(el('tr', {}, ['App', 'Purpose', 'Doc'].map(h => el('th', {}, h))));
+  for (const x of D.tests) t.append(el('tr', {}, el('td', {}, el('b', {}, x.name)), el('td', {}, x.purpose), el('td', {}, el('a', { href: x.doc.href }, x.doc.text))));
+  s.append(t); return s;
+}
+
+const main = $('#main');
+for (const [id, title] of [['apps', 'Band apps'], ['platform', 'Platform'], ['developer', 'Developer tools']]) {
+  const group = el(id === 'developer' ? 'details' : 'section', { class: 'group', id: 'group-' + id });
+  group.append(id === 'developer' ? el('summary', {}, el('h2', {}, title)) : el('h2', {}, title));
+  group.append(...D.apps.filter(a => a.group === id).map(appSection));
+  if (id === 'platform') group.append(fwSection());
+  if (id === 'developer') group.append(testSection());
+  main.append(group);
+}
+const nApps = D.apps.filter(a => a.group === 'apps').length;
+const nB = D.apps.reduce((n, a) => n + (a.band || []).length, 0), nC = D.apps.reduce((n, a) => n + (a.companion || []).length, 0);
+$('#stats').textContent = `${nApps} band apps · ${nB} band screens · ${nC} companion screens`;
+
+let kind = 'all', q = '';
+const fl = $('#filters');
+const search = el('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search' });
+const btns = [['all', 'All'], ['apps', 'Band apps'], ['platform', 'Platform'], ['developer', 'Developer tools']].map(([k, l]) => {
+  const b = el('button', { type: 'button', 'data-filter': k, 'aria-pressed': String(k === 'all') }, l);
+  b.onclick = () => { kind = k; btns.forEach(x => x.setAttribute('aria-pressed', String(x === b))); apply(); }; return b; });
+fl.append(...btns, search, ...D.apps.filter(a => a.group === 'apps').map(a => el('a', { class: 'chip', href: '#' + a.id }, a.name)));
+search.oninput = () => { q = search.value.toLowerCase(); apply(); };
+function apply() {
+  document.querySelectorAll('[data-kind]').forEach(s => {
+    s.classList.toggle('hide', !((kind === 'all' || kind === s.dataset.kind) && s.dataset.text.includes(q)));
+  });
+  document.querySelectorAll('main > .group').forEach(g => {
+    const visible = [...g.querySelectorAll('[data-kind]')].some(s => !s.classList.contains('hide'));
+    g.classList.toggle('hide', !visible);
+    if (g.tagName === 'DETAILS') g.open = visible && (kind === 'developer' || q !== '');
+  });
+}
+function revealHash() {
+  const target = document.getElementById(location.hash.slice(1));
+  if (!target) return;
+  kind = 'all'; q = ''; search.value = '';
+  btns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.filter === kind)));
+  apply();
+  const details = target.closest('details');
+  if (details) details.open = true;
+  target.scrollIntoView();
+}
+window.addEventListener('hashchange', revealHash);
+document.addEventListener('click', event => {
+  const link = event.target.closest('a[href^="#"]');
+  if (link && link.hash === location.hash) revealHash();
+});
+apply();
+revealHash();
+</script>
+</body>
+</html>

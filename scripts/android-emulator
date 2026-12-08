@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+project="$PWD"
+image="fit3-home-control-emulator:local"
+container="fit3-home-control-emulator"
+sdk="${FIT3_EMULATOR_SDK:-$project/.cache/emulator-sdk}"
+state="${FIT3_EMULATOR_STATE_DIR:-.cache/emulator-preview}"
+[[ "$state" =~ ^\.cache/[A-Za-z0-9_-]+$ ]] || { echo "Use a dedicated .cache state directory" >&2; exit 2; }
+command="${1:-help}"
+case "$command" in
+  prepare)
+    docker build -f Dockerfile.android-emulator -t "$image" .
+    mkdir -p "$sdk" .cache/emulator-avd .cache/emulator-home build/screenshots
+    if [[ ! -x "$sdk/emulator/emulator" || ! -f "$sdk/system-images/android-35/google_apis/x86_64/system.img" ]]; then
+      docker run --rm -v "$sdk:/sdk" "$image" bash -lc 'yes | /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/sdk --licenses >/dev/null; /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/sdk emulator platform-tools "system-images;android-35;google_apis;x86_64"'
+    fi
+    ;;
+  start)
+    mkdir -p "$state/avd" "$state/home" build/screenshots
+    docker run -d --name "$container" --network none --device /dev/kvm --shm-size=1g       -e ANDROID_HOME=/sdk -e ANDROID_SDK_ROOT=/sdk -e ANDROID_AVD_HOME="/workspace/$state/avd" -e ANDROID_USER_HOME="/workspace/$state/home" -e HOME="/workspace/$state/home"       -v "$project:/workspace" -v "$sdk:/sdk:ro" "$image" bash -lc '
+        set -e
+        mkdir -p "$ANDROID_AVD_HOME/fit3-phone.avd"
+        printf "avd.ini.encoding=UTF-8\npath=%s/fit3-phone.avd\ntarget=android-35\n" "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/fit3-phone.ini"
+        printf "AvdId=fit3-phone\navd.ini.displayname=Fit3 Companion API35\nabi.type=x86_64\nhw.cpu.arch=x86_64\nhw.ramSize=2048\nhw.lcd.width=1080\nhw.lcd.height=2400\nhw.lcd.density=420\nhw.keyboard=yes\nhw.gpu.enabled=yes\nhw.gpu.mode=swiftshader_indirect\nimage.sysdir.1=/sdk/system-images/android-35/google_apis/x86_64/\ntag.id=google_apis\ndisk.dataPartition.size=4G\n" > "$ANDROID_AVD_HOME/fit3-phone.avd/config.ini"
+        exec /sdk/emulator/emulator -avd fit3-phone -no-window -no-metrics -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none -cores 2 -memory 2048 -skin 1080x2400 -port 5554
+      '
+    ;;
+  status)
+    docker exec "$container" /sdk/platform-tools/adb -s emulator-5554 shell getprop sys.boot_completed
+    ;;
+  install)
+    echo 'REQUIRED before every install: rebuild ALL bundled .f3x apps and verify the companion APK.'
+    make android
+    python3 scripts/verify-f3x-bundle.py android/app/build/outputs/apk/debug/app-debug.apk
+    docker exec "$container" /sdk/platform-tools/adb -s emulator-5554 wait-for-device
+    docker exec "$container" /sdk/platform-tools/adb -s emulator-5554 install -r /workspace/android/app/build/outputs/apk/debug/app-debug.apk
+    docker exec "$container" /sdk/platform-tools/adb -s emulator-5554 shell am start -W -n dev.fit3.home/.MainActivity
+    ;;
+  capture)
+    name="${2:-android-config}"
+    [[ "$name" =~ ^[a-zA-Z0-9_-]+$ ]] || exit 2
+    docker exec "$container" /sdk/platform-tools/adb -s emulator-5554 exec-out screencap -p >"build/screenshots/$name.png"
+    ;;
+  stop) docker rm -f "$container" ;;
+  *) echo 'Usage: scripts/android-emulator {prepare|start|status|install|capture [name]|stop}'; exit 2 ;;
+esac

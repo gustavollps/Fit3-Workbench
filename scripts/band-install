@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""band-install: update the band's hub apps and tile config through the companion on the phone, over adb.
+
+Before an app install, build and verify the companion bundle, or publish a validated
+private update and install its exact digest. Bundled install preflight must pass;
+--companion-apk PATH must identify the APK actually installed. Use --background for installs.
+
+The phone keeps Bluetooth and Galaxy Wearable connected; the companion writes over the band's file service and reads the file back.
+adb can reach the phone over USB or the network (for example `adb connect <phone-zerotier-ip>:<port>` first).
+
+    scripts/band-install [-s SERIAL] list                                  # what is in the sixteen hub slots (read only)
+    scripts/band-install [-s SERIAL] install android/app/build-f3x/assets/f3x/home_controls.f3x [--slot N] [--force]
+    scripts/band-install [-s SERIAL] install-private photo_app.f3x SHA256 [--slot N] [--force]
+    scripts/band-install [-s SERIAL] publish-private photo_app.f3x SHA256
+    scripts/band-install [-s SERIAL] remove --slot N
+    scripts/band-install [-s SERIAL] tiles build/tiles.cfg                 # from: python3 watch/tiles_cfg.py --stress 6 --out build/tiles.cfg
+    scripts/band-install [-s SERIAL] shortcuts build/shortcuts.cfg         # a 16-byte file: "SCT1", 8 cell bytes (hub slot 0..15 or 0xff = empty), CRC-32 LE of the first 12 bytes
+    scripts/band-install [-s SERIAL] notices                               # read only: the band's notice history (seq_id probe); raw file kept in the app's files/bandread/
+    scripts/band-install [-s SERIAL] read /user/mapapp.txt [--out FILE]    # read only: any one file under /user/ on the band; text is printed, binary shown as hex, the raw bytes kept in the app's files/bandread/ (--out copies them here)
+    scripts/band-install [-s SERIAL] storage                               # read only: the size of every file this project keeps on the band (slots, data, probe files) and their total; the band's free space is NOT reported (no safe command is known)
+    scripts/band-install [-s SERIAL] push NAME FILE                        # copy FILE to ONE fixed band path chosen by NAME (opuscodec -> /user/opuscodec.f3x, opusclip -> /user/opusclip.f3oc; max 256 KiB each; no other names or paths). Not a hub app: it never appears in the Hub. The companion writes, reads back byte for byte and reports the SHA-256
+    scripts/band-install [-s SERIAL] maptest --slot 0 --force              # replace slot 0 with a synthetic 512 KiB map
+    scripts/band-install [-s SERIAL] flash PACKAGE.bin [--yes-flash] [--upload-only]   # FIRMWARE: the companion flashes the package with the PC procedure (upload, read-back, update command); about 20-40 min. Plan only without --yes-flash
+    scripts/band-install [-s SERIAL] status [TASK]                         # a task's state and details (default: the newest)
+    scripts/band-install [-s SERIAL] holder                                # read only, no band traffic: which companion feature holds the band link now (free, or e.g. the GPS position feed since 19:48)
+
+Each command hands a task to the companion's foreground service and returns as soon as the phone has it; the script then asks for the
+task's status every few seconds until it ends (--wait SECONDS, default 300; --no-wait to return at once). If adb drops meanwhile, the
+task keeps running on the phone: reconnect and run `status <task>`. The companion's screen is brought up on Settings > Debug first: it shows
+the PC connection and the task, keeps the screen on while the task runs, and lets Android start the service from the foreground.
+--background skips that (the service still runs; a phone may refuse a background start).
+
+`flash` is not an app install: the user explicitly authorizes the firmware update. The package is validated here (validate_fwd.py, when the
+pinned toolkit is present) and again by the companion, pushed to the app's firmware folder, flashed by FirmwareFlashService (a foreground service with a
+wake lock; it refuses unless Nearby devices, notifications and battery-optimization removal are in place, as on its Settings > Advanced card), then deleted
+from the phone. --wait defaults to 3600 s for it. Without --yes-flash nothing is sent. --upload-only stops after the verified read-back and installs nothing (then the companion card's "Send the update command" step installs it).
+
+Without --slot an app goes to the slot that holds an app of the same name (an update), else the first free one, like f3x_install.py.
+Data travels as a file pushed to /data/local/tmp, base64-encoded on the phone into the service intent, then deleted. The service and
+the status receiver require the DUMP permission, which the adb shell holds. Exit code: 0 done, 1 failed, 3 still running at --wait.
+Standard library only."""
+import argparse, hashlib, os, re, secrets, shlex, subprocess, sys, time, zlib
+from pathlib import Path
+
+PKG = "dev.fit3.home"
+SERVICE = PKG + "/.BandInstallService"
+RECEIVER = PKG + "/.BandInstallReceiver"
+ACTIVITY = PKG + "/.MainActivity"
+TMP = "/data/local/tmp/fit3-band-install.bin"
+MAX_FILE = 64 * 1024                                       # base64 stays well under the phone's 128 KiB argument limit
+FLAG_INCLUDE_STOPPED = 0x20
+FLAG_SINGLE_TOP_CLEAR_TOP = 0x24000000                     # reuse the open companion screen (onNewIntent) instead of stacking another
+FW_SERVICE = PKG + "/.FirmwareFlashService"
+FW_ACTION = PKG + ".action.FIRMWARE_FLASH"
+FW_DIR = "/storage/emulated/0/Android/data/" + PKG + "/files/firmware"      # the app's external files: the adb shell can write it, the app can read it
+FW_MIN, FW_MAX = 10 << 20, 40 << 20
+VALIDATOR = Path(__file__).resolve().parent.parent / ".research/fit3-toolkit/src/firmware/validate_fwd.py"
+# The only files `push` may send: NAME -> (band path, max bytes). Mirrors BandLibs.CATALOG in the companion, which is the authority: it never takes a path from the request.
+PUSH_TARGETS = {"opuscodec": ("/user/opuscodec.f3x", 256 * 1024), "opusclip": ("/user/opusclip.f3oc", 256 * 1024), "musictest": ("/user/music000.f3sb", 2 * 1024 * 1024)}
+PUSH_DIR = "/storage/emulated/0/Android/data/" + PKG + "/files/push"      # the companion reads <PUSH_DIR>/<NAME>.bin and deletes it after the task
+FINAL = {"DONE", "FAILED", "REJECTED", "INTERRUPTED"}
+
+
+class Adb:
+    def __init__(self, serial): self.serial = serial
+
+    def run(self, *args):
+        return subprocess.run(["adb"] + (["-s", self.serial] if self.serial else []) + list(args), capture_output=True, text=True)
+
+    def shell(self, cmd):
+        r = self.run("shell", cmd); return r.returncode, r.stdout + r.stderr
+
+    def reconnect(self):
+        if self.serial and re.fullmatch(r"[\w.-]+:\d+", self.serial): subprocess.run(["adb", "connect", self.serial], capture_output=True, text=True)
+
+
+def q(parts): return " ".join(shlex.quote(p) for p in parts)
+
+
+def status(adb, task):
+    """-> (state, text) from the companion, or (None, why) when the phone could not be asked"""
+    code, out = adb.shell(q(["am", "broadcast", "-f", str(FLAG_INCLUDE_STOPPED), "-n", RECEIVER, "-a", PKG + ".action.BAND_STATUS"] + (["--es", "task", task] if task else [])))
+    m = re.search(r'Broadcast completed: result=(-?\d+)(?:, data="(.*)")?', out, re.S)
+    if code or not m: return None, out.strip() or "adb failed"
+    if m.group(2) is None: return "UNKNOWN", "the companion did not answer (is the updated APK installed, and not in Deep sleeping apps?)"
+    body = m.group(2).rstrip('"\n')
+    if m.group(1) != "0": return "UNKNOWN", body
+    st = re.match(r"task=\S+ state=(\w+)", body)
+    return (st.group(1) if st else "UNKNOWN"), body
+
+
+def holder(adb):
+    """-> (ok, text): who holds the companion's band link, asked of the phone only (works while the position feed holds the link)"""
+    code, out = adb.shell(q(["am", "broadcast", "-f", str(FLAG_INCLUDE_STOPPED), "-n", RECEIVER, "-a", PKG + ".action.BAND_STATUS", "--es", "holder", "query"]))
+    m = re.search(r'Broadcast completed: result=(-?\d+)(?:, data="(.*)")?', out, re.S)
+    if code or not m: return False, out.strip() or "adb failed"
+    if m.group(2) is None: return False, "the companion did not answer (is the updated APK installed, and not in Deep sleeping apps?)"
+    body = m.group(2).rstrip('"\n')
+    if m.group(1) != "0": return False, body
+    if body == "free": return True, "Band link: free"
+    t = re.search(r" (Band link: .*)$", body)
+    return True, t.group(1) if t else body
+
+
+def should_open(adb):
+    """asks the companion whether to bring its screen up: "skip" when its setting 'Don't open the app if it is already running' is on and the app is alive; opens on any doubt"""
+    code, out = adb.shell(q(["am", "broadcast", "-f", str(FLAG_INCLUDE_STOPPED), "-n", RECEIVER, "-a", PKG + ".action.BAND_STATUS", "--es", "app", "query"]))
+    return not (not code and re.search(r'result=0, data="skip"', out))
+
+
+def end_session(adb):
+    """best effort: tells the companion the PC is done, so its indicator goes idle now instead of after its 10 s timeout"""
+    try: adb.shell(q(["am", "broadcast", "-f", str(FLAG_INCLUDE_STOPPED), "-n", RECEIVER, "-a", PKG + ".action.BAND_STATUS", "--es", "session", "end"]))
+    except Exception: pass
+
+
+def send(adb, action, extras, data, open_app):
+    task = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+    if open_app and not should_open(adb): open_app = False
+    if open_app:
+        code, out = adb.shell(q(["am", "start", "-n", ACTIVITY, "-f", str(FLAG_SINGLE_TOP_CLEAR_TOP), "--es", "tab", "band"]))
+        if code or "Error" in out: sys.exit("could not open the companion: " + out.strip())
+        time.sleep(1.5)
+    cmd = q(["am", "start-foreground-service", "-n", SERVICE, "--es", "task", task, "--es", "action", action] + extras)
+    if data is not None:
+        if len(data) > MAX_FILE: sys.exit("the file is %d bytes, over %d" % (len(data), MAX_FILE))
+        tmp = os.path.join(os.environ.get("TMPDIR", "/tmp"), "fit3-band-install-%d.bin" % os.getpid())
+        with open(tmp, "wb") as f: f.write(data)
+        try:
+            r = adb.run("push", tmp, TMP)
+            if r.returncode: sys.exit("adb push failed: " + (r.stderr or r.stdout).strip())
+        finally: os.unlink(tmp)
+        cmd += ' --es sha256 %s --es data "$(base64 -w 0 %s)"; rc=$?; rm -f %s; exit $rc' % (hashlib.sha256(data).hexdigest(), TMP, TMP)
+    code, out = adb.shell(cmd)
+    if code or re.search(r"Error|Exception|not allowed", out):
+        hint = "" if open_app else "\nIf the phone refused a background start, open the companion manually, then retry with --background."
+        sys.exit("the phone did not take the task: %s%s" % (out.strip(), hint))
+    print("task %s handed to the companion" % task)
+    return task
+
+
+def flash(adb, a):
+    """pushes a firmware package and starts the companion's flash; returns the exit code (0 done, 1 failed, 3 still running)"""
+    path = Path(a.file)
+    if not path.is_file(): sys.exit("no such file: %s" % a.file)
+    size = path.stat().st_size
+    if not FW_MIN <= size <= FW_MAX: sys.exit("%s is %d bytes: not a firmware package (expected %d to %d MB)" % (a.file, size, FW_MIN >> 20, FW_MAX >> 20))
+    h = hashlib.sha256();
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""): h.update(chunk)
+    digest = h.hexdigest()
+    if VALIDATOR.is_file():
+        r = subprocess.run([sys.executable, "-I", str(VALIDATOR), str(path)], capture_output=True, text=True)
+        if r.returncode: sys.exit("validate_fwd.py refused the package, nothing was sent:\n" + (r.stdout + r.stderr).strip())
+        print("checks    validate_fwd.py passed on this PC")
+    else: print("checks    validate_fwd.py not found (.research/fit3-toolkit): the companion validates the package before sending anything")
+    print("package   %s  %d bytes  sha256 %s" % (a.file, size, digest))
+    print("plan      companion uploads it to /user/ota/R390_WEB_FOTA.bin, reads it all back, %s" % ("installs NOTHING (--upload-only)" if a.upload_only else "then STARTS THE UPDATE (cannot be cancelled)"))
+    if not a.yes_flash:
+        print("nothing was sent. Review the package and plan above; add --yes-flash to authorize that operation."); return 0
+    task = time.strftime("fw-%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+    remote = FW_DIR + "/package-" + task + ".bin"
+    code, out = adb.shell(q(["mkdir", "-p", FW_DIR]))
+    if code: sys.exit("could not create %s on the phone: %s" % (FW_DIR, out.strip()))
+    print("pushing the package to the phone ...", flush=True)
+    r = adb.run("push", str(path), remote)
+    if r.returncode: sys.exit("adb push failed: " + (r.stderr or r.stdout).strip())
+    open_app = not a.background
+    if open_app and should_open(adb):
+        code, out = adb.shell(q(["am", "start", "-n", ACTIVITY, "-f", str(FLAG_SINGLE_TOP_CLEAR_TOP), "--es", "tab", "band"]))
+        if code or "Error" in out: adb.shell(q(["rm", "-f", remote])); sys.exit("could not open the companion: " + out.strip())
+        time.sleep(1.5)
+    code, out = adb.shell(q(["am", "start-foreground-service", "-n", FW_SERVICE, "-a", FW_ACTION, "--es", "task", task, "--es", "file", remote, "--es", "sha256", digest,
+                             "--es", "confirm", "FLASH", "--ez", "start_update", "false" if a.upload_only else "true"]))
+    if code or re.search(r"Error|Exception|not allowed", out):
+        adb.shell(q(["rm", "-f", remote])); sys.exit("the phone did not take the flash: %s" % out.strip())
+    print("task %s handed to the companion" % task)
+    if a.no_wait:
+        print("the package stays on the phone until you remove it; check with: scripts/band-install status %s" % task); return 0
+    try:
+        rc = wait(adb, task, a.wait if a.wait_given else 3600, open_app)
+        if rc != 3: adb.shell(q(["rm", "-f", remote]))
+        return rc
+    except KeyboardInterrupt:
+        print("\nstopped following; the flash continues on the phone. Check later: scripts/band-install status %s" % task); return 130
+
+
+def check_push(name, file):
+    """-> the file's bytes after the local checks: a whitelisted NAME, a regular file, 1..max bytes (the content format is the band app's to check)"""
+    if name not in PUSH_TARGETS: sys.exit("unknown push name %r (allowed: %s)" % (name, ", ".join(sorted(PUSH_TARGETS))))
+    limit = PUSH_TARGETS[name][1]
+    path = Path(file)
+    if not path.is_file(): sys.exit("no such file: %s" % file)
+    size = path.stat().st_size
+    if not 1 <= size <= limit: sys.exit("%s is %d bytes: %s accepts 1 to %d bytes" % (file, size, name, limit))
+    data = path.read_bytes()
+    return data
+
+
+def stage_push(adb, name, file):
+    """copies the file to the companion's fixed staging path for NAME (the path is built from the whitelisted name only)"""
+    remote = "%s/%s.bin" % (PUSH_DIR, name)
+    code, out = adb.shell(q(["mkdir", "-p", PUSH_DIR]))
+    if code: sys.exit("could not create %s on the phone: %s" % (PUSH_DIR, out.strip()))
+    r = adb.run("push", file, remote)
+    if r.returncode: sys.exit("adb push failed: " + (r.stderr or r.stdout).strip())
+
+
+def wait(adb, task, seconds, open_app):
+    deadline = time.monotonic() + seconds; unknown_since = None; last = None
+    while True:
+        state, text = status(adb, task)
+        if state is None:
+            print("phone unreachable (%s); retrying" % text.splitlines()[-1] if text else "phone unreachable; retrying"); adb.reconnect()
+        elif state in FINAL:
+            print(text.split("\n", 1)[1] if "\n" in text else text)
+            if state != "DONE": print("(%s)" % state)
+            return 0 if state == "DONE" else 1
+        elif state == "UNKNOWN":
+            unknown_since = unknown_since or time.monotonic()
+            if time.monotonic() - unknown_since > 15:
+                print("the companion has no record of task %s: %s" % (task, text) + ("" if open_app else "\n(the phone may have refused a background start: open the companion manually, then retry with --background)"))
+                return 1
+        elif state != last: print("... %s" % state.lower()); last = state
+        if time.monotonic() > deadline:
+            print("still %s after %d s; the task continues on the phone. Check later: scripts/band-install status %s" % ((state or "unknown").lower(), seconds, task))
+            return 3
+        time.sleep(2)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("\n", 2)[2])
+    ap.add_argument("--companion-apk", default=str(Path(__file__).resolve().parent.parent / ".cache/tuya-direct/personal-debug-no-secret.apk"), help="freshly built companion APK whose bundled apps must match this install")
+    ap.add_argument("-s", "--serial", default=os.environ.get("ANDROID_SERIAL"), help="adb device serial or host:port (or set ANDROID_SERIAL)")
+    ap.add_argument("--wait", type=int, default=None, metavar="SECONDS", help="how long to follow the task (default 300)")
+    ap.add_argument("--no-wait", action="store_true", help="return once the phone has the task")
+    ap.add_argument("--background", action="store_true", help="do not bring the companion's screen up before starting the task")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list")
+    sub.add_parser("notices")
+    sub.add_parser("storage")
+    mt = sub.add_parser("maptest"); mt.add_argument("--slot", type=int, required=True, choices=[0]); mt.add_argument("--force", action="store_true", required=True)
+    rd = sub.add_parser("read"); rd.add_argument("path"); rd.add_argument("--out", help="also copy the raw file to this path (needs a debuggable companion build: run-as)")
+    i = sub.add_parser("install"); i.add_argument("file"); i.add_argument("--slot", type=int); i.add_argument("--force", action="store_true", help="overwrite a slot that holds another app")
+    ip = sub.add_parser("install-private"); ip.add_argument("file"); ip.add_argument("sha256"); ip.add_argument("--slot", type=int); ip.add_argument("--force", action="store_true", help="overwrite a slot that holds another app")
+    pp = sub.add_parser("publish-private"); pp.add_argument("file"); pp.add_argument("sha256")
+    r = sub.add_parser("remove"); r.add_argument("--slot", type=int, required=True)
+    t = sub.add_parser("tiles"); t.add_argument("file")
+    pu = sub.add_parser("push"); pu.add_argument("name", choices=sorted(PUSH_TARGETS)); pu.add_argument("file")
+    sc = sub.add_parser("shortcuts"); sc.add_argument("file")
+    s = sub.add_parser("status"); s.add_argument("task", nargs="?")
+    sub.add_parser("holder")
+    fl = sub.add_parser("flash"); fl.add_argument("file"); fl.add_argument("--yes-flash", action="store_true", help="start the flash (the user has checked gates G1-G7); without it only the plan is printed")
+    fl.add_argument("--upload-only", action="store_true", help="upload and read back, but do not send the update command")
+    a = ap.parse_args(argv)
+    a.wait_given = a.wait is not None
+    if a.wait is None: a.wait = 300
+    if getattr(a, "slot", None) is not None and not 0 <= a.slot <= 15: ap.error("the slot must be 0..15")
+    adb = Adb(a.serial)
+    if a.cmd == "holder":
+        ok, text = holder(adb); end_session(adb)
+        if not ok: sys.exit("phone unreachable or no answer: " + text)
+        print(text); return 0
+    if a.cmd == "status":
+        state, text = status(adb, a.task); end_session(adb)
+        if state is None: sys.exit("phone unreachable: " + text)
+        print(text); return 0 if state in ("DONE", "RUNNING", "QUEUED") else 1
+    if a.cmd == "flash":
+        try: code = flash(adb, a)
+        finally: end_session(adb)
+        return code
+    data = None; extras = []
+    if a.cmd == "remove": extras = ["--ei", "slot", str(a.slot)]
+    elif a.cmd == "maptest": extras = ["--ei", "slot", "0", "--ez", "force", "true"]
+    elif a.cmd in ("install-private", "publish-private"):
+        if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,59}\.f3x", a.file) or not re.fullmatch(r"[0-9a-f]{64}", a.sha256):
+            ap.error("private app commands require a catalog filename and lowercase SHA-256")
+        extras = ["--es", "path", a.file, "--es", "sha256", a.sha256] + (["--ei", "slot", str(a.slot)] if getattr(a, "slot", None) is not None else []) + (["--ez", "force", "true"] if getattr(a, "force", False) else [])
+        print("The companion will verify this exact private app build.", flush=True)
+    elif a.cmd == "install":
+        data = Path(a.file).read_bytes()
+        if data[:4] != b"F3X1": sys.exit("%s is not an .f3x" % a.file)
+        extras = (["--ei", "slot", str(a.slot)] if a.slot is not None else []) + (["--ez", "force", "true"] if a.force else [])
+        print("REQUIRED before every install: rebuild ALL bundled .f3x apps and install the matching companion APK.", flush=True)
+        check = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "verify-f3x-bundle.py"), a.companion_apk, "--app", a.file])
+        if check.returncode: return check.returncode
+        print("sending %s (%d bytes, sha256 %s…)" % (a.file, len(data), hashlib.sha256(data).hexdigest()[:12]))
+    elif a.cmd == "read":
+        if not re.fullmatch(r"/(user/|nand/user/|nand/system/image/|nand/system/font/)[\x21-\x7e]{1,110}", a.path) or ".." in a.path: ap.error("the path must be under /user/, /nand/user/, /nand/system/image/ or /nand/system/font/ (printable ASCII, no ..)")
+        extras = ["--es", "path", a.path]
+    elif a.cmd == "push":
+        data = check_push(a.name, a.file)
+        extras = ["--es", "lib", a.name, "--es", "sha256", hashlib.sha256(data).hexdigest()]
+        data = None
+        print("pushing %s (%s, sha256 %s...) to %s" % (a.name, a.file, extras[-1][:12], PUSH_TARGETS[a.name][0]), flush=True)
+        stage_push(adb, a.name, a.file)
+    elif a.cmd == "tiles":
+        data = open(a.file, "rb").read()
+        if len(data) != 13 or data[:4] != b"TIL1": sys.exit("%s is not a 13-byte tiles.cfg (make one with watch/tiles_cfg.py --out)" % a.file)
+    elif a.cmd == "shortcuts":
+        data = open(a.file, "rb").read()
+        if len(data) != 16 or data[:4] != b"SCT1": sys.exit("%s is not a 16-byte shortcuts.cfg (\"SCT1\", 8 cell bytes, CRC-32 LE)" % a.file)
+        if zlib.crc32(data[:12]) != int.from_bytes(data[12:], "little") or any(c > 15 and c != 255 for c in data[4:12]): sys.exit("%s: bad CRC or a cell byte out of range (0..15 or 0xff)" % a.file)
+    task = send(adb, a.cmd.upper().replace("-", "_"), extras, data, not a.background)
+    if a.no_wait: print("check with: scripts/band-install status %s" % task); return 0
+    try:
+        code = wait(adb, task, a.wait, not a.background)
+        if a.cmd == "read" and a.out and code == 0:
+            name = re.sub(r"[^A-Za-z0-9._-]", "_", a.path.rsplit("/", 1)[-1] or "file")
+            r = subprocess.run(["adb"] + (["-s", adb.serial] if adb.serial else []) + ["exec-out", "run-as", PKG, "cat", "files/bandread/" + name], capture_output=True)
+            if r.returncode or not r.stdout: print("could not copy the raw file: " + (r.stderr.decode(errors="replace").strip() or "empty"))
+            else: open(a.out, "wb").write(r.stdout); print("raw file copied to %s (%d bytes)" % (a.out, len(r.stdout)))
+        return code
+    except KeyboardInterrupt:
+        print("\nstopped following; the task continues on the phone. Check later: scripts/band-install status %s" % task); return 130
+    finally: end_session(adb)
+
+
+if __name__ == "__main__": sys.exit(main())

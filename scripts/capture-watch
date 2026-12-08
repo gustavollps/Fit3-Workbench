@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# Firmware is a private bind-mounted input. It is never copied to the image.
+docker build -f Dockerfile.watch-emulator -t fit3-home-control-watch-emulator:local .
+exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/workspace/.cache/home \
+  -v "$PWD:/workspace" -w /workspace --entrypoint python3 \
+  fit3-home-control-watch-emulator:local "${CAPTURE_SCRIPT:-watch/capture.py}" "$@"

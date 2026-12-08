@@ -1,0 +1,23 @@
+Fit3 Workbench
+Copyright 2026 Fit3 Workbench contributors
+
+This project is licensed under the Apache License, Version 2.0 (see LICENSE).
+It is not affiliated with Samsung. "Samsung" and "Galaxy Fit3" are trademarks
+of their respective owners. No Samsung firmware is distributed.
+
+Third-party components
+----------------------
+- Google libsbc (android/app/src/main/cpp/libsbc) - Apache-2.0.
+  Upstream: https://github.com/google/libsbc; see that directory's LICENSE
+  and UPSTREAM files.
+- Opus 1.6.1 (watch/codec-study/third_party/opus-1.6.1) - BSD-3-Clause.
+  See COPYING and AUTHORS in that directory.
+- TJpgDec R0.03, Copyright (C) 2021, ChaN (watch/third_party/tjpgd) - permissive
+  license stated in the header of tjpgd.c; it must be retained.
+- fit3-toolkit (https://github.com/yksen/fit3-toolkit), Apache-2.0 - not
+  vendored; fetched at the pinned revision in sources.lock.json at build time.
+- docs/catalog/source/photo-nathan-anderson.jpg - Unsplash License; credit is
+  given in docs/catalog/index.html.
+
+Research references (no source copied; see sources.lock.json): Fit3-App
+(GPL-3.0) and fit3-flasher (no license file).

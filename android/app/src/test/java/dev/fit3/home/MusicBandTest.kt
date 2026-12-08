@@ -1,0 +1,174 @@
+package dev.fit3.home
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class MusicBandTest {
+    private fun header(version: Int, frames: Int, title: String = "Song", artist: String = "Band"): ByteArray {
+        val b = ByteArray(80)
+        "F3SB".toByteArray().copyInto(b); b[4] = version.toByte(); b[6] = 35
+        for (i in 0..3) b[8 + i] = (frames ushr (8 * i)).toByte()
+        if (version == 1) { b[5] = 0xBD.toByte(); b[12] = 83 } else { b[5] = 0xFD.toByte(); b[7] = 1; b[12] = 240.toByte() }
+        title.toByteArray().copyInto(b, 16); artist.toByteArray().copyInto(b, 48)
+        return b
+    }
+    private fun client(band: MockBand) = BandFiles(band.input, band.output) { }
+
+    @Test fun tombstoneIsShorterThanAHeaderAndNeverParsesAsTrack() {
+        assertEquals(8, MusicBand.TOMBSTONE.size)
+        assertTrue(MusicBand.TOMBSTONE.size < MusicTransfer.HEADER_BYTES)
+        assertEquals(MusicBand.State.EMPTY, MusicBand.parse(3, MusicBand.TOMBSTONE, 8).state)
+        assertTrue(MusicBand.isTombstone(MusicBand.TOMBSTONE)); assertFalse(MusicBand.isTombstone(ByteArray(8)))
+    }
+    @Test fun opusDurationIs20msPerPacketAndNamesAreRead() {
+        val s = MusicBand.parse(0, header(2, 9000, "Hello", "Adele"), 80 + 9000L * 240)
+        assertEquals(MusicBand.State.TRACK, s.state)
+        assertEquals(MusicCodec.OPUS_96, s.track!!.codec); assertEquals(180_000L, s.track!!.durationMs)
+        assertEquals("Hello", s.track!!.title); assertEquals("Adele", s.track!!.artist)
+        assertEquals("3:00", MusicBand.clock(s.track!!.durationMs)); assertTrue(s.track!!.complete)
+        assertEquals(MusicCodec.OPUS_64, MusicBand.parse(0, header(2, 9000, "Hello", "Adele"), 80 + 9000L * 160).track!!.codec)
+    }
+    @Test fun sbcDurationUsesFramesTimesSamplesOverRate() {
+        // 0xBD: 44.1 kHz, 16 blocks, 8 subbands = 128 samples per frame, as sbf_duration_ms
+        assertEquals(9_999L, MusicBand.durationMs(MusicCodec.SBC, 3445, 0xBD))
+        val s = MusicBand.parse(1, header(1, 3445), 80 + 3445L * 83)
+        assertEquals(MusicCodec.SBC, s.track!!.codec); assertEquals(9_999L, s.track!!.durationMs)
+    }
+    @Test fun sbcFrameLengthMatchesTheKnownTrackFormat() = assertEquals(83, MusicBand.sbcFrameLen(0xBD, 35))
+    @Test fun shortFileMissingFileAndBadHeadersAreNotTracks() {
+        assertEquals(MusicBand.State.EMPTY, MusicBand.parse(0, null, null).state)
+        assertEquals(MusicBand.State.EMPTY, MusicBand.parse(0, ByteArray(79), 79).state)
+        assertEquals(MusicBand.State.UNPLAYABLE, MusicBand.parse(0, ByteArray(80), 80).state)
+        val v3 = header(2, 10).also { it[4] = 3 }
+        assertEquals(MusicBand.State.UNPLAYABLE, MusicBand.parse(0, v3, 4000).state)
+        val badLen = header(1, 10).also { it[12] = 82 }
+        assertEquals(MusicBand.State.UNPLAYABLE, MusicBand.parse(0, badLen, 4000).state)
+        val noFrames = header(2, 0)
+        assertEquals(MusicBand.State.UNPLAYABLE, MusicBand.parse(0, noFrames, 4000).state)
+    }
+    @Test fun truncatedPayloadStillListsButIsMarkedIncomplete() {
+        val s = MusicBand.parse(0, header(1, 100), 80 + 83 * 10L)
+        assertEquals(MusicBand.State.TRACK, s.state); assertFalse(s.track!!.complete)
+    }
+    @Test fun readsOnlyTheFirstBlockOfALargeFile() {
+        val big = header(2, 1000) + ByteArray(50_000)
+        val band = MockBand(mutableMapOf("/user/music004.f3sb" to big))
+        val slot = MusicBand.readSlot(client(band), 4)
+        assertEquals(MusicBand.State.TRACK, slot.state); assertEquals(big.size.toLong(), slot.fileBytes)
+        assertEquals(1, band.log.count { it == "062" })         // MockBand serves 1000-byte blocks: one block, not fifty
+    }
+    @Test fun slotPathsHaveThreeDigitsAndNoFixedTwelve() {
+        assertEquals("/user/music000.f3sb", MusicTransfer.path(0)); assertEquals("/user/music011.f3sb", MusicTransfer.path(11))
+        assertEquals("/user/music254.f3sb", MusicTransfer.path(MusicTransfer.SLOTS - 1))
+        assertEquals(255, MusicTransfer.SLOTS)
+        assertThrows(IllegalArgumentException::class.java) { MusicTransfer.path(MusicTransfer.SLOTS) }
+        assertThrows(IllegalArgumentException::class.java) { MusicTransfer.path(-1) }
+    }
+    @Test fun listStopsAfterFourMissingFilesAndDropsTheTrailingOnes() {
+        val band = MockBand(mutableMapOf("/user/music001.f3sb" to header(2, 10), "/user/music002.f3sb" to MusicBand.TOMBSTONE.copyOf()))
+        val all = MusicBand.list(client(band), pause = { })
+        assertEquals(3, all.size)                                   // 000 missing (kept, it is inside the list), 001 track, 002 marker; 003..006 missing end the scan
+        assertEquals(MusicBand.State.TRACK, all[1].state)
+        assertEquals(MusicBand.State.EMPTY, all[2].state); assertEquals(8L, all[2].fileBytes)
+        assertEquals(7, band.log.count { it.startsWith("061/user/music") })   // 000..006
+        assertEquals(0, MusicBand.list(client(MockBand()), pause = { }).size)
+    }
+    @Test fun listStartsANewSessionAfterEveryHeaderItReadsOfALongFile() {
+        val long = header(2, 10, "A").copyOf(5000)
+        val band = MockBand(mutableMapOf("/user/music000.f3sb" to long, "/user/music001.f3sb" to long, "/user/music002.f3sb" to MusicBand.TOMBSTONE.copyOf()))
+        var sessions = 0
+        val all = MusicBand.list({ work -> sessions++; work(client(band)) }, pause = { })
+        assertEquals(3, all.size)
+        assertEquals(3, sessions)      // 000 | 001 | 002 and the missing ones: a header of a long file ends its session
+    }
+    @Test fun listCoversMoreThanTwelveSongs() {
+        val files = (0 until 30).associate { MusicTransfer.path(it) to header(2, 10, "S$it") }.toMutableMap()
+        val all = MusicBand.list(client(MockBand(files)), pause = { })
+        assertEquals(30, all.size); assertTrue(all.all { it.state == MusicBand.State.TRACK })
+        assertEquals("S29", all[29].track!!.title); assertEquals("Slot 30: S29", all[29].label())
+    }
+    @Test fun aGapOfThreeIsToleratedAndFirstFreeTakesClearedSlotsFirst() {
+        val band = MockBand(mutableMapOf("/user/music000.f3sb" to header(2, 10), "/user/music004.f3sb" to header(2, 10), "/user/music005.f3sb" to MusicBand.TOMBSTONE.copyOf()))
+        val all = MusicBand.list(client(band), pause = { })
+        assertEquals(6, all.size)
+        assertEquals(1, MusicBand.firstFree(all))                   // the lowest empty slot, a never-written one inside the list
+        val full = all.map { if (it.state == MusicBand.State.EMPTY) MusicBand.Slot(it.slot, MusicBand.State.TRACK, MusicBand.Track("t", "a", MusicCodec.SBC, 1, 1, true)) else it }
+        assertEquals(6, MusicBand.firstFree(full))                  // no free slot inside: the next number
+        assertEquals(0, MusicBand.firstFree(emptyList()))
+        val everything = (0 until MusicTransfer.SLOTS).map { MusicBand.Slot(it, MusicBand.State.UNPLAYABLE) }
+        assertNull(MusicBand.firstFree(everything))                 // all 255 names in use
+    }
+    @Test fun clearWritesTombstoneVerifiesAndReturnsPreviousContent() {
+        val band = MockBand(mutableMapOf("/user/music007.f3sb" to header(2, 10, "Old") + ByteArray(5000)))
+        val before = MusicBand.clear(client(band), 7)
+        assertEquals("Old", before.track!!.title)
+        assertArrayEquals(MusicBand.TOMBSTONE, band.files["/user/music007.f3sb"])
+        assertEquals(MusicBand.State.EMPTY, MusicBand.readSlot(client(band), 7).state)
+        assertTrue(MusicBand.clearedMessage(before).contains("Slot 8"))
+    }
+    @Test fun clearFailsWhenTheBandStillReportsALongerFile() {
+        // a band that keeps the old tail after a shorter write: read-back is longer than the marker
+        val band = MockBand(mutableMapOf("/user/music002.f3sb" to header(2, 10)), keepTailOnShortWrite = true)
+        assertThrows(BandFiles.BandException::class.java) { MusicBand.clear(client(band), 2) }
+    }
+    @Test fun clearOfAnEmptySlotStillWritesTheMarker() {
+        val band = MockBand()
+        MusicBand.clear(client(band), 0)
+        assertArrayEquals(MusicBand.TOMBSTONE, band.files["/user/music000.f3sb"])
+    }
+
+    @Test fun listPausesAfterAPresentFileButNotAfterAMissingOneAndUsesTheLongPauseForALongFile() {
+        val band = MockBand(mutableMapOf("/user/music000.f3sb" to header(2, 10), "/user/music001.f3sb" to MusicBand.TOMBSTONE.copyOf()))
+        val pauses = ArrayList<Long>()
+        MusicBand.list(client(band), pause = { pauses += it })
+        assertEquals(listOf(250L, 250L), pauses)                    // slots 000 and 001 exist; the four missing ones that end the scan add none
+        val long = MockBand(mutableMapOf("/user/music000.f3sb" to header(2, 10).copyOf(5000)))
+        pauses.clear()
+        MusicBand.list({ work -> work(client(long)) }, pause = { pauses += it })
+        assertEquals(listOf(2300L), pauses)                         // the open export of a long file: the new session waits, no extra 250
+    }
+    @Test fun aSmallFileGetsItsPlaylistFingerprintFromTheHeaderReadAndALargeOneDoesNot() {
+        val small = header(2, 10, "Tiny").copyOf(500)               // whole file inside the first 1,000-byte block
+        val band = MockBand(mutableMapOf("/user/music003.f3sb" to small, "/user/music004.f3sb" to header(2, 10) + ByteArray(50_000)))
+        val s = MusicBand.readSlot(client(band), 3)
+        assertEquals(MusicPlaylists.fingerprint(3, small), s.fingerprint)
+        assertNull(MusicBand.readSlot(client(band), 4).fingerprint)  // the band answered in smaller blocks than 4,096: no extra reads, no fingerprint
+        assertNull(MusicBand.readSlot(client(MockBand(mutableMapOf("/user/music000.f3sb" to MusicBand.TOMBSTONE.copyOf()))), 0).fingerprint)
+    }
+    @Test fun sentSlotFingerprintsTheFirst4096BytesOnlyWhenEnoughOfThemAreKnown() {
+        val prefix = header(2, 50) + ByteArray(4016) { (it * 3).toByte() }
+        assertEquals(4096, prefix.size)
+        val full = MusicBand.sentSlot(5, prefix, 90_000)
+        assertEquals(MusicBand.State.TRACK, full.state); assertEquals(90_000L, full.fileBytes)
+        assertEquals(MusicPlaylists.fingerprint(5, prefix), full.fingerprint)
+        assertNull(MusicBand.sentSlot(5, prefix.copyOf(1000), 90_000).fingerprint)         // fewer than 4,096 of a longer file
+        val whole = header(2, 10).copyOf(300)
+        assertEquals(MusicPlaylists.fingerprint(5, whole), MusicBand.sentSlot(5, whole, 300).fingerprint)  // a short file is fingerprinted whole
+    }
+    @Test fun withSlotReplacesOrAppendsAndRefusesAGap() {
+        fun t(n: Int) = MusicBand.Slot(n, MusicBand.State.TRACK, MusicBand.Track("t$n", "a", MusicCodec.SBC, 1, 1, true))
+        val listed = listOf(t(0), MusicBand.Slot(1, MusicBand.State.EMPTY, fileBytes = 8))
+        val replaced = MusicBand.withSlot(listed, t(1))
+        assertEquals("t1", replaced[1].track!!.title); assertEquals(2, replaced.size)
+        assertEquals(MusicBand.State.EMPTY, listed[1].state)       // the input list is untouched
+        assertEquals(3, MusicBand.withSlot(listed, t(2)).size)
+        assertThrows(IllegalArgumentException::class.java) { MusicBand.withSlot(listed, t(3)) }
+    }
+    @Test fun clearCheckSeesTheSlotAsItIsAndAMismatchAbortsBeforeAnyWrite() {
+        val band = MockBand(mutableMapOf("/user/music007.f3sb" to header(2, 10, "Other song") + ByteArray(5000)))
+        var seen: String? = null
+        val e = assertThrows(IllegalStateException::class.java) {
+            MusicBand.clear(client(band), 7) { seen = it.track?.title; check(it.track?.title == "Old song") { "slot 8 changed" } }
+        }
+        assertEquals("slot 8 changed", e.message); assertEquals("Other song", seen)
+        assertEquals(80 + 5000, band.files["/user/music007.f3sb"]!!.size)          // untouched
+        assertTrue(band.log.none { it == "300" || it.startsWith("33bin") })       // no write was even started: the marker is never written
+    }
+    @Test fun clearCheckThatAcceptsLetsTheMarkerBeWritten() {
+        val band = MockBand(mutableMapOf("/user/music007.f3sb" to header(2, 10, "Old song") + ByteArray(5000)))
+        var calls = 0
+        val before = MusicBand.clear(client(band), 7) { calls++; check(it.track?.title == "Old song") }
+        assertEquals(1, calls); assertEquals("Old song", before.track!!.title)
+        assertArrayEquals(MusicBand.TOMBSTONE, band.files["/user/music007.f3sb"])
+    }
+}

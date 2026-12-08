@@ -1,0 +1,19 @@
+# To-do lists and band sync
+
+The companion owns its lists locally; no separate to-do app or provider is required. Work, General and Groceries are fixed lists. Create other lists, rename or delete them, add and edit items, check and uncheck them, and clear completed items in the To-do tab. Items can have a due date and a reminder. List names and item content are encrypted using a device key in the app's private database; reminder scheduling metadata remains accessible while locked. Android backup is disabled for the app. See `NotesStore` (storage and fixed lists), `TodoLists` (editing) and the Android manifest (backup).
+
+Reminders use notifications and scheduled alarms. Notification permission may be needed to display them. If exact alarms are unavailable, the app uses an inexact alarm. A reminder firing while the device is locked hides its item text. Alarms are restored after reboot or app replacement and when the list interface starts; missed reminders are scheduled again. Completing an item cancels its reminder. See `ListReminders.schedule`, `restore`, and `notifyDue`.
+
+## Sync
+
+Install matching companion and band app builds. Opening a list only loads its local contents; it does not sync. Checking or editing items saves locally without an immediate band sync. Leaving an edited list, switching away from the To-do tab, or putting the app in the background requests a sync after pending local writes finish. Leaving an unchanged list does not sync. The sync button also requests a sync at any time. On Android 12 and later, manual sync requests Nearby devices (Bluetooth connect) permission if needed; automatic sync silently skips the request until permission is granted. Bluetooth and a reachable band are required, and the local source refuses sync while the phone is locked. See `TodoLists.enter` and `flush`, `ListSyncUi`, and `LocalTodoSource.checkUnlocked`.
+
+The phone first reads `/user/todo.sav` and applies valid changes for the previous snapshot to the local items, then writes `/user/todo.dat` and reads it back to verify the transfer. A journal helps recover when a write succeeded but its acknowledgement was lost. Changes on the band remain pending until a successful sync. A damaged, stale or inconsistent marks file is ignored. The phone stores the snapshot-to-item mapping locally; the band receives list names, item text and completion state, not reminders or due dates. See `TodoSync.run` and `SyncStateStore`.
+
+The snapshot holds at most 8 lists, 200 items per list, 600 items in total and 100 KiB. Open items are selected before completed items across the selected lists, while preserving their order within each list. The band receives list names up to 24 bytes and item text up to 160 bytes after conversion to plain ASCII; accents are folded and unsupported characters replaced. Totals can include items omitted by these limits. The band app pages long lists and reports omissions. See `TodoFile` constants and `forBand`, `LocalTodoSource.selectForBand`, and `watch/todo_app.c`.
+
+## File formats
+
+All integer fields are little-endian; both files end in an IEEE CRC-32 of the preceding bytes. Snapshot files begin with `TDO1` or `TDO2`, a 32-bit snapshot ID, list count, reserved byte, total item count and two reserved 16-bit fields. Each list has a length-prefixed name, an item count byte, and, for `TDO2`, 16-bit open and done totals. Each item has a flags byte (bit 0 means done), a byte length and text. Text is UTF-8 without control characters. `TDO1` uses serialized item counts as totals.
+
+Marks files contain `TDM1`, the snapshot ID, a 16-bit item count, a reserved 16-bit zero, and two bitmaps: current done values and changes from the snapshot. Bits past the item count must be zero. The phone validates the ID, count, CRC and consistency with the previous snapshot before applying changes. The source definitions and host tests are `TodoFile.kt`, `TodoSync.kt`, `watch/todo.h` and their tests.

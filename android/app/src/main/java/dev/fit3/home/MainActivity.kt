@@ -250,6 +250,7 @@ class MainActivity : Activity() {
         if (requestCode == MapTab.PICK && resultCode == RESULT_OK) data?.data?.let { mapTab.onPicked(it) }
         if (requestCode == MusicTab.PICK && resultCode == RESULT_OK) data?.let { d -> musicTab.onPicked(d.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(d.data)) }
         if (requestCode == MusicTab.PICK_FOLDER && resultCode == RESULT_OK) data?.data?.let { musicTab.onFolderPicked(it) }
+        if (requestCode == BandAppsCard.PICK_F3X && resultCode == RESULT_OK) data?.data?.let { bandHub.onAppPicked(it) }
         if (requestCode == FirmwareCard.PICK && resultCode == RESULT_OK) data?.data?.let { settings.onFirmwarePicked(it) }
     }
     override fun onResume() {

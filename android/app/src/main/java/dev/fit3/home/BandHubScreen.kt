@@ -19,6 +19,7 @@ class BandHubScreen(private val act: Activity, private val ui: Ui, private val o
     private var page = 0
     private var faceImage: ImageView? = null
 
+    fun onAppPicked(uri: android.net.Uri) = apps.onPicked(uri)
     fun build(): View { show(0); return root }
     fun savePage(): Int = page
     fun restorePage(saved: Int) { show(saved.coerceIn(0, 3)) }

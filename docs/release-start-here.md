@@ -22,7 +22,7 @@ Firmware changes can permanently disable the band. Sync health data and keep a s
 
 Both firmware files contain Samsung firmware. They are not covered by this project's Apache license. The stock file is a community copy; its Samsung provenance and signature have not been established. Hash and container checks detect a changed file, but do not establish that flashing is safe on your device.
 
-Keep the band charging at 50% or more and within 1 m of the device transferring the firmware. Do not flash while Galaxy Wearable is syncing or if another pending OTA package may be on the band.
+Keep the band charging at 50% or more and within 1 m of the device transferring the firmware. The user reports two or three successful firmware updates through the companion on a patched band while Galaxy Wearable was running. Stopping Wearable is not a demonstrated requirement. Do not flash while Galaxy Wearable is syncing or if another pending OTA package may be on the band.
 
 ## First installation from stock firmware
 

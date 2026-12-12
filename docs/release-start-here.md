@@ -18,7 +18,7 @@ The firmware files inside the APK and ZIP are byte-for-byte copies of the existi
 
 ## Before flashing
 
-Firmware changes can permanently disable the band. Sync health data and keep a separate copy of the stock package. The companion implements Bluetooth firmware upload, read-back verification and installation. First flashing from stock with this companion alone is unverified; the established initial setup procedure uses a factory reset and a Bluetooth-capable computer. There is no established wired recovery for a band that cannot boot.
+Firmware changes can permanently disable the band. Sync health data and keep a separate copy of the stock package. The companion implements Bluetooth firmware upload, read-back verification and installation. First flashing from stock with this companion alone is unverified. The companion offers an experimental setup-screen route based on the established factory-reset and computer procedure. There is no established wired recovery for a band that cannot boot.
 
 Both firmware files contain Samsung firmware. They are not covered by this project's Apache license. The stock file is a community copy; its Samsung provenance and signature have not been established. Hash and container checks detect a changed file, but do not establish that flashing is safe on your device.
 
@@ -26,10 +26,11 @@ Keep the band charging at 50% or more and within 1 m of the device transferring 
 
 ## First installation from stock firmware
 
-1. Verify **SM-R390 / R390XXU0AZA3** on the band and sync your data before resetting it. Record its Bluetooth address for later connections.
-2. Read the [Fit3 Flasher instructions](https://github.com/yuriyurin/fit3-flasher) for desktop Chrome or Edge, or the [toolkit instructions](https://github.com/yksen/fit3-toolkit/tree/c9ecea8a3278553c3e768d648dc090fc4725de4f). The flasher is separate software and is not included in this download.
-3. Factory-reset the band, leave it on its setup screen, and pair it with the computer. Keep the phone's Bluetooth off during the computer transfer. Select the extracted `firmware/out-music-native-3.bin` as the custom package and follow the flasher's validation, upload and separate installation steps. Stop if pairing, transfer or verification fails.
-4. After the band restarts, set it up with Galaxy Wearable on your phone. Then install the companion APK and follow the next section.
+1. Verify **SM-R390 / R390XXU0AZA3** on the band and sync your data before resetting it. A factory reset erases band data.
+2. Install and open the companion on your phone. Factory-reset the band and leave it on its setup screen. Pair the band with the phone in Android Bluetooth settings, accepting any pairing request on the band.
+3. In **Band > Settings > Advanced > Flash firmware**, grant Nearby devices permission and open **First flash from stock firmware**. Tap **Test setup-screen connection**. This is a read-only connection check; success does not prove that writing works or that the firmware is compatible. The Android first-flash route has not yet been verified on a stock band.
+4. Select the included custom firmware and complete the displayed requirements. Upload and verify it; stop if pairing, the connection test, upload or verification fails. When verification succeeds, send the separate installation command and allow the band to restart.
+5. Set up the restarted band with Galaxy Wearable. If the Android route does not work, the [toolkit's computer procedure](https://github.com/yksen/fit3-toolkit/tree/c9ecea8a3278553c3e768d648dc090fc4725de4f) is an alternative; it requires a Bluetooth-capable computer and setup-screen pairing.
 
 ## Companion and band apps
 
@@ -50,7 +51,7 @@ In the companion, open **Band > Settings > Advanced > Flash firmware**. The incl
 
 ## Returning to stock
 
-Select the included `stock-aza3.bin` in the firmware card while the custom firmware still works; its file is loaded and checked automatically. Stock removes Application Hub and the Bluetooth patches. The companion will then lose its established access path; use the factory-reset/computer procedure if you need to flash again. A stock package does not guarantee recovery from a band that no longer boots.
+Select the included `stock-aza3.bin` in the firmware card while the custom firmware still works; its file is loaded and checked automatically. Stock removes Application Hub and the Bluetooth patches. The companion will then lose its established access path; the experimental setup-screen route or the computer procedure is needed to flash again. A stock package does not guarantee recovery from a band that no longer boots.
 
 ## Verify your download
 

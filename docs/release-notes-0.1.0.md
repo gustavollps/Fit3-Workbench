@@ -8,7 +8,7 @@ The optional `Fit3-Workbench-0.1.0.zip` includes the same APK, separate apps and
 
 Apps: Music, Home controls, Map, To-do, Shortcuts, Sets timer, Level, Photo, Space probe, Counter, Dice, Tennis Score and Mars Production. Diagnostic test apps are excluded.
 
-Read the included setup guide before proceeding. The companion can upload, verify and flash firmware over Bluetooth, as well as install band apps. **The first flash from stock using this companion alone is unverified.** The established first-flash procedure uses a factory reset and a Bluetooth-capable computer.
+Read the included setup guide before proceeding. The companion can upload, verify and flash firmware over Bluetooth, as well as install band apps. **The first flash from stock using this companion alone is unverified.** An experimental setup-screen route follows the established factory-reset and computer procedure; it has not yet been verified on Android.
 
 The custom firmware includes Application Hub, tiles, ring, GPS pin and native Music controls. Stock is supplied for rollback; installing it removes the custom features and companion access. Firmware changes may permanently disable the band. Other firmware versions and downgrades are unsupported. Firmware contains Samsung software and is outside the project's Apache license; the stock package is a community copy with unestablished Samsung provenance/signature.
 

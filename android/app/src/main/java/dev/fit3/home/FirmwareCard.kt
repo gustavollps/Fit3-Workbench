@@ -47,6 +47,9 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     private lateinit var grantNearby: Button
     private lateinit var grantNotifications: Button
     private lateinit var removeBatteryOpt: Button
+    private lateinit var setupProbe: Button
+    private lateinit var setupProbeStatus: TextView
+    @Volatile private var probingSetup = false
     private lateinit var batteryHint: TextView
     private lateinit var cVersion: CheckBox
     private lateinit var cCharger: CheckBox
@@ -68,6 +71,8 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         grantNearby = ui.secondary(act.getString(R.string.fw_allow_nearby)) { act.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2) }
         grantNotifications = ui.secondary(act.getString(R.string.fw_allow_notifications)) { act.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1) }
         removeBatteryOpt = ui.secondary(act.getString(R.string.fw_remove_battery_opt)) { requestBatteryExemption() }
+        setupProbeStatus = ui.muted("")
+        setupProbe = ui.secondary(act.getString(R.string.fw_setup_probe)) { probeSetup() }
         batteryHint = ui.muted(act.getString(R.string.fw_battery_hint)).apply { setPadding(0, ui.dp(6), 0, 0) }
         removeFile = ui.secondary(act.getString(R.string.fw_remove_file)) { discardStaged() }
         chooseFile = ui.secondary(act.getString(R.string.fw_choose_file)) { pick() }
@@ -89,6 +94,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         val body = ui.column().apply {
             addView(ui.muted(act.getString(R.string.fw_hint)))
             addView(ui.text(act.getString(R.string.fw_warning), 13f, ui.color(R.color.danger)).apply { setPadding(0, ui.dp(8), 0, ui.dp(8)) })
+            addView(ui.collapsible(act.getString(R.string.fw_setup_title), ui.muted(act.getString(R.string.fw_setup_steps)), setupProbe, setupProbeStatus).view)
             addView(ui.text(act.getString(R.string.fw_requirements), 15f, bold = true))
             addView(ui.row(grantNearby, grantNotifications, removeBatteryOpt)); addView(batteryHint)
             addView(ui.text(act.getString(R.string.fw_step_package), 15f, bold = true).apply { setPadding(0, ui.dp(12), 0, 0) })
@@ -144,6 +150,26 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         }, "firmware-bundled").start()
     }
 
+    private fun probeSetup() {
+        if (probingSetup || FirmwareJob.running.get()) return
+        probingSetup = true
+        setupProbeStatus.text = act.getString(R.string.fw_setup_testing)
+        render()
+        Thread({
+            val result = runCatching { BandLink.probeSetup(act.applicationContext) }
+            act.runOnUiThread {
+                probingSetup = false
+                if (!act.isDestroyed && !act.isFinishing) {
+                    setupProbeStatus.text = result.fold(
+                        { act.getString(R.string.fw_setup_ok, it) },
+                        { act.getString(R.string.fw_setup_failed, it.message ?: it.javaClass.simpleName) }
+                    )
+                    render()
+                }
+            }
+        }, "firmware-setup-probe").start()
+    }
+
     private fun requestBatteryExemption() {
         val direct = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${act.packageName}"))
         runCatching { act.startActivity(direct) }.onFailure {
@@ -194,7 +220,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     private fun startFlash() {
         val info = staged?.info ?: return
         val file = staged?.file ?: return
-        if (FirmwareRequirements.missing(inputs(forUpdate = false)).isNotEmpty() || mismatch(info) != null) { render(); return }
+        if (probingSetup || FirmwareRequirements.missing(inputs(forUpdate = false)).isNotEmpty() || mismatch(info) != null) { render(); return }
         val task = "fw-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         try { FirmwareFlashService.start(act, task, file, info.sha256, startUpdate = false) }
         catch (e: Exception) { lastText.text = act.getString(R.string.fw_file_bad, e.message ?: e.javaClass.simpleName); return }
@@ -203,7 +229,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
 
     /** Step two: only the update command, for the package verified on the band. Needs every confirmation and FLASH, afresh each time. */
     private fun sendUpdateCommand() {
-        if (FirmwareJob.running.get() || !FirmwareCatalog.verifiedSelectionMatches(selected, FirmwareFlashService.verified(act)?.sha256, checking) ||
+        if (probingSetup || FirmwareJob.running.get() || !FirmwareCatalog.verifiedSelectionMatches(selected, FirmwareFlashService.verified(act)?.sha256, checking) ||
             FirmwareRequirements.missing(inputs(forUpdate = true)).isNotEmpty()) { render(); return }
         val task = "fw-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         try { FirmwareFlashService.startUpdateCommand(act, task) }
@@ -259,11 +285,12 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         val shown = if (verifiedSelection) missingUpdate else missing        // only the matching verified upload can proceed to installation
         needed.text = if (shown.isEmpty()) act.getString(R.string.fw_ready) else act.getString(R.string.fw_still_needed) + "\n" + shown.joinToString("\n") { "• $it" }
         needed.setTextColor(ui.color(if (shown.isEmpty()) R.color.success else R.color.text_secondary))
-        ui.enable(start, !running && !checking && missing.isEmpty())
+        ui.enable(setupProbe, !running && !probingSetup)
+        ui.enable(start, !running && !checking && !probingSetup && missing.isEmpty())
         verifiedText.visibility = if (verifiedSelection && !running) View.VISIBLE else View.GONE
         if (ver != null) verifiedText.text = act.getString(R.string.fw_verified, ver.label.ifEmpty { "package" }, ver.sha256.take(12), SimpleDateFormat("d MMM HH:mm", Locale.US).format(Date(ver.at)))
         sendUpdate.visibility = if (verifiedSelection && !running) View.VISIBLE else View.GONE
-        ui.enable(sendUpdate, verifiedSelection && !running && missingUpdate.isEmpty())
+        ui.enable(sendUpdate, verifiedSelection && !running && !probingSetup && missingUpdate.isEmpty())
         ui.enable(removeFile, !running && !checking && FirmwareFlashService.stagedFile(act).isFile)
         removeFile.visibility = if (FirmwareFlashService.stagedFile(act).isFile) View.VISIBLE else View.GONE
         listOf<View>(cVersion, cCharger, cRisk, typed).forEach { it.isEnabled = !running && !checking }

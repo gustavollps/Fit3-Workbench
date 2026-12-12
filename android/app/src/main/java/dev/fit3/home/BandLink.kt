@@ -59,6 +59,15 @@ object BandLink {
         }, work)
         }
 
+    /** Read the same system font as the PC first-flash probe. This checks the file service,
+     * not write permission, firmware compatibility, or whether installation will succeed. */
+    fun probeSetup(context: Context): Int = use(context, timeoutMs = 180_000, who = "Setup connection check") { files ->
+        val bytes = files.read("/nand/system/font/FONT_ROBOTO_22_GBK_en.bin", limit = 8 * 1024 * 1024)
+            ?: throw BandFiles.BandException("The band could not open the setup test file.")
+        if (bytes.isEmpty()) throw BandFiles.BandException("The setup test file was empty.")
+        bytes.size
+    }
+
     @Volatile private var openSocket: android.bluetooth.BluetoothSocket? = null
     @Volatile private var aborted = false
     /** Ends the current session of the holder labelled [label] at once (closes its socket: its blocked connect or write fails, and its thread unwinds). False when that label does not hold the link. */

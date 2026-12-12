@@ -18,4 +18,6 @@ __pycache__/
 
 # Band apps bundled into the companion (scripts/bundle-f3x)
 /android/app/build-f3x/
+/android/app/build-firmware/
+/android/app/build-public-info/
 /build/f3x-stage/

@@ -280,7 +280,8 @@
     <string name="fw_other_package">Any other package (checked, not recognised)</string>
     <string name="fw_choose_file">Choose package…</string>
     <string name="fw_remove_file">Remove file</string>
-    <string name="fw_no_file">No package chosen. Samsung firmware is not bundled: choose the .bin you built.</string>
+    <string name="fw_no_file">No package ready. Choose a package file for this version.</string>
+    <string name="fw_included">Included</string>
     <string name="fw_checking_file">Checking the package…</string>
     <string name="fw_file_ok">Checked OK: %1$s, %2$d bytes, %3$d components, SHA-256 %4$s…</string>
     <string name="fw_file_known">Package ready: %1$s</string>

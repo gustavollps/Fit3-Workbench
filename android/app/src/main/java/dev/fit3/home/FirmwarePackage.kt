@@ -97,7 +97,7 @@ object FirmwarePackage {
 
 /**
  * Known firmware packages, identified by SHA-256 of the uploaded file.
- * Packages contain Samsung firmware and are supplied by the user, never bundled.
+ * Packages contain Samsung firmware. Public releases bundle stock and the latest custom package; other builds may require a user-supplied file.
  * [Entry.patched] identifies packages carrying Application Hub and Bluetooth patches.
  */
 object FirmwareCatalog {
@@ -110,4 +110,8 @@ object FirmwareCatalog {
     )
 
     fun byHash(sha256: String): Entry? = ENTRIES.firstOrNull { it.sha256 == sha256.lowercase() }
+
+    /** A verified OTA file authorizes installation only for the currently selected, fully checked version. */
+    fun verifiedSelectionMatches(selected: Int, verifiedSha256: String?, checking: Boolean): Boolean =
+        !checking && verifiedSha256 != null && ENTRIES.getOrNull(selected)?.sha256 == verifiedSha256
 }

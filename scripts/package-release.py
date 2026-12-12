@@ -20,6 +20,10 @@ FIRMWARE = {
     "out-music-native-3.bin": "7ec439fff1a8179d52a08117d27962b5e3d3ef069c2d1043cc72ef909bf3af90",
 }
 
+firmware_spec = importlib.util.spec_from_file_location("release_firmware_bundle", ROOT / "scripts/bundle-firmware.py")
+firmware_bundle = importlib.util.module_from_spec(firmware_spec)
+firmware_spec.loader.exec_module(firmware_bundle)
+
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
@@ -88,8 +92,7 @@ def package(apk, stock, custom, output, guide, notes, *, root=ROOT):
             lower = name.lower()
             if lower.endswith("/fit3_tuya_cloud.json"):
                 raise ValueError("APK contains private Tuya provisioning")
-            if lower.startswith("assets/") and (lower.endswith(".bin") or "/firmware/" in lower):
-                raise ValueError("firmware must remain outside the APK")
+    firmware_bundle.verify_apk(apk, {name.removeprefix("firmware/"): data for name, data in firmware_bytes.items()})
     count = verify_bundle(apk, bundle, stage)
     if count != 13:
         raise ValueError("expected exactly 13 bundled public band apps")

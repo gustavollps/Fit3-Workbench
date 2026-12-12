@@ -17,6 +17,11 @@ android {
     }
     // Band apps bundled by scripts/bundle-f3x (assets/f3x/*.f3x + index.json); the directory is optional, the card says when it is missing.
     sourceSets.getByName("main").assets.srcDir(file("build-f3x/assets"))
+    if (publicRelease) {
+        require(file("build-firmware/assets/firmware").isDirectory) { "Run scripts/build-public-apk to stage the release firmware" }
+        sourceSets.getByName("main").assets.srcDir(file("build-firmware/assets"))
+        sourceSets.getByName("main").assets.srcDir(file("build-public-info/assets"))
+    }
     ndkVersion = "27.2.12479018"
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     buildFeatures { buildConfig = true }

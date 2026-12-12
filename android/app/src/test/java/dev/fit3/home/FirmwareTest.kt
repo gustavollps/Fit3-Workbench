@@ -198,6 +198,35 @@ class FirmwareFlashTest {
     }
 }
 
+class FirmwareVerifiedSelectionTest {
+    private val custom = FirmwareCatalog.ENTRIES.indexOfFirst { it.file == "out-music-native-3.bin" }
+    private val stock = FirmwareCatalog.ENTRIES.indexOfFirst { it.file == "stock-aza3.bin" }
+
+    @Test fun switchingFromUploadedCustomToStockCannotInstallTheOldCustomPackage() {
+        val uploaded = FirmwareCatalog.ENTRIES[custom].sha256
+        assertTrue(FirmwareCatalog.verifiedSelectionMatches(custom, uploaded, checking = false))
+        assertFalse(FirmwareCatalog.verifiedSelectionMatches(stock, uploaded, checking = false))
+    }
+
+    @Test fun aMatchingStockUploadCanProceedAfterCheckingCompletes() {
+        val uploaded = FirmwareCatalog.ENTRIES[stock].sha256
+        assertTrue(FirmwareCatalog.verifiedSelectionMatches(stock, uploaded, checking = false))
+        assertFalse(FirmwareCatalog.verifiedSelectionMatches(custom, uploaded, checking = false))
+    }
+
+    @Test fun evenAMatchingUploadCannotInstallDuringValidation() {
+        for (selected in listOf(custom, stock)) {
+            assertFalse(FirmwareCatalog.verifiedSelectionMatches(selected, FirmwareCatalog.ENTRIES[selected].sha256, checking = true))
+        }
+    }
+
+    @Test fun noVerifiedRecordOrNoValidSelectionCannotInstall() {
+        assertFalse(FirmwareCatalog.verifiedSelectionMatches(custom, null, checking = false))
+        assertFalse(FirmwareCatalog.verifiedSelectionMatches(stock, null, checking = false))
+        assertFalse(FirmwareCatalog.verifiedSelectionMatches(-1, FirmwareCatalog.ENTRIES[custom].sha256, checking = false))
+    }
+}
+
 class FirmwareRequirementsTest {
     private val ok = FirmwareRequirements.Inputs(true, true, true, true, true, 80, false, true, true, true, true, "FLASH")
     @Test fun readyWhenEverythingHolds() = assertTrue(FirmwareRequirements.missing(ok).isEmpty())

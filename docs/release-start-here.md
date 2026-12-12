@@ -4,19 +4,21 @@ Unofficial, experimental software for the Samsung Galaxy Fit3 **SM-R390**, runni
 
 ## What to download
 
-Download `Fit3-Workbench-0.1.0.zip` from this project's GitHub release and extract it. It contains:
+Download **`Fit3-Workbench-0.1.0.apk`** from this project's GitHub release. It includes all 13 regular band apps and both firmware files. You can select the included firmware directly inside the companion; no separate firmware download or file picker is needed. Installing the APK does **not** automatically install firmware or apps on the band.
 
-- `Fit3-Workbench-0.1.0.apk`: Android companion with all 13 regular band apps already bundled.
+The optional `Fit3-Workbench-0.1.0.zip` provides separate files for computer-based flashing. Extract it to get:
+
+- `Fit3-Workbench-0.1.0.apk`: Android companion with all 13 regular band apps and both firmware files already bundled.
 - `firmware/out-music-native-3.bin`: latest custom build in this project's catalog, with Application Hub, tiles, ring, GPS pin and native Music controls.
 - `firmware/stock-aza3.bin`: community stock AZA3 package for rollback.
 - `band-apps/`: the same 13 installable apps as the APK, for separate use with compatible tools.
 - Checksums, a manifest, licenses and these instructions.
 
-The standalone APK is also available for users who already have compatible custom firmware. Installing the APK does **not** install firmware or apps on the band. Diagnostic apps shown in the companion's catalog are deliberately excluded from the download.
+The firmware files inside the APK and ZIP are byte-for-byte copies of the existing personal-project packages, identified by the hashes below. They were not rebuilt. Diagnostic apps shown in the companion's catalog are deliberately excluded from the download.
 
 ## Before flashing
 
-Firmware changes can permanently disable the band. Sync health data and keep a separate copy of the stock package. Initial setup from stock requires a factory reset and a Bluetooth-capable computer; the APK alone does not provide first-time flashing from stock firmware. There is no established wired recovery for a band that cannot boot.
+Firmware changes can permanently disable the band. Sync health data and keep a separate copy of the stock package. The companion implements Bluetooth firmware upload, read-back verification and installation. First flashing from stock with this companion alone is unverified; the established initial setup procedure uses a factory reset and a Bluetooth-capable computer. There is no established wired recovery for a band that cannot boot.
 
 Both firmware files contain Samsung firmware. They are not covered by this project's Apache license. The stock file is a community copy; its Samsung provenance and signature have not been established. Hash and container checks detect a changed file, but do not establish that flashing is safe on your device.
 
@@ -44,15 +46,15 @@ This APK uses a dedicated release signing key. If Android rejects an update over
 
 ## Updating an already modified band
 
-In the companion, open **Band > Settings > Advanced > Flash firmware**. Select `out-music-native-3.bin`, choose the matching extracted file and complete the displayed prerequisites. **Upload and check (installs nothing)** takes approximately 20–40 minutes. Wait for verification, then tap **Install now (cannot be stopped)** when ready. The band restarts to install the firmware. Never interrupt installation.
+In the companion, open **Band > Settings > Advanced > Flash firmware**. The included latest custom firmware `out-music-native-3.bin` is selected and checked automatically. Complete the displayed prerequisites. **Upload and check (installs nothing)** takes approximately 20–40 minutes. Wait for verification, then tap **Install now (cannot be stopped)** when ready. The band restarts to install the firmware. Never interrupt installation. The manual file picker remains available for packages not included in the APK.
 
 ## Returning to stock
 
-Select `stock-aza3.bin` and its matching file in the firmware card while the custom firmware still works. Stock removes Application Hub and the Bluetooth patches. The companion will then lose access; flashing again requires a factory reset and a computer. A stock package does not guarantee recovery from a band that no longer boots.
+Select the included `stock-aza3.bin` in the firmware card while the custom firmware still works; its file is loaded and checked automatically. Stock removes Application Hub and the Bluetooth patches. The companion will then lose its established access path; use the factory-reset/computer procedure if you need to flash again. A stock package does not guarantee recovery from a band that no longer boots.
 
 ## Verify your download
 
-Compare the download's SHA-256 with the release's `SHA256SUMS`. On Linux, run `sha256sum -c SHA256SUMS` beside the downloaded APK and ZIP. On Windows, use `Get-FileHash .\Fit3-Workbench-0.1.0.zip -Algorithm SHA256`. The extracted bundle has its own checksums for its contents.
+Compare the download's SHA-256 with the release's `SHA256SUMS`. On Linux, run `sha256sum --ignore-missing -c SHA256SUMS` beside the downloaded APK or ZIP. On Windows, use `Get-FileHash .\Fit3-Workbench-0.1.0.apk -Algorithm SHA256`. The optional extracted bundle has its own checksums for its contents.
 
 Expected firmware SHA-256:
 

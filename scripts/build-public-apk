@@ -3,10 +3,37 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ "${1:-}" != "--inside-container" ]]; then
-  [[ $# == 0 ]] || { echo "usage: $0" >&2; exit 2; }
+  stock=build/firmware-inputs/stock-aza3.bin
+  custom=build/firmware-inputs/out-music-native-3.bin
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --stock|--custom)
+        [[ $# -ge 2 ]] || { echo "Missing firmware path for $1" >&2; exit 2; }
+        if [[ "$1" == --stock ]]; then stock="$2"; else custom="$2"; fi
+        shift 2 ;;
+      *) echo "usage: $0 [--stock PATH] [--custom PATH]" >&2; exit 2 ;;
+    esac
+  done
+  python3 scripts/bundle-firmware.py --stock "$stock" --custom "$custom"
   scripts/bundle-f3x
   exec scripts/dev env -u FIT3_PROVISION_DIR bash scripts/build-public-apk --inside-container
 fi
+python3 /opt/fit3-toolkit/src/firmware/validate_fwd.py \
+  android/app/build-firmware/assets/firmware/stock-aza3.bin \
+  android/app/build-firmware/assets/firmware/out-music-native-3.bin
+python3 - <<'PY'
+import importlib.util, shutil
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('release', 'scripts/package-release.py')
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+out = Path('android/app/build-public-info/assets/release')
+shutil.rmtree(out.parent, ignore_errors=True)
+out.mkdir(parents=True)
+for source, name in [('docs/release-start-here.md', 'START-HERE.md'), ('LICENSE', 'LICENSE'), ('NOTICE', 'NOTICE')]:
+    shutil.copyfile(source, out / name)
+(out / 'THIRD-PARTY-LICENSES.txt').write_bytes(module.third_party_licenses(Path('.')))
+PY
 umask 077
 signing=.cache/signing
 mkdir -p "$signing"
@@ -51,11 +78,11 @@ import sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as z:
     names = z.namelist()
     assert not any('fit3_tuya_cloud' in n for n in names), 'Private Tuya provisioning found'
-    assert not any(n.startswith('assets/firmware/') for n in names), 'Firmware must stay outside the APK'
     assert not any(n.startswith('assets/') and n.endswith(('.jks', '.keystore', '.pass')) for n in names), 'Signing material found'
     assert z.testzip() is None, 'APK ZIP integrity failed'
 PY
 python3 scripts/verify-f3x-bundle.py "$out"
+python3 scripts/bundle-firmware.py --verify-apk "$out"
 chmod 644 "$out"
 echo "Public release APK: $out"
 echo 'Back up .cache/signing/public-release.keystore and public-release.pass privately; future updates need this key.'

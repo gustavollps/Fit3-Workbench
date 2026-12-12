@@ -36,6 +36,9 @@ class ReleasePackagingTests(unittest.TestCase):
         self.stock, self.custom = self.root / "stock.bin", self.root / "custom.bin"
         self.stock.write_bytes(b"stock fixture")
         self.custom.write_bytes(b"custom fixture")
+        with zipfile.ZipFile(self.apk, "a") as archive:
+            archive.writestr("assets/firmware/stock-aza3.bin", self.stock.read_bytes())
+            archive.writestr("assets/firmware/out-music-native-3.bin", self.custom.read_bytes())
         pins = {"stock-aza3.bin": hashlib.sha256(self.stock.read_bytes()).hexdigest(),
                 "out-music-native-3.bin": hashlib.sha256(self.custom.read_bytes()).hexdigest()}
         patcher = mock.patch.object(release, "FIRMWARE", pins)
@@ -119,14 +122,29 @@ class ReleasePackagingTests(unittest.TestCase):
             self.package()
         self.assertEqual("existing", (self.output / "keep").read_text())
 
-    def test_private_provisioning_and_firmware_assets_rejected(self):
-        for filename, message in (("assets/fit3_tuya_cloud.json", "private Tuya"), ("assets/firmware/stock.bin", "outside the APK")):
+    def test_private_provisioning_and_unlisted_firmware_assets_rejected(self):
+        for filename, message in (("assets/fit3_tuya_cloud.json", "private Tuya"), ("assets/firmware/stock.bin", "unexpected embedded firmware")):
             with self.subTest(filename=filename):
                 with zipfile.ZipFile(self.apk, "w") as archive:
                     archive.writestr(filename, b"private")
                 with self.assertRaisesRegex(ValueError, message):
                     self.package()
                 self.assertFalse(self.output.exists())
+
+    def test_missing_embedded_firmware_rejected(self):
+        with zipfile.ZipFile(self.apk, "w") as archive:
+            archive.writestr("assets/firmware/stock-aza3.bin", self.stock.read_bytes())
+        with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected embedded firmware"):
+            self.package()
+        self.assertFalse(self.output.exists())
+
+    def test_tampered_embedded_firmware_rejected(self):
+        with zipfile.ZipFile(self.apk, "w") as archive:
+            archive.writestr("assets/firmware/stock-aza3.bin", self.stock.read_bytes())
+            archive.writestr("assets/firmware/out-music-native-3.bin", b"tampered")
+        with self.assertRaisesRegex(ValueError, "embedded firmware differs"):
+            self.package()
+        self.assertFalse(self.output.exists())
 
 
 if __name__ == "__main__":

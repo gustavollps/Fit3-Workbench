@@ -16,7 +16,8 @@ import java.util.Locale
 /**
  * Settings > Advanced > Firmware update. Pick a firmware version, choose its package file, satisfy the requirements (permissions, battery optimization removed,
  * the user's own confirmations, typing FLASH) and start [FirmwareFlashService]. The package is copied into the app's private folder and checked by
- * [FirmwarePackage] before the button can enable; the service checks it again. Packages are Samsung firmware: never bundled, the user supplies the file.
+ * [FirmwarePackage] before the button can enable; the service checks it again. Public releases include the exact catalogued stock and latest custom packages;
+ * builds without those assets and older packages retain the file picker. Preparing a bundled file never uploads or installs it.
  * [MainActivity] forwards the picker's answer to [onPicked].
  */
 class FirmwareCard(private val act: Activity, private val ui: Ui) {
@@ -28,6 +29,9 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     private var staged: Staged? = null
     @Volatile private var checking = false
     private var selected = 0                                         // the newest listed build until the user picks another version
+    private val bundledFiles by lazy { runCatching { act.assets.list("firmware").orEmpty().toSet() }.getOrDefault(emptySet()) }
+    private lateinit var version: TextView
+    private lateinit var chooseFile: Button
     private lateinit var versionStatus: TextView
     private lateinit var fileStatus: TextView
     private lateinit var fileDetails: TextView
@@ -51,8 +55,13 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     private val listener: () -> Unit = { act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing) render() } }
 
     fun build(): View {
-        val options = FirmwareCatalog.ENTRIES.map { (if (FirmwareFlashService.storedFile(act, it).isFile) "● " else "") + "${it.file}: ${it.summary}" }
-        val version = ui.selector(act.getString(R.string.fw_version_title), options, { selected }) { selected = it; useStored(it); render() }
+        val options = FirmwareCatalog.ENTRIES.map {
+            (if (it.file in bundledFiles) act.getString(R.string.fw_included) + " · " else if (FirmwareFlashService.storedFile(act, it).isFile) "● " else "") + "${it.file}: ${it.summary}"
+        }
+        version = ui.selector(act.getString(R.string.fw_version_title), options, { selected }) {
+            // A dialog opened before a job started must not change the selection midway through its checks.
+            if (!checking && !FirmwareJob.running.get()) { selected = it; resetConfirmations(); useStored(it); render() }
+        }
         versionStatus = ui.muted("")
         fileStatus = ui.body("").apply { setPadding(0, ui.dp(8), 0, 0) }
         fileDetails = ui.muted("")
@@ -61,6 +70,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         removeBatteryOpt = ui.secondary(act.getString(R.string.fw_remove_battery_opt)) { requestBatteryExemption() }
         batteryHint = ui.muted(act.getString(R.string.fw_battery_hint)).apply { setPadding(0, ui.dp(6), 0, 0) }
         removeFile = ui.secondary(act.getString(R.string.fw_remove_file)) { discardStaged() }
+        chooseFile = ui.secondary(act.getString(R.string.fw_choose_file)) { pick() }
         fun check(label: Int) = CheckBox(act).apply { text = act.getString(label); textSize = 14f; setTextColor(ui.color(R.color.text)); setOnCheckedChangeListener { _, _ -> render() } }
         cVersion = check(R.string.fw_confirm_version); cCharger = check(R.string.fw_confirm_charger); cRisk = check(R.string.fw_confirm_risk)
         typed = ui.input(act.getString(R.string.fw_type_flash)).apply { addTextChangedListener(object : TextWatcher {
@@ -83,7 +93,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
             addView(ui.row(grantNearby, grantNotifications, removeBatteryOpt)); addView(batteryHint)
             addView(ui.text(act.getString(R.string.fw_step_package), 15f, bold = true).apply { setPadding(0, ui.dp(12), 0, 0) })
             addView(version); addView(versionStatus)
-            addView(ui.row(ui.secondary(act.getString(R.string.fw_choose_file)) { pick() }, removeFile)); addView(fileStatus)
+            addView(ui.row(chooseFile, removeFile)); addView(fileStatus)
             addView(ui.text(act.getString(R.string.fw_step_confirm), 15f, bold = true).apply { setPadding(0, ui.dp(12), 0, 0) })
             addView(cVersion); addView(cCharger); addView(cRisk); addView(typed)
             addView(needed); addView(progress); addView(progressText); addView(ui.row(start, stop)); addView(verifiedText); addView(sendUpdate); addView(lastText)
@@ -91,7 +101,8 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         }
         // A staged copy left from an earlier run is checked again, so the screen shows what the service will use.
         val kept = FirmwareFlashService.stagedFile(act)
-        if (kept.isFile) checkStaged(kept)
+        if (FirmwareCatalog.ENTRIES[selected].file in bundledFiles) useStored(selected)
+        else if (kept.isFile) checkStaged(kept)
         else listOf(selected) .plus(FirmwareCatalog.ENTRIES.indices).firstOrNull { FirmwareFlashService.storedFile(act, FirmwareCatalog.ENTRIES[it]).isFile }?.let { selected = it; useStored(it) }
         render()
         // A red button first; a tap opens the details below it.
@@ -109,12 +120,28 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     /** Once a second while the app is resumed. */
     fun tick() { if (::needed.isInitialized) render() }
 
-    /** A listed version whose file is already in the app's firmware folder (pushed there or kept earlier) is checked and used without the picker. */
+    /** Included packages are hash-checked and copied off the UI thread, then pass the same full validation as picked files. */
     private fun useStored(index: Int) {
         val entry = FirmwareCatalog.ENTRIES.getOrNull(index) ?: return
         val f = FirmwareFlashService.storedFile(act, entry)
-        if (!f.isFile || FirmwareJob.running.get() || checking) return
-        staged = null; checkStaged(f)
+        if (FirmwareJob.running.get() || checking) return
+        staged = null
+        if (entry.file !in bundledFiles) {
+            if (f.isFile) checkStaged(f)
+            return
+        }
+        checking = true; render()
+        Thread({
+            val outcome = try {
+                val file = BundledFirmware.stage(entry, f.parentFile!!, openAsset = { name -> act.assets.open(name) })
+                    ?: throw java.io.IOException("Bundled firmware is missing")
+                validate(file)
+            } catch (e: Exception) { Staged(null, e.message ?: e.javaClass.simpleName, f) }
+            act.runOnUiThread {
+                checking = false; staged = outcome
+                if (!act.isDestroyed) render()
+            }
+        }, "firmware-bundled").start()
     }
 
     private fun requestBatteryExemption() {
@@ -125,6 +152,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     }
 
     private fun pick() {
+        if (FirmwareJob.running.get() || checking) return
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }
         try { act.startActivityForResult(i, PICK) } catch (_: android.content.ActivityNotFoundException) { fileStatus.text = act.getString(R.string.fw_picker_unavailable) }
     }
@@ -132,7 +160,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     /** The picker's answer: copy into the private folder (size capped, hashed on the way), then check it off the main thread. */
     fun onPicked(uri: Uri) {
         if (FirmwareJob.running.get() || checking) return
-        checking = true; staged = null; render()
+        checking = true; staged = null; resetConfirmations(); render()
         Thread({
             val target = FirmwareFlashService.stagedFile(act); val tmp = File(target.parentFile, "staged.tmp")
             val result = runCatching {
@@ -145,14 +173,13 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
             }
             val outcome = result.fold({ validate(it) }, { Staged(null, it.message ?: it.javaClass.simpleName, target) })
             if (outcome.info == null) { tmp.delete(); FirmwareFlashService.stagedFile(act).delete() }
-            checking = false; staged = outcome
-            act.runOnUiThread { if (!act.isDestroyed) render() }
+            act.runOnUiThread { checking = false; staged = outcome; if (!act.isDestroyed) render() }
         }, "firmware-pick").start()
     }
 
     private fun checkStaged(file: File) {
         checking = true
-        Thread({ val s = validate(file); if (s.info == null && file == FirmwareFlashService.stagedFile(act)) file.delete(); checking = false; staged = s; act.runOnUiThread { if (!act.isDestroyed) render() } }, "firmware-check").start()
+        Thread({ val s = validate(file); if (s.info == null && file == FirmwareFlashService.stagedFile(act)) file.delete(); act.runOnUiThread { checking = false; staged = s; if (!act.isDestroyed) render() } }, "firmware-check").start()
     }
 
     private fun validate(file: File): Staged = try {
@@ -160,8 +187,8 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     } catch (e: FirmwarePackage.FirmwareException) { Staged(null, e.message, file) } catch (e: Exception) { Staged(null, e.message ?: e.javaClass.simpleName, file) } catch (e: OutOfMemoryError) { Staged(null, "not enough memory to check the package", file) }
 
     private fun discardStaged() {
-        if (FirmwareJob.running.get()) return
-        FirmwareFlashService.stagedFile(act).delete(); staged = null; render()
+        if (FirmwareJob.running.get() || checking) return
+        FirmwareFlashService.stagedFile(act).delete(); staged = null; resetConfirmations(); render()
     }
 
     private fun startFlash() {
@@ -176,12 +203,17 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
 
     /** Step two: only the update command, for the package verified on the band. Needs every confirmation and FLASH, afresh each time. */
     private fun sendUpdateCommand() {
-        if (FirmwareFlashService.verified(act) == null || FirmwareRequirements.missing(inputs(forUpdate = true)).isNotEmpty()) { render(); return }
+        if (FirmwareJob.running.get() || !FirmwareCatalog.verifiedSelectionMatches(selected, FirmwareFlashService.verified(act)?.sha256, checking) ||
+            FirmwareRequirements.missing(inputs(forUpdate = true)).isNotEmpty()) { render(); return }
         val task = "fw-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         try { FirmwareFlashService.startUpdateCommand(act, task) }
         catch (e: Exception) { lastText.text = act.getString(R.string.fw_file_bad, e.message ?: e.javaClass.simpleName); return }
-        typed.setText(""); cVersion.isChecked = false; cCharger.isChecked = false; cRisk.isChecked = false
+        resetConfirmations()
         render()
+    }
+
+    private fun resetConfirmations() {
+        typed.setText(""); cVersion.isChecked = false; cCharger.isChecked = false; cRisk.isChecked = false
     }
 
     private fun mismatch(info: FirmwarePackage.Info): String? {
@@ -193,7 +225,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     private fun inputs(forUpdate: Boolean = false): FirmwareRequirements.Inputs {
         val info = staged?.info
         val base = FirmwareFlashService.phoneInputs(act)
-        return if (forUpdate) base.copy(packageValid = FirmwareFlashService.verified(act) != null, confirmedVersion = cVersion.isChecked, confirmedCharger = cCharger.isChecked,
+        return if (forUpdate) base.copy(packageValid = FirmwareCatalog.verifiedSelectionMatches(selected, FirmwareFlashService.verified(act)?.sha256, checking), confirmedVersion = cVersion.isChecked, confirmedCharger = cCharger.isChecked,
             confirmedRisk = cRisk.isChecked, typedFlash = typed.text.toString())
         else base.copy(packageValid = info != null && mismatch(info) == null)
     }
@@ -201,6 +233,8 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     private fun render() {
         if (!::needed.isInitialized) return
         val running = FirmwareJob.running.get()
+        version.isEnabled = !running && !checking
+        ui.enable(chooseFile, !running && !checking)
         val s = staged; val info = s?.info
         val sel = FirmwareCatalog.ENTRIES.getOrNull(selected)
         versionStatus.text = if (sel != null && !sel.patched) act.getString(R.string.fw_stock_warning) else ""
@@ -216,22 +250,23 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         fileStatus.setTextColor(ui.color(if (s?.error != null || (info != null && mismatch(info) != null)) R.color.danger else R.color.text_secondary))
         val inp = inputs(); val missing = FirmwareRequirements.missing(inp)
         val ver = FirmwareFlashService.verified(act)
+        val verifiedSelection = FirmwareCatalog.verifiedSelectionMatches(selected, ver?.sha256, checking)
         val missingUpdate = FirmwareRequirements.missing(inputs(forUpdate = true))
         grantNearby.visibility = if (inp.nearbyPermission) View.GONE else View.VISIBLE
         grantNotifications.visibility = if (inp.notificationPermission) View.GONE else View.VISIBLE
         removeBatteryOpt.visibility = if (inp.batteryOptimizationRemoved) View.GONE else View.VISIBLE
         batteryHint.visibility = removeBatteryOpt.visibility
-        val shown = if (ver != null) missingUpdate else missing        // a verified upload waits: the screen asks for what the update command needs
+        val shown = if (verifiedSelection) missingUpdate else missing        // only the matching verified upload can proceed to installation
         needed.text = if (shown.isEmpty()) act.getString(R.string.fw_ready) else act.getString(R.string.fw_still_needed) + "\n" + shown.joinToString("\n") { "• $it" }
         needed.setTextColor(ui.color(if (shown.isEmpty()) R.color.success else R.color.text_secondary))
         ui.enable(start, !running && !checking && missing.isEmpty())
-        verifiedText.visibility = if (ver != null && !running) View.VISIBLE else View.GONE
+        verifiedText.visibility = if (verifiedSelection && !running) View.VISIBLE else View.GONE
         if (ver != null) verifiedText.text = act.getString(R.string.fw_verified, ver.label.ifEmpty { "package" }, ver.sha256.take(12), SimpleDateFormat("d MMM HH:mm", Locale.US).format(Date(ver.at)))
-        sendUpdate.visibility = if (ver != null && !running) View.VISIBLE else View.GONE
-        ui.enable(sendUpdate, ver != null && !running && missingUpdate.isEmpty())
+        sendUpdate.visibility = if (verifiedSelection && !running) View.VISIBLE else View.GONE
+        ui.enable(sendUpdate, verifiedSelection && !running && missingUpdate.isEmpty())
         ui.enable(removeFile, !running && !checking && FirmwareFlashService.stagedFile(act).isFile)
         removeFile.visibility = if (FirmwareFlashService.stagedFile(act).isFile) View.VISIBLE else View.GONE
-        listOf<View>(cVersion, cCharger, cRisk, typed).forEach { it.isEnabled = !running }
+        listOf<View>(cVersion, cCharger, cRisk, typed).forEach { it.isEnabled = !running && !checking }
         start.visibility = if (running) View.GONE else View.VISIBLE
         stop.visibility = if (running) View.VISIBLE else View.GONE
         ui.enable(stop, FirmwareJob.stoppable && !FirmwareJob.stopRequested.get())

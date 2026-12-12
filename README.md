@@ -8,11 +8,12 @@ patching and installation can make a device unusable; use at your own risk.
 ## Download
 
 See [GitHub releases](https://github.com/gustavollps/Fit3-Workbench/releases) for
-downloadable builds. The complete release ZIP contains the companion APK with
-all 13 regular band apps bundled, separate band-app files, community stock AZA3
-firmware, the latest catalogued custom firmware and checksums. Read the
-[setup guide](docs/release-start-here.md) first: a stock band needs a factory
-reset and a computer for the initial flash. Firmware is experimental, contains
+downloadable builds. The companion APK includes all 13 regular band apps,
+community stock AZA3 firmware and the latest catalogued custom firmware. The
+optional ZIP also supplies those files separately for computer-based flashing.
+Read the [setup guide](docs/release-start-here.md) first: the established first
+flash from stock uses a factory reset and computer; first flashing from this
+companion alone is unverified. Firmware is experimental, contains
 Samsung software and is outside the project's Apache license.
 
 ## Build and check
@@ -53,7 +54,9 @@ included. Still review any APK you build yourself before distributing it.
 
 ## Prepare a public release
 
-Run `scripts/build-public-apk` with the Docker build image available. This builds
+Run `scripts/build-public-apk --stock /path/to/stock-aza3.bin --custom /path/to/out-music-native-3.bin`
+with the Docker build image available. This copies the existing pinned firmware
+files without compiling them, embeds both, and builds
 and tests a non-debuggable release APK, excludes private provisioning and the
 local Routes key, signs it and checks its bundled apps. Back up both ignored
 `.cache/signing/public-release.keystore` and `.cache/signing/public-release.pass`
@@ -71,7 +74,8 @@ python3 scripts/package-release.py \
   --output build/github-release-0.1.0
 ```
 
-Upload the resulting APK, ZIP and `SHA256SUMS` to a GitHub release tagged
+Upload the resulting APK and `SHA256SUMS`, with the ZIP as an optional separate-file
+bundle, to a GitHub release tagged
 `v0.1.0`, and paste the generated release notes. Mark this initial release as a
 pre-release pending fresh device validation. GitHub's automatic source archives
 do not include the APK or firmware. Packaging does not publish or push anything.

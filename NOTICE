@@ -3,7 +3,9 @@ Copyright 2026 Fit3 Workbench contributors
 
 This project is licensed under the Apache License, Version 2.0 (see LICENSE).
 It is not affiliated with Samsung. "Samsung" and "Galaxy Fit3" are trademarks
-of their respective owners. No Samsung firmware is distributed.
+of their respective owners. No Samsung firmware is tracked in this source
+tree. Release firmware packages contain Samsung software, are outside this
+project's Apache license, and carry no claim of Samsung authorization.
 
 Third-party components
 ----------------------

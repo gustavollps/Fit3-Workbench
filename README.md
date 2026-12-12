@@ -5,13 +5,23 @@ The band code uses the pinned Apache-2.0 fit3-toolkit revision listed in
 `sources.lock.json`. This project is not affiliated with Samsung. Firmware
 patching and installation can make a device unusable; use at your own risk.
 
+## Download
+
+See [GitHub releases](https://github.com/gustavollps/Fit3-Workbench/releases) for
+downloadable builds. The complete release ZIP contains the companion APK with
+all 13 regular band apps bundled, separate band-app files, community stock AZA3
+firmware, the latest catalogued custom firmware and checksums. Read the
+[setup guide](docs/release-start-here.md) first: a stock band needs a factory
+reset and a computer for the initial flash. Firmware is experimental, contains
+Samsung software and is outside the project's Apache license.
+
 ## Build and check
 
 Install Docker with Compose, then run `make image`, `make check` and `make android`.
 The image downloads the pinned toolkit, Android SDK and build dependencies.
 `make android` rebuilds and packages all band apps before building the APK.
 The emulator tools additionally need a separately obtained matching stock
-firmware image; no stock firmware is supplied. The optional visual generation
+firmware image; no stock firmware is tracked in the source tree. The optional visual generation
 scripts and private research notes are not part of this snapshot.
 
 ## Installation
@@ -32,6 +42,31 @@ private key. The source export omits local caches and provisioning files.
 The tracked source tree was audited for secrets, personal data, firmware and
 build outputs before publication. Local caches and provisioning files are not
 included. Still review any APK you build yourself before distributing it.
+
+## Prepare a public release
+
+Run `scripts/build-public-apk` with the Docker build image available. This builds
+and tests a non-debuggable release APK, excludes private provisioning and the
+local Routes key, signs it and checks its bundled apps. Back up both ignored
+`.cache/signing/public-release.keystore` and `.cache/signing/public-release.pass`
+privately: subsequent public updates must use this same key. Never upload them.
+
+Package the verified APK and the exact catalogued firmware files:
+
+```sh
+python3 scripts/package-release.py \
+  --apk build/public-release/Fit3-Workbench-0.1.0.apk \
+  --stock /path/to/stock-aza3.bin \
+  --custom /path/to/out-music-native-3.bin \
+  --guide docs/release-start-here.md \
+  --notes docs/release-notes-0.1.0.md \
+  --output build/github-release-0.1.0
+```
+
+Upload the resulting APK, ZIP and `SHA256SUMS` to a GitHub release tagged
+`v0.1.0`, and paste the generated release notes. Mark this initial release as a
+pre-release pending fresh device validation. GitHub's automatic source archives
+do not include the APK or firmware. Packaging does not publish or push anything.
 
 ## License
 

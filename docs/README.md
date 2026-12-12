@@ -1,6 +1,8 @@
 # Documentation index
 
 - [To-do lists and band sync](todo-sync.md): local editing, reminders, permissions, transfer and limits.
+- [Release setup guide](release-start-here.md): downloads, first flash, companion setup and rollback.
+- [0.1.0 release notes](release-notes-0.1.0.md): text for the GitHub release.
 - [Visual catalog](catalog/index.html): emulator previews and feature descriptions. Screens may show earlier versions.
 - [Controller protocol](../protocol/README.md): home control wire contract.
 - [Emulator startup notes](../watch/emu_startup.md): firmware emulator implementation notes.

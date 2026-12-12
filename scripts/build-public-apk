@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Public, non-debuggable APK. Keep .cache/signing/public-release.* backed up privately.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ "${1:-}" != "--inside-container" ]]; then
+  [[ $# == 0 ]] || { echo "usage: $0" >&2; exit 2; }
+  scripts/bundle-f3x
+  exec scripts/dev env -u FIT3_PROVISION_DIR bash scripts/build-public-apk --inside-container
+fi
+umask 077
+signing=.cache/signing
+mkdir -p "$signing"
+chmod 700 "$signing"
+key="$signing/public-release.keystore"
+password="$signing/public-release.pass"
+if [[ ! -e "$key" && ! -e "$password" ]]; then
+  python3 -c 'import secrets; from pathlib import Path; Path(".cache/signing/public-release.pass").write_text(secrets.token_urlsafe(48) + "\n")'
+  keytool -genkeypair -keystore "$key" -storepass:file "$password" -keypass:file "$password" \
+    -alias fit3-release -keyalg RSA -keysize 3072 -validity 10000 \
+    -dname 'CN=Fit3 Workbench, OU=Community release' -noprompt
+fi
+[[ -s "$key" && -s "$password" ]] || { echo 'Release key/password incomplete; restore your private signing backup.' >&2; exit 1; }
+chmod 600 "$key" "$password"
+build=/workspace/build/public-gradle
+# Fresh build prevents private intermediate files from entering a public APK.
+rm -rf build/public-gradle
+env -u FIT3_PROVISION_DIR gradle -p android --no-daemon --max-workers=2 \
+  -Pfit3PublicRelease=true -Pfit3HarnessBuildDir="$build" testReleaseUnitTest assembleRelease
+python3 - <<'PY'
+from pathlib import Path
+p = Path('build/public-gradle/generated/source/buildConfig/release/dev/fit3/home/BuildConfig.java')
+assert 'GOOGLE_ROUTES_KEY = "";' in p.read_text(), 'Public APK must have an empty built-in Routes key'
+PY
+tools="$ANDROID_HOME/build-tools/35.0.0"
+mkdir -p build/public-release
+out=build/public-release/Fit3-Workbench-0.1.0.apk
+"$tools/zipalign" -f -P 16 4 "$build/outputs/apk/release/app-release-unsigned.apk" build/public-release/aligned.apk
+"$tools/apksigner" sign --ks "$key" --ks-key-alias fit3-release \
+  --ks-pass "file:$password" \
+  --out "$out" build/public-release/aligned.apk
+rm build/public-release/aligned.apk
+"$tools/apksigner" verify --verbose --print-certs "$out"
+"$tools/zipalign" -c -P 16 4 "$out"
+"$tools/aapt" dump badging "$out" > build/public-release/apk-badging.txt
+if grep -q '^application-debuggable' build/public-release/apk-badging.txt; then
+  rm "$out"
+  echo 'Rejected debuggable public APK' >&2; exit 1
+fi
+python3 - "$out" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    names = z.namelist()
+    assert not any('fit3_tuya_cloud' in n for n in names), 'Private Tuya provisioning found'
+    assert not any(n.startswith('assets/firmware/') for n in names), 'Firmware must stay outside the APK'
+    assert not any(n.startswith('assets/') and n.endswith(('.jks', '.keystore', '.pass')) for n in names), 'Signing material found'
+    assert z.testzip() is None, 'APK ZIP integrity failed'
+PY
+python3 scripts/verify-f3x-bundle.py "$out"
+chmod 644 "$out"
+echo "Public release APK: $out"
+echo 'Back up .cache/signing/public-release.keystore and public-release.pass privately; future updates need this key.'

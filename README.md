@@ -24,6 +24,14 @@ The emulator tools additionally need a separately obtained matching stock
 firmware image; no stock firmware is tracked in the source tree. The optional visual generation
 scripts and private research notes are not part of this snapshot.
 
+## Band app simulator
+
+Run `scripts/watch-simulator` and open [http://127.0.0.1:18765](http://127.0.0.1:18765) on this PC. The simulator uses Docker and the existing stock firmware at `build/firmware-inputs/stock-aza3.bin`; run `make image` first if the development image is not already available. Stop it with Ctrl+C.
+
+Choose Sets timer, Home controls, Level or To-do from the main page. Click the screen to tap; use Back within an app, or All apps to return to the chooser. Opening an app starts a fresh simulation. Startup rebuilds the band apps and can take a little while.
+
+The simulator runs the band app and firmware renderer, with simulated services. It cannot replace testing on the band, particularly for hardware and phone interactions. Its interface is only accessible from this PC. To choose a different local port, set `FIT3_SIMULATOR_PORT`; to select a firmware file elsewhere in this workspace, set `FIT3_STOCK` to its `/workspace/...` path.
+
 ## Installation
 
 Before each installation, rebuild all bundled band apps and verify that they

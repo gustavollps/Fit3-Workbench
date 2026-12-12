@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Keep the browser interface private to this PC. Firmware stays in the workspace.
+port="${FIT3_SIMULATOR_PORT:-18765}"
+stock="${FIT3_STOCK:-/workspace/build/firmware-inputs/stock-aza3.bin}"
+if [[ ! "$port" =~ ^[0-9]+$ ]] || (( port < 1 || port > 65535 )); then
+  echo "FIT3_SIMULATOR_PORT must be a port number from 1 to 65535." >&2
+  exit 2
+fi
+if [[ ! -f "${stock/#\/workspace\//$PWD/}" ]]; then
+  echo "Stock firmware not found at $stock. Set FIT3_STOCK to its /workspace/... path." >&2
+  exit 1
+fi
+docker build -f Dockerfile.watch-emulator -t fit3-home-control-watch-emulator:local .
+echo "Opening simulator at http://127.0.0.1:$port (stop with Ctrl+C)"
+exec docker run --rm --init --user "$(id -u):$(id -g)" \
+  -e HOME=/workspace/.cache/home -v "$PWD:/workspace" -w /workspace \
+  -p "127.0.0.1:$port:8765" --entrypoint python3 \
+  fit3-home-control-watch-emulator:local watch/simulator.py \
+  --stock "$stock" --host 0.0.0.0 --port 8765 "$@"

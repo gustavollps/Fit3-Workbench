@@ -117,6 +117,19 @@ MO_FN md_u32 mo_fraction(md_u32 part, md_u32 total) {
     return q;
 }
 MO_FN md_u32 mo_scale(md_u32 n, md_u32 q) { return (n >> 16) * q + (((n & 65535u) * q) >> 16); }
+/* floor(n * part / total) without a 64-bit divide. Route lengths are bounded
+   by MO_MAX_LENGTH * 16, so twice a remainder plus part fits in 32 bits. */
+MO_FN md_u32 mo_route_scale(md_u32 n, md_u32 part, md_u32 total) {
+    md_u32 q = 0, r = 0, i;
+    if (!total) return 0;
+    if (part >= total) return n;
+    for (i = 0; i < 32u; i++) {
+        r = r * 2u + ((n & 0x80000000u) ? part : 0u); n <<= 1; q <<= 1;
+        if (r >= total) { r -= total; q++; }
+        if (r >= total) { r -= total; q++; }
+    }
+    return q;
+}
 MO_FN md_u32 mo_seglen(int sc, const md_u8 *p) {
     int dx = (mf_pt(sc, p + 4) - mf_pt(sc, p)) * 16, dy = (mf_pt(sc, p + 6) - mf_pt(sc, p + 2)) * 16;
     return mf_isqrt((md_u32)(dx * dx + dy * dy));
@@ -125,13 +138,15 @@ MO_FN int mo_position(const MfMap *m, md_u32 distance16, int *x, int *y) {
     md_u32 i, total = 0, target, q; const md_u8 *p;
     if (m->nroute < 2u || !mo_total(m)) return 0;
     for (i = 0; i + 1u < m->nroute; i++) total += mo_seglen(m->scale, m->buf + m->route_off + i * 4u);
-    target = mo_scale(total, mo_fraction(distance16, mo_total(m)));
+    target = mo_route_scale(total, distance16, mo_total(m));
     for (i = 0; i + 1u < m->nroute; i++) {
         md_u32 len; int ax, ay, dx, dy; p = m->buf + m->route_off + i * 4u; len = mo_seglen(m->scale, p);
         if (target > len && i + 2u < m->nroute) { target -= len; continue; }
         ax = mf_pt(m->scale, p) * 16; ay = mf_pt(m->scale, p + 2) * 16;
         dx = mf_pt(m->scale, p + 4) * 16 - ax; dy = mf_pt(m->scale, p + 6) * 16 - ay;
-        q = mo_fraction(target, len); *x = ax + dx * (int)(q >> 8) / 256; *y = ay + dy * (int)(q >> 8) / 256; return 1;
+        q = mo_fraction(target, len);
+        *x = ax + (dx < 0 ? -(int)mo_scale((md_u32)-dx, q) : (int)mo_scale((md_u32)dx, q));
+        *y = ay + (dy < 0 ? -(int)mo_scale((md_u32)-dy, q) : (int)mo_scale((md_u32)dy, q)); return 1;
     }
     return 0;
 }

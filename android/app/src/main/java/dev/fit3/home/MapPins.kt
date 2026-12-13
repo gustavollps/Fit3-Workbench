@@ -7,30 +7,31 @@ import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Pins are bound to the working map identity and sent with the map, never as an unbounded log. */
+/** Pins are bound to the map origin and sent with the map, never as an unbounded log. */
 data class MapPin(val x: Int, val y: Int, val label: String)
 class MapPins(context: Context) {
     private val prefs = context.getSharedPreferences("map-pins", Context.MODE_PRIVATE)
     private val ctx = context.applicationContext
-    private fun key(): String? {
+    private fun key(map: DecodedMap): String {
         val bytes = runCatching { MapStore(ctx).mapFile.readBytes() }.getOrNull()
         if (bytes != null) {
             val library = MapLibrary(ctx)
             if (library.selectedMatches(bytes)) return "map:${library.selectedId}"
             return "bytes:" + java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
         }
-        return null
+        return "${map.originLatE7},${map.originLonE7}"
     }
-    fun get(): List<MapPin> = runCatching {
-        val k = key() ?: return@runCatching emptyList()
-        val a = JSONArray(prefs.getString(k, "[]"))
+    fun get(map: DecodedMap): List<MapPin> = runCatching {
+        val k = key(map)
+        val migrated = ctx.getSharedPreferences("map-library", Context.MODE_PRIVATE).getBoolean("migrated", false)
+        val legacy = if (!migrated) prefs.getString("${map.originLatE7},${map.originLonE7}", "[]") else "[]"
+        val a = JSONArray(prefs.getString(k, legacy))
         (0 until minOf(a.length(), MAX)).map { a.getJSONObject(it) }.map { MapPin(it.getInt("x"), it.getInt("y"), it.getString("label")) }
     }.getOrDefault(emptyList())
-    fun put(pins: List<MapPin>) {
+    fun put(map: DecodedMap, pins: List<MapPin>) {
         require(pins.size <= MAX)
         val a = JSONArray(); pins.forEach { a.put(JSONObject().put("x", it.x).put("y", it.y).put("label", it.label)) }
-        val k = requireNotNull(key()) { "Prepare or open a map before saving pins." }
-        prefs.edit().putString(k, a.toString()).apply()
+        prefs.edit().putString(key(map), a.toString()).apply()
     }
     companion object {
         const val MAX = 16

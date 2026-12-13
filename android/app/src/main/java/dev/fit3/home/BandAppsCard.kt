@@ -13,8 +13,6 @@ import android.widget.*
  * session labelled "Band apps" and ends by re-reading the 16 slots. With no free slot the user picks which installed app to replace.
  */
 class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.Listener {
-    companion object { const val PICK_F3X = 7281 }
-    private var pickedApp: Pair<BandApps.Entry, ByteArray>? = null
     private var catalog = BandAppUpdates.load(act)
     private val index get() = catalog.index
     private var table: List<BandInstall.Slot?>? = null
@@ -43,10 +41,27 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         if (progressBar.visibility == View.VISIBLE) progressBar.set(BandUiJobs.progress / 100.0, ui.color(R.color.band_ok))
         render()
         if (BandUiJobs.owner == "Band apps") showResult()
+        showRestartWhenVisible()
         if (!BandUiJobs.running && BandUiJobs.replacement != null) status.post {
             if (status.isAttachedToWindow && !act.isDestroyed && !act.isFinishing) BandUiJobs.replacement?.let { (entry, slots) ->
                 BandUiJobs.replacement = null; chooseReplacement(entry, slots)
             }
+        }
+    }
+
+    /** A verified update can complete after the screen is left or the activity is recreated. Keep the reminder until it can be shown. */
+    private fun showRestartWhenVisible() {
+        if (prefs.getString("restart_app", null) == null) return
+        status.post {
+            if (!status.isShown || act.isDestroyed || act.isFinishing) return@post
+            val name = prefs.getString("restart_app", null) ?: return@post
+            val dialog = AlertDialog.Builder(act)
+                .setTitle(R.string.bandapps_restart_title)
+                .setMessage(act.getString(R.string.bandapps_restart_message, name))
+                .setPositiveButton(R.string.bandapps_restart_ok, null)
+                .create()
+            dialog.show()
+            prefs.edit().remove("restart_app").apply()
         }
     }
 
@@ -109,7 +124,6 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         val e = selected
         onDetail(e?.name)
         if (e == null) {
-            content.addView(ui.card(ui.text("Install an app from storage", 16f, bold = true), ui.muted("Choose a downloaded .f3x file to install or update a band app."), ui.secondary("Choose F3X file") { pickFile() }.also { buttons += it }))
             val shown = BandApps.ordered(index.entries, order)
             content.addView(section(shown.filter { it.kind == BandApps.Kind.APP }))
             orderNote.text = act.getString(if (orderDirty) R.string.bandapps_order_unsaved else R.string.bandapps_order_hint)
@@ -161,40 +175,6 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         if (e == null) { read.setBackgroundResource(R.drawable.bg_button_secondary); read.setTextColor(ui.color(R.color.text)) }
         (buttons + read).forEach { ui.enable(it, !working) }
         if (e == null) ui.enable(saveOrder, !working && orderDirty)
-    }
-
-    private fun java.io.InputStream.readBytesBounded(limit: Int): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        while (true) {
-            val n = read(buffer)
-            if (n < 0) break
-            require(out.size() + n <= limit) { "File is too large" }
-            out.write(buffer, 0, n)
-        }
-        return out.toByteArray()
-    }
-
-    private fun pickFile() {
-        try { act.startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(android.content.Intent.CATEGORY_OPENABLE); type = "*/*" }, PICK_F3X) }
-        catch (e: Exception) { setStatus("Could not open file picker: ${e.message}", true) }
-    }
-
-    fun onPicked(uri: android.net.Uri) {
-        if (working) return
-        Execution.worker.execute {
-            val result = runCatching {
-                val bytes = act.contentResolver.openInputStream(uri)?.use { it.readBytesBounded(200 * 1024) } ?: error("Could not open file")
-                require(bytes.size <= 200 * 1024) { "File is too large" }
-                val app = F3x.parse(bytes)
-                BandApps.Entry("selected.f3x", app.name, bytes.size, BandInstall.sha256(bytes), BandApps.Kind.APP, "", false) to bytes
-            }
-            act.runOnUiThread { result.onSuccess { pair ->
-                pickedApp = pair
-                AlertDialog.Builder(act).setTitle("Install ${pair.first.name}?").setMessage("Install this app on the band? An existing app with the same name will be updated.")
-                    .setPositiveButton("Install") { _, _ -> install(pair.first, null, false) }.setNegativeButton(R.string.cancel, null).show()
-            }.onFailure { setStatus("Cannot use this F3X file: ${it.message}", true) } }
-        }
     }
 
     fun back(): Boolean {
@@ -411,7 +391,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         val hint = knownTable()
         start(act.getString(R.string.bandapps_installing, e.name, formatSize(e.size)), null, e, "main") { files ->
             BandAppUpdates.serialized {
-                val data = pickedApp?.takeIf { it.first == e }?.second ?: BandAppUpdates.load(act).bytes(e, act.assets)
+                val data = BandAppUpdates.load(act).bytes(e, act.assets)
                 BandApps.installAndList(files, data, slot, force, hint = hint, reread = false, progress = { step ->
                     val text = when (step.phase) {
                         InstallProgress.Phase.CHECK -> act.getString(R.string.bandapps_step_check, e.name, step.done, step.total)
@@ -450,6 +430,8 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
                         if (r.read) { order = BandApps.orderFromBand(r.table, r.hubSlots); orderDirty = false; prefs.edit().putString("order", org.json.JSONArray(order).toString()).putBoolean("orderDirty", false).apply() }
                         if (key == "order") { orderDirty = false; prefs.edit().putBoolean("orderDirty", false).apply() }
                         val i = r.installed
+                        if (i != null && ResidentUpdate.needsRestart(entry?.file, i.name, i.replaced))
+                            prefs.edit().putString("restart_app", i.name).apply()
                         BandUiJobs.finish(if (i != null) act.getString(R.string.bandapps_installed_done, i.name + (entry?.version?.takeIf { it.isNotEmpty() }?.let { " v$it" } ?: ""), i.slot, i.replaced?.let { old -> if (old == i.name) act.getString(R.string.bandapps_updated) else act.getString(R.string.bandapps_replaced, old) } ?: "", formatSize(i.size))
                                   else done ?: "", false, key != null)
                     }.onFailure { e ->

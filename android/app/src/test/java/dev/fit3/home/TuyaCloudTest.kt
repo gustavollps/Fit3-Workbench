@@ -59,7 +59,7 @@ class FakeTuya {
         }
     }
 
-    fun cloud() = TuyaCloud(config, exchange, tokens, { now }, { 1700000000123L }, { now += it * 1_000_000 })
+    fun cloud() = TuyaCloud(config, exchange, tokens, { now }, { 1700000000123L })
     fun backend() = Backend(Settings(config)) { cloud() }
     fun posts() = calls.filter { it.method == "POST" }
 }
@@ -69,7 +69,7 @@ class TuyaCloudTest {
         val fake = FakeTuya()
         val extra = CloudConfig(FakeTuya.config.region, FakeTuya.config.accessId, FakeTuya.config.accessSecret,
             mapOf("HOME_09" to FakeTuya.config.scenes.getValue("KITCHEN_LIGHTS")))
-        val cloud = TuyaCloud(extra, fake.exchange, fake.tokens, { fake.now }, { 1700000000123L }, { fake.now += it * 1_000_000 })
+        val cloud = TuyaCloud(extra, fake.exchange, fake.tokens, { fake.now }, { 1700000000123L })
         cloud.trigger("HOME_09")
         assertEquals(1, fake.posts().size)
         assertTrue(fake.posts().single().path.endsWith("/scene0/trigger"))
@@ -81,7 +81,7 @@ class TuyaCloudTest {
         val fake = FakeTuya()
         fake.enabled["scene1"] = false
         val scenes = fake.cloud().discover("home1")
-        assertEquals(6, scenes.size)
+        assertEquals(CloudConfig.SCENE_KEYS.size - 1, scenes.size)
         assertFalse(scenes.any { it.sceneId == "scene1" })
         assertEquals(TuyaCloud.actionHash(PyJson.parse(fake.actions.getValue("scene0"))), scenes.first { it.sceneId == "scene0" }.actionsSha256)
         assertTrue(fake.posts().isEmpty())
@@ -89,7 +89,7 @@ class TuyaCloudTest {
     }
 
     @Test fun signatureMatchesGatewayAlgorithmVectors() {
-        // Expected request signatures for these fake keys at t=1700000000123.
+        // Expected values computed with the removed backend/phone_gateway.py TuyaScenes._request on these fake keys, t=1700000000123.
         val id = "fakeAccessId0123456789"; val secret = "fakeSecretABCDEFfakeSecretABCDEF"
         assertEquals("B00A1C0CCDF109AAC1DB68236E3E91C05FF9B4DE5746CC9D97D950C411ABEF58", TuyaCloud.sign(id, secret, "", "1700000000123", "GET", "/v1.0/token?grant_type=1", ByteArray(0)))
         assertEquals("F2498D1FF5C138E379FEC6901E60635E4EE79F675695D18D6DF0A8D1451B6811", TuyaCloud.sign(id, secret, "fake-token-xyz", "1700000000123", "POST", "/v1.0/homes/123/scenes/abc/trigger", "{}".toByteArray()))
@@ -114,7 +114,7 @@ class TuyaCloudTest {
         val raw = """[{"executor_property":{"switch_1":"toggle"},"entity_id":"e1","action_executor":"dpIssue","entity_name":"Luz Cozinha ção 😀 \"q\" \\ \/\t~u007f~uD83D~uDE00","n":[1,-0,2.5,1E-5,1e16,1e15,0.0001,-0.0,123456789012345678901234567890,1.5E2,0.1,100.0,1.7976931348623157e308,5e-324],"z":null,"b":true,"é":1,"Z":2,"a":false,"a":true, "~uE000":1, "😀":2}]""".replace("~u", "\\u")
         val canonical = """[{"Z":2,"a":true,"action_executor":"dpIssue","b":true,"entity_id":"e1","entity_name":"Luz Cozinha ~u00e7~u00e3o ~ud83d~ude00 \"q\" \\ /\t~u007f~ud83d~ude00","executor_property":{"switch_1":"toggle"},"n":[1,0,2.5,1e-05,1e+16,1000000000000000.0,0.0001,-0.0,123456789012345678901234567890,150.0,0.1,100.0,1.7976931348623157e+308,5e-324],"z":null,"~u00e9":1,"~ue000":1,"~ud83d~ude00":2}]""".replace("~u", "\\u")
         assertEquals(canonical, PyJson.dumps(PyJson.parse(raw)))
-        // Canonical action hashes for the parsed JSON and null.
+        // Values computed with the removed backend/phone_gateway.py action_hash(json.loads(raw)) and action_hash(None).
         assertEquals("62baec1b72ec1506393d94817036fc849d9a55af13e5d2e09bd883a4189afaf4", TuyaCloud.actionHash(PyJson.parse(raw)))
         assertEquals("74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b", TuyaCloud.actionHash(null))
         listOf("[1,]", "{\"a\":1", "NaN", "[01]", "\"\u0001\"", "[1e400]", "1 2").forEach { bad ->
@@ -149,7 +149,7 @@ class TuyaCloudTest {
             val text = dup.exchange.request(m, p, h, b, r)
             if (p.endsWith("/scenes")) text.replace("\"id\":\"scene1\"", "\"id\":\"scene0\"") else text
         }
-        val reply = Backend(Settings(FakeTuya.config)) { TuyaCloud(FakeTuya.config, exchange, dup.tokens, { 0L }, { 1L }, {}) }.execute(Command(3, 1, 0, 1))
+        val reply = Backend(Settings(FakeTuya.config)) { TuyaCloud(FakeTuya.config, exchange, dup.tokens, { 0L }, { 1L }) }.execute(Command(3, 1, 0, 1))
         assertEquals(3, reply.status)
         assertTrue(dup.posts().isEmpty())
     }
@@ -167,39 +167,22 @@ class TuyaCloudTest {
         assertTrue(changed.posts().isEmpty())
     }
 
-    @Test fun allOffAbortsOnIndefiniteStateWithoutAnyChange() {
-        val fake = FakeTuya().apply { state["ent2"] = true; state["ent5"] = true; state["ent4"] = null }
-        assertEquals(3, fake.backend().execute(Command(3, 8, 0, 1)).status)
-        assertTrue(fake.posts().isEmpty())
-        // A scene that is not a single switch_1 toggle also aborts before any change.
-        val odd = FakeTuya().apply { state["ent5"] = true; actions["scene1"] = actions["scene1"]!!.replace("]", ",{\"entity_id\":\"x\",\"executor_property\":{\"switch_1\":\"toggle\"}}]") }
-        val config = CloudConfig(FakeTuya.config.region, FakeTuya.config.accessId, FakeTuya.config.accessSecret,
-            FakeTuya.config.scenes + ("LIVING_ROOM_LIGHTS" to CloudScene("home1", "scene1", TuyaCloud.actionHash(PyJson.parse(odd.actions["scene1"]!!)), "x")))
-        assertEquals(3, Backend(Settings(config)) { TuyaCloud(config, odd.exchange, odd.tokens, { 0L }, { 1L }, {}) }.execute(Command(3, 8, 0, 1)).status)
-        assertTrue(odd.posts().isEmpty())
-        // Two scenes toggling the same light would cancel out: abort before any change.
-        val twin = FakeTuya().apply { state["ent5"] = true; actions["scene6"] = FakeTuya.sceneActions("ent5") }
-        val twinConfig = CloudConfig(FakeTuya.config.region, FakeTuya.config.accessId, FakeTuya.config.accessSecret,
-            FakeTuya.config.scenes + ("BEDROOM_LIGHTS" to CloudScene("home1", "scene6", TuyaCloud.actionHash(PyJson.parse(twin.actions["scene6"]!!)), "x")))
-        assertEquals(3, Backend(Settings(twinConfig)) { TuyaCloud(twinConfig, twin.exchange, twin.tokens, { 0L }, { 1L }, {}) }.execute(Command(3, 8, 0, 1)).status)
-        assertTrue(twin.posts().isEmpty())
-    }
-
-    @Test fun allOffTurnsOffOnlyLightsReportedOn() {
-        val fake = FakeTuya().apply { state["ent2"] = true; state["ent5"] = true }
-        assertEquals(Reply(Command(3, 8, 0, 1), 255, Protocol.ACCEPTED, "all_off"), fake.backend().execute(Command(3, 8, 0, 1)))
-        assertEquals(listOf("POST /v1.0/homes/home1/scenes/scene2/trigger {}", "POST /v1.0/homes/home1/scenes/scene5/trigger {}"),
-            fake.posts().map { "${it.method} ${it.path} ${it.body}" })
-        assertTrue(fake.state.values.all { it == false })
-        // Nothing on: no command, still accepted; repeating is harmless.
-        val idle = FakeTuya()
-        assertEquals(Protocol.ACCEPTED, idle.backend().execute(Command(3, 8, 0, 1)).status)
-        assertTrue(idle.posts().isEmpty())
-        // Readback never settles: fails after four reads, still one command per ON light.
-        val stuck = FakeTuya().apply { state["ent6"] = true; ignoreCommands = true }
-        assertEquals(3, stuck.backend().execute(Command(3, 8, 0, 1)).status)
-        assertEquals(1, stuck.posts().size)
-        assertEquals(3_000_000_000L, stuck.now)
+    @Test fun allOffRunsOnlyItsSelectedGuardedScene() {
+        val fake = FakeTuya()
+        // A scene can contain multiple direct-off actions; no single-toggle assumption applies.
+        fake.actions["scene7"] = """[{"entity_id":"ent7","executor_property":{"switch_1":false}},{"entity_id":"ent8","executor_property":{"switch_1":false}}]"""
+        val configWithMultiAction = CloudConfig(FakeTuya.config.region, FakeTuya.config.accessId, FakeTuya.config.accessSecret,
+            FakeTuya.config.scenes + ("ALL_OFF" to CloudScene("home1", "scene7", TuyaCloud.actionHash(PyJson.parse(fake.actions.getValue("scene7"))), "All off")))
+        val backend = Backend(Settings(configWithMultiAction)) { TuyaCloud(configWithMultiAction, fake.exchange, fake.tokens, { fake.now }, { 1L }) }
+        assertEquals(Reply(Command(3, 8, 0, 1), 255, Protocol.ACCEPTED, "scene"), backend.execute(Command(3, 8, 0, 1)))
+        assertEquals(listOf("GET /v1.0/token?grant_type=1", "GET /v1.1/homes/home1/scenes", "POST /v1.0/homes/home1/scenes/scene7/trigger"), fake.calls.map { it.method + " " + it.path })
+        val changed = FakeTuya().apply { actions["scene7"] = FakeTuya.sceneActions("other_device") }
+        assertEquals(3, changed.backend().execute(Command(3, 8, 0, 1)).status)
+        assertTrue(changed.posts().isEmpty())
+        val config = CloudConfig(FakeTuya.config.region, FakeTuya.config.accessId, FakeTuya.config.accessSecret, FakeTuya.config.scenes - "ALL_OFF")
+        val missing = FakeTuya()
+        assertEquals(3, Backend(Settings(config)) { TuyaCloud(config, missing.exchange, missing.tokens, { 0L }, { 1L }) }.execute(Command(3, 8, 0, 1)).status)
+        assertTrue(missing.calls.isEmpty())
     }
 
     @Test fun timeoutIsStatusFourOtherErrorsAreThree() {
@@ -221,7 +204,6 @@ class TuyaCloudTest {
     @Test fun rejectedPostIsNeverRetriedAndOnlyDropsTheToken() {
         val fake = FakeTuya().apply { failPost = """{"success":false,"code":1010,"msg":"token invalid"}""" }
         for (slot in listOf(1, 6, 8)) {
-            if (slot == 8) fake.state["ent6"] = true
             val before = fake.posts().size
             assertEquals(3, fake.backend().execute(Command(3, slot, 0, 1)).status)
             assertEquals("slot $slot", before + 1, fake.posts().size)

@@ -143,8 +143,8 @@ MD_FN void md_view_update(MdView *v) {
     int fx = v->cx & 15, fy = v->cy & 15;                      /* the part of the centre below one metre, 0..15 sixteenths */
     v->s = md_sin(v->angle); v->c = md_cos(v->angle);
     if (v->sh) { v->ox = 0; v->oy = 0; return; }
-    v->ox = (((fx * v->c - fy * v->s + 16384) >> 15) * v->zoom) >> 12;
-    v->oy = (((fx * v->s + fy * v->c + 16384) >> 15) * v->zoom) >> 12;
+    v->ox = (fx * v->c - fy * v->s) >> 4; /* Q15 metres: subtract before projection rounding */
+    v->oy = (fx * v->s + fy * v->c) >> 4;
 }
 MD_FN void md_view_init(MdView *v, int cx_m, int cy_m, md_u32 angle, int zoom) {
     v->cx = cx_m * 16; v->cy = cy_m * 16; v->angle = angle % 360u; v->zoom = zoom; v->sh = 0; md_view_update(v);
@@ -164,10 +164,10 @@ MD_FN void md_pan(MdView *v, int dx, int dy) {
 MD_FN int md_project(const MdView *v, int wx, int wy, int w, int h, int *sx, int *sy) {
     int dx = (wx - (v->cx >> 4)) >> v->sh, dy = (wy - (v->cy >> 4)) >> v->sh, rx, ry;
     if (dx > MD_FAR || dx < -MD_FAR || dy > MD_FAR || dy < -MD_FAR) return 0;
-    rx = (dx * v->c - dy * v->s + 1024) >> 11;    /* 1/16 m: |dx*c| <= 2^14 * 2^15, both terms and their sum stay below 2^31; rounded, since 32767 is not exactly 1.0. Whole metres here would jitter by 4 px at 4 px/m */
-    ry = (dx * v->s + dy * v->c + 1024) >> 11;
-    *sx = w / 2 + ((rx * v->zoom) >> 12) - v->ox;  /* |rx| <= 23170*16, zoom <= 2^10: below 2^29 */
-    *sy = h / 2 - ((ry * v->zoom) >> 12) + v->oy;  /* north is up at angle 0 */
+    rx = (dx * v->c - dy * v->s - v->ox + 1024) >> 11;    /* 1/16 m: |dx*c| <= 2^14 * 2^15, both terms and their sum stay below 2^31; rounded, since 32767 is not exactly 1.0. Whole metres here would jitter by 4 px at 4 px/m */
+    ry = (dx * v->s + dy * v->c - v->oy + 1024) >> 11;
+    *sx = w / 2 + ((rx * v->zoom) >> 12);  /* |rx| <= 23170*16, zoom <= 2^10: below 2^29 */
+    *sy = h / 2 - ((ry * v->zoom) >> 12);  /* north is up at angle 0 */
     return 1;
 }
 

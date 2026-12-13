@@ -19,11 +19,47 @@ env = prepare(args)
 toolkit, stock, output, package = env.toolkit, env.stock, env.output, env.package
 from probe_lvgl import A
 from rig import Rig
+from emu_heap import Heap
+import fw_emu
+from unicorn.arm_const import UC_ARM_REG_LR
 
 class Capture(Harness):
     def __init__(self):
+        self.worker = None
+        self.wakes = []
         super().__init__(env, hub_virtual(args, "sets_timer"))
         self.hook_screen_power()
+        self.e.hook(0x2c2bde08, self.thread_new)
+        self.e.hook(0x2c2be068, self.thread_delay)
+        self.e.hook(0x2c0c4ff8, lambda em: self.wakes.append(tuple(em.arg(i) for i in range(4))) or 0)
+        self.e.hook(0x2c224d90, lambda em: 0x2b)
+
+    def install_app_heap(self):
+        # The resident loader validates real band PSRAM addresses.
+        e = self.e
+        e.uc.mem_map(0x3c000000, 0x200000)
+        h = self.app_heap = Heap("app", 0x3c000000, 0x3c200000,
+            write=e.write, read=e.read, fill=0, align=16,
+            on_error=self.lvgl_options["errors"])
+        e.hook(0x2c0eb00c, lambda em: h.alloc(em.arg(0)))
+        e.hook(0x2c0eb018, lambda em: h.free(em.arg(0)) or 0)
+
+    def thread_new(self, em):
+        assert self.worker is None, "created a second resident worker"
+        self.worker = (em.arg(0), em.arg(1))
+        return 1
+
+    def thread_delay(self, em):
+        # The emulated worker is called afresh for one iteration per pump.
+        assert 0 < em.arg(0) <= 4_096_000
+        em.uc.reg_write(UC_ARM_REG_LR, fw_emu.RET_ADDR | 1)
+        return 0
+
+    def pump(self, delta=200):
+        self.tick += delta
+        if self.worker:
+            self.e.call(*self.worker, max_insns=10_000_000)
+        self.e.call(0x2c28a46c, max_insns=4_000_000_000)
 
 s = Capture(); e = s.e; loaded = s.boot_fonts()
 
@@ -40,8 +76,7 @@ assert ["Home controls"] in names and ["Sets timer"] in names, names   # the dem
 def shot(screen, name):
     s.show(screen)
     e.call(0x2c2782a8, screen)
-    s.tick += 30
-    e.call(0x2c28a46c, max_insns=4_000_000_000)
+    s.pump(200)
     s.png(str(output / name), scale=1)
     print("Captured", name, flush=True)
 for item in rows:
@@ -52,7 +87,7 @@ e.call(A["event_send"], row, 1, 0); e.call(A["event_send"], row, 7, 0)
 assert s.opens and s.opens[-1][:2] == (2, 0x10), s.opens
 argument = s.opens[-1][2]
 record = 0x200fb4e4 + 0x10 * 0x30
-app = e.call(e.u32(record + 0x1c) & ~1, argument)
+app = e.call(e.u32(record + 0x1c) & ~1, argument, max_insns=10_000_000)
 e.w32(record + 0x10, app)
 e.call(e.u32(record + 0x24) & ~1, 0, 0, 0)
 def visible(o):
@@ -71,80 +106,89 @@ def tap(text):
 def has(*texts):
     v = vtext()
     for t in texts: assert t in v, (t, v)
-has("Sets timer", "Series", "Rest between", "Work time", "Start")
+has("Sets timer", "Series", "Set rest", "Side 1", "Side rest", "Side 2", "Start")
+assert s.worker, "resident worker did not start"
 shot(app, "sets-1-setup.png")
-# Default is 3 series / 2:00 (no saved file in the emulator).
-has("3", "2:00", "Off")
-tap("Start")
-has("Series 1 of 3", "Working", "Rest")
-s.screen_on = 0
-s.tick += 1_000
-e.call(0x2c28a46c, max_insns=4_000_000_000)
-assert s.screen_on > 0, "screen not kept on while working"
-assert s.disabled == 1, "screen-off not disabled while working"
-s.tick += 41_000
-shot(app, "sets-2-series1.png")
-has("0:42")
-tap("Rest")
-has("Series 1 of 3", "Next: series 2", "Skip rest")
-s.tick += 35_000
-shot(app, "sets-3-rest.png")
-has("1:25")
-assert s.screen_on > 0, "screen not kept on during rest"
-# Rest over: READY waits for Working and keeps vibrating; nothing starts by itself.
-s.motor.clear(); s.screen_on = 0
-s.tick += 85_000
-e.call(0x2c28a46c, max_insns=4_000_000_000)
-has("Series 2 of 3", "Tap Working", "Working")
-assert s.motor.count(4) == 1, ("rest-over vibration", s.motor)
-for _ in range(30):                 # 6 s of 200 ms ticks past the rest end
-    s.tick += 200
-    e.call(0x2c28a46c, max_insns=4_000_000_000)
-shot(app, "sets-4-ready.png")
-has("Series 2 of 3", "Tap Working")
-assert s.motor.count(4) >= 3, ("no repeated READY vibration", s.motor)
-assert s.screen_on > 0, "screen not kept on while ready"
-tap("Working")
-has("Series 2 of 3", "Rest", "0:00")
-s.tick += 10_000
-shot(app, "sets-4-series2.png")
-has("0:10")
-tap("Rest"); tap("Skip rest")
-has("Series 3 of 3", "Finish")
-s.tick += 50_000
-shot(app, "sets-5-last.png")
-tap("Finish")
-has("Workout done", "3 series done", "Again")
-shot(app, "sets-6-done.png")
-tap("Again")
-has("Start")
-# Timed work: + from Off gives 0:30, the series counts down and ends by itself.
+# Give each side a timed interval, and keep a rest between the sides.
 plus = [o for o in all_visible(app, []) if labels(o) == ["+"]]
-assert len(plus) == 3, plus
+assert len(plus) == 5, plus
+minus = [o for o in all_visible(app, []) if labels(o) == ["-"]]
+assert len(minus) == 5, minus
+side_rows = [o for o in all_visible(app, []) if len(children(e, o)) == 6 and "Side 2" in labels(o)]
+assert len(side_rows) == 1, side_rows
+left_hit, right_hit = children(e, side_rows[0])[-2:]
+def hit(o, x, y):
+    flags = e.u32(o + 0x24)
+    if flags & 1: return 0
+    x1, y1, x2, y2 = (e.i32(o + 0x14 + 4 * k) for k in range(4))
+    if not (x1 <= x <= x2 and y1 <= y <= y2): return 0
+    for c in reversed(children(e, o)):
+        found = hit(c, x, y)
+        if found: return found
+    return o if flags & 2 else 0
+for zone in (left_hit, right_hit):
+    x1, y1, x2, y2 = (e.i32(zone + 0x14 + 4 * k) for k in range(4))
+    assert hit(app, (x1+x2)//2, (y1+y2)//2) == zone, "value touch area is obscured"
+e.call(A["event_send"], right_hit, 7, 0); has("0:15")
+e.call(A["event_send"], left_hit, 7, 0)
+for _ in range(40): e.call(A["event_send"], plus[4], 7, 0)
+has("10:00")
+shot(app, "sets-1-max-time.png")
+for _ in range(40): e.call(A["event_send"], minus[4], 7, 0)
+for o in plus[3:]: e.call(A["event_send"], o, 7, 0)
+has("0:15")
 e.call(A["event_send"], plus[2], 7, 0)
 has("0:30")
 tap("Start")
-has("Series 1 of 3", "Time left", "0:30")
-s.tick += 10_000
-shot(app, "sets-7-timed.png")
-has("0:20")
+s.pump()
+has("Series 1 of 3", "Side 1", "Next side")
+shot(app, "sets-2-series1.png")
+assert s.disabled == 0 and s.screen_on == 0, "workout should not keep screen on"
+# Back exits the UI. Delete the window to free its image, then let the resident
+# advance without a GUI; reopen must attach to the existing worker and state.
+s.opens.clear()
+e.call(A["event_send"], app, 12, 0)
+assert s.opens and s.opens[-1][0] == 3, ("back should leave", s.opens)
+e.call(A["obj_del"], app)
 s.motor.clear()
-s.tick += 20_000
-e.call(0x2c28a46c, max_insns=4_000_000_000)
-has("Series 1 of 3", "Next: series 2", "Skip rest")
-assert s.motor.count(4) == 1, ("work-over vibration", s.motor)
-e.call(A["event_send"], app, 12, 0)
-has("Start", "Work time")
-# Back mid-workout returns to setup instead of leaving.
-tap("Start")
-has("Series 1 of 3")
 s.opens.clear()
-e.call(A["event_send"], app, 12, 0)
-assert not any(o[0] == 3 for o in s.opens), ("back left the app mid-workout", s.opens)
+s.pump(30_000)
+assert s.motor.count(4) == 1, ("background work-over vibration", s.motor)
+assert s.wakes[-1] == (0x502, 3, 0, 0), s.wakes
+assert any(o[:3] == (2, 0x10, argument) for o in s.opens), ("background open", s.opens)
+app = e.call(e.u32(record + 0x1c) & ~1, argument, max_insns=10_000_000)
+e.w32(record + 0x10, app)
+e.call(e.u32(record + 0x24) & ~1, 0, 0, 0)
+s.pump()
+has("Series 1 of 3", "Next: side 2", "Skip rest")
+shot(app, "sets-3-rest.png")
+s.motor.clear()
+s.pump(15_000)
+has("Next: side 2", "Working")
+assert s.motor.count(4) == 1, ("rest-over vibration", s.motor)
+shot(app, "sets-4-ready.png")
+s.opens.clear(); wakes_before = len(s.wakes)
+s.pump(2_000)
+assert len(s.wakes) == wakes_before and not s.opens, ("repeat alert reopened app", s.wakes, s.opens)
+tap("Working"); s.pump()
+has("Side 2", "0:15")
+shot(app, "sets-4-series2.png")
+s.motor.clear(); s.opens.clear(); s.pump(15_000)
+has("Next: series 2", "Skip rest")
+assert s.motor.count(4) == 1, ("second-side vibration", s.motor)
+assert not s.opens, ("already-visible Sets should not reopen", s.opens)
+tap("Stop"); s.pump()
 has("Start", "Series")
-assert s.disabled == 0, "screen-off still disabled after Back to setup"
-s.opens.clear()
-e.call(A["event_send"], app, 12, 0)
-assert s.opens and s.opens[-1][0] == 3, ("back from setup should leave", s.opens)
+minus = [o for o in all_visible(app, []) if labels(o) == ["-"]]
+assert len(minus) == 5, minus
+e.call(A["event_send"], minus[0], 7, 0)
+e.call(A["event_send"], minus[0], 7, 0)
+e.call(A["event_send"], minus[4], 7, 0)
+tap("Start"); s.pump()
+has("Series 1 of 1", "Finish")
+tap("Finish"); s.pump()
+has("Workout done", "1 series done", "Again")
+shot(app, "sets-5-done.png")
+assert s.disabled == 0
 s.assert_clean()
-print("Sets timer capture passed", flush=True)
+print("Sets resident timer capture passed", flush=True)

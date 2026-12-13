@@ -104,5 +104,23 @@ int main(void) {
     assert(st_start(&s, 0xffffff00u) && !st_tick(&s, 0xffffff00u+29999u) && st_tick(&s, 0xffffff00u+30000u) && s.phase==ST_REST && s.phase_start==0xffffff00u+30000u);
     /* Reset keeps the choice. */
     st_reset(&s); assert(s.phase==ST_SETUP && s.work_s==30);
+    /* Optional second side, with a rest and READY confirmation. */
+    st_init(&s, 2, 30); st_set_work(&s, 15); st_set_side(&s, 15, 30);
+    assert(st_start(&s, 0) && st_tick(&s, 15000) && s.phase==ST_REST && !s.side);
+    assert(st_rest_left(&s, 15000)==15 && st_tick(&s, 30000) && s.phase==ST_READY);
+    assert(st_working(&s, 35000) && s.side && s.series==1 && st_work_left(&s, 35000)==30);
+    assert(st_tick(&s, 65000) && s.phase==ST_REST && st_rest_left(&s, 65000)==30);
+    assert(st_skip_rest(&s, 70000) && !s.side && s.series==2);
+    assert(st_series_done(&s, 71000) && st_skip_rest(&s, 72000) && s.side);
+    assert(st_series_done(&s, 73000) && s.phase==ST_DONE);
+    /* Zero rest goes straight to side two; zero side time skips both side rows. */
+    st_init(&s, 1, 15); st_set_work(&s, 15); st_set_side(&s, 0, 15);
+    assert(st_start(&s, 0) && st_tick(&s, 15000) && s.phase==ST_WORK && s.side);
+    assert(st_tick(&s, 30000) && s.phase==ST_DONE);
+    st_init(&s, 1, 15); st_set_side(&s, 15, 0);
+    assert(st_start(&s, 0) && st_series_done(&s, 1000) && s.phase==ST_DONE);
+    st_reset(&s); assert(st_side_add(&s, 1, 1) && s.side_work_s==15);
+    assert(st_side_add(&s, 0, -1) && s.side_rest_s==0 && !st_side_add(&s, 0, -1));
+    st_set_side(&s, 16, 0xffffffffu); assert(!s.side_rest_s && !s.side_work_s);
     puts("sets timer tests passed"); return 0;
 }

@@ -39,7 +39,7 @@ class CommandJob : JobService() {
                         }
                         val reply = Backend(settings).execute(command)
                         // The outcome is only logged: nothing is posted to the band after a command.
-                        val message = if (reply.status == Protocol.ACCEPTED) "${Settings.commandLabels[command.device - 1]} accepted" else if (command.device == 8) "ALL OFF failed (${reply.status}); lights unchanged or partly changed. Safe to run ALL OFF again" else "Failed/unknown (${reply.status}); do not retry blindly"
+                        val message = if (reply.status == Protocol.ACCEPTED) "${Settings.commandLabels[command.device - 1]} accepted" else "Failed/unknown (${reply.status}); do not retry blindly"
                         android.util.Log.i("CommandJob", message)
                         if (!stop.get()) BandResult.send(this, command.device, reply.status)
                     }

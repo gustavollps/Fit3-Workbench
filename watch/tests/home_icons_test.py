@@ -7,7 +7,7 @@ from PIL import Image
 root = Path(__file__).resolve().parents[2]
 header = (root / 'watch/home_icons.h').read_text()
 arrays = re.findall(r'    \{\s*([^{}]*?)\s*\},', header, re.S)
-assert len(arrays) == 14
+assert len(arrays) == 15
 for i, array in enumerate(arrays):
     data = bytes(int(x, 16) for x in re.findall(r'0x([0-9a-fA-F]{2})', array))
     assert len(data) == 64 + 72 * 48 // 2

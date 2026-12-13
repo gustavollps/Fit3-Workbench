@@ -6,26 +6,26 @@ import org.junit.Test
 class MapCfgTest {
     @Test fun layoutIsExactlyTheWireFormat() {
         val b = MapCfg(0x0102).encode()
-        assertEquals(14, b.size)
+        assertEquals(22, b.size)
         assertEquals("MCF1", String(b, 0, 4, Charsets.ISO_8859_1))
-        assertArrayEquals(byteArrayOf(2, 1, 45, 0, 0, 0, 75, 0, 1, 0), b.copyOfRange(4, 14))
+        assertArrayEquals(byteArrayOf(2, 1, 45, 0, 0, 0, 75, 0, 1, 0, 25, 0, 3, 0, 3, 0, 0, 0), b.copyOfRange(4, 22))
     }
     @Test fun roundTripAndZeroMeansAlwaysOn() {
         for (s in MapCfg.CHOICES) assertEquals(MapCfg(s), MapCfg.decode(MapCfg(s).encode()))
         assertEquals(0, MapCfg.CHOICES.first())
     }
-    @Test fun speedRoundTripRejectsZeroAndOutOfRange() {
+    @Test fun speedRoundTripAndLegacyDefault() {
         assertEquals(MapCfg(30, 83), MapCfg.decode(MapCfg(30, 83).encode()))
-        val zeroSpeed = MapCfg(30).encode().also { it[6] = 0; it[7] = 0 }
-        assertNull(MapCfg.decode(zeroSpeed))
+        val legacy = MapCfg(30).encode().also { it[6] = 0; it[7] = 0 }
+        assertEquals(MapCfg(30, 45), MapCfg.decode(legacy))
         assertEquals(MapCfg(30, 1200), MapCfg.decode(MapCfg(30, 1200).encode()))
-        assertNull(MapCfg.decode(zeroSpeed.also { it[6] = 0xb1.toByte(); it[7] = 4 })) // 1201
+        assertNull(MapCfg.decode(legacy.also { it[6] = 0xb1.toByte(); it[7] = 4 })) // 1201
         assertThrows(IllegalArgumentException::class.java) { MapCfg(0, 0).encode() }
     }
-    @Test fun stepModeRequiresCompleteRecord() {
+    @Test fun stepModeAndLegacyRecords() {
         val steps = MapCfg(30, 45, MapCfg.MODE_STEPS, 80)
         assertEquals(steps, MapCfg.decode(steps.encode()))
-        assertNull(MapCfg.decode(steps.encode().copyOf(8)))
+        assertEquals(MapCfg(30), MapCfg.decode(steps.encode().copyOf(8)))
         assertNull(MapCfg.decode(steps.encode().copyOf(10)))
         assertNull(MapCfg.decode(steps.encode().also { it[8] = 2 }))
         assertNull(MapCfg.decode(steps.encode().also { it[10] = 0 }))
@@ -36,7 +36,7 @@ class MapCfgTest {
             val cfg = MapCfg(30, musicRouteOnly = enabled)
             assertEquals(cfg, MapCfg.decode(cfg.encode()))
         }
-        assertNull(MapCfg.decode(MapCfg(30).encode().copyOf(12)))
+        assertEquals(MapCfg(30), MapCfg.decode(MapCfg(30).encode().copyOf(12)))
         assertNull(MapCfg.decode(MapCfg(30).encode().copyOf(13)))
         assertNull(MapCfg.decode(MapCfg(30).encode().also { it[12] = 2 }))
     }
@@ -70,7 +70,7 @@ class MapCfgTest {
             assertEquals(speed, MapCfg.speedForProgress(MapCfg.SPEED_SLIDER_MAX - paceProgress))
         }
     }
-    @Test fun storedSpeedIsClampedForSliderSelection() {
+    @Test fun legacySubMinimumSpeedRemainsDecodableAndMigratesForSelection() {
         assertEquals(MapCfg(0, 1), MapCfg.decode(MapCfg(0, 1).encode()))
         assertEquals(30, MapCfg.selectableSpeed(1))
         assertEquals(30, MapCfg.selectableSpeed(29))
@@ -85,5 +85,56 @@ class MapCfgTest {
         assertNull(MapCfg.decode(MapCfg(5).encode().copyOf(7)))
         assertNull(MapCfg.decode(MapCfg(5).encode().also { it[0] = 'X'.code.toByte() }))
         assertNull(MapCfg.decode(MapCfg(5).encode().also { it[4] = 0x11; it[5] = 0x0E }))   // 3601
+    }
+    @Test fun alertFieldsRoundTripAndEncodeLittleEndian() {
+        val cfg = MapCfg(30, alertPct = 50, alertS = 10, vibrate = false, repeatLaps = true)
+        assertEquals(cfg, MapCfg.decode(cfg.encode()))
+        assertArrayEquals(byteArrayOf(50, 0, 10, 0, 2, 0), cfg.encode().copyOfRange(14, 20))
+        for (p in MapCfg.ALERT_CHOICES) for (v in listOf(false, true)) for (l in listOf(false, true)) {
+            val c = MapCfg(0, alertPct = p, vibrate = v, repeatLaps = l)
+            assertEquals(c, MapCfg.decode(c.encode()))
+        }
+        assertEquals(0, MapCfg.decode(MapCfg(0, alertPct = 0).encode())!!.alertPct)
+    }
+    @Test fun alertFieldsRejectOutOfRange() {
+        assertThrows(IllegalArgumentException::class.java) { MapCfg(0, alertPct = 51).encode() }
+        assertThrows(IllegalArgumentException::class.java) { MapCfg(0, alertPct = -1).encode() }
+        assertThrows(IllegalArgumentException::class.java) { MapCfg(0, alertS = 0).encode() }
+        assertThrows(IllegalArgumentException::class.java) { MapCfg(0, alertS = 11).encode() }
+        assertNull(MapCfg.decode(MapCfg(0).encode().also { it[14] = 51 }))
+        assertNull(MapCfg.decode(MapCfg(0).encode().also { it[16] = 0 }))
+        assertNull(MapCfg.decode(MapCfg(0).encode().also { it[16] = 11 }))
+        assertNull(MapCfg.decode(MapCfg(0).encode().also { it[18] = 8 }))
+        assertNull(MapCfg.decode(MapCfg(0).encode().also { it[19] = 1 }))
+        assertNull(MapCfg.decode(MapCfg(0).encode().copyOf(16)))
+    }
+    @Test fun shortRecordsGetAlertDefaults() {
+        val cfg = MapCfg(30, 80, MapCfg.MODE_STEPS, 90, false, alertPct = 10, alertS = 7, vibrate = false, repeatLaps = false)
+        val defaults = MapCfg(30, 80, MapCfg.MODE_STEPS, 90, false)
+        assertEquals(25, defaults.alertPct); assertEquals(3, defaults.alertS); assertTrue(defaults.vibrate); assertTrue(defaults.repeatLaps)
+        assertEquals(defaults, MapCfg.decode(cfg.encode().copyOf(14)))
+        assertEquals(MapCfg(30, 80, MapCfg.MODE_STEPS, 90), MapCfg.decode(cfg.encode().copyOf(12)))
+        assertEquals(MapCfg(30, 80), MapCfg.decode(cfg.encode().copyOf(8)))
+    }
+    @Test fun alertMetresRoundTripWithinBounds() {
+        for (m in MapCfg.ALERT_M_CHOICES) {
+            assertTrue(m in MapCfg.MIN_ALERT_M..MapCfg.MAX_ALERT_M)
+            val c = MapCfg(0, alertM = m)
+            assertEquals(c, MapCfg.decode(c.encode()))
+        }
+        assertArrayEquals(byteArrayOf(0x50, 0xc3.toByte()), MapCfg(0, alertM = 50000).encode().copyOfRange(20, 22))
+        assertEquals(MapCfg(0, alertM = 50), MapCfg.decode(MapCfg(0, alertM = 50).encode()))
+        assertThrows(IllegalArgumentException::class.java) { MapCfg(0, alertM = 49).encode() }
+        assertThrows(IllegalArgumentException::class.java) { MapCfg(0, alertM = 50001).encode() }
+        assertNull(MapCfg.decode(MapCfg(0).encode().also { it[20] = 49 }))
+        assertNull(MapCfg.decode(MapCfg(0, alertM = 50000).encode().also { it[20] = 0x51 }))
+        assertEquals(MapCfg(0, alertPct = 10), MapCfg.decode(MapCfg(0, alertPct = 10, alertM = 500).encode().copyOf(20)))   // a 20-byte record: percent alerts
+        assertNull(MapCfg.decode(MapCfg(0).encode().copyOf(21)))
+    }
+    @Test fun paceViewIsFlagBitTwo() {
+        val c = MapCfg(0, 100, paceView = true)
+        assertEquals(c, MapCfg.decode(c.encode()))
+        assertEquals((MapCfg.FLAG_VIBRATE or MapCfg.FLAG_LAPS or MapCfg.FLAG_PACE).toByte(), c.encode()[18])
+        assertTrue(MapCfg.decode(MapCfg(0).encode().copyOf(20).also { it[18] = 7 })!!.paceView)
     }
 }

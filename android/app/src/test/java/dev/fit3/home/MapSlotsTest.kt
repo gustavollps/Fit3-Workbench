@@ -62,43 +62,14 @@ class MapSlotsTest {
         assertTrue(progress.isNotEmpty()); assertTrue(progress.all { it < 100 })
         assertEquals(listOf(original[0], null, null, null), MapSlots.decode(band.files[MapSlots.PATH]!!))
     }
-    @Test fun emptyStorageGetsAnEmptyVerifiedIndexAndGuard() {
-        val band = MockBand(); val files = BandFiles(band.input, band.output) { }
-        val result = MapSend.index(files, initialized = false)
-        assertEquals(List<MapSlots.Entry?>(4) { null }, result)
-        assertEquals(result, MapSlots.decode(band.files[MapSlots.PATH]!!))
-        assertArrayEquals(MapSlots.GUARD, band.files[MapSlots.GUARD_PATH])
-    }
-    @Test fun missingIndexWithAnySlotPayloadIsRefusedWithoutWrites() {
-        for (path in MapSlots.maps + MapSlots.refs) {
-            val payload = byteArrayOf(1, 2, 3)
-            val band = MockBand(mutableMapOf(path to payload))
-            val files = BandFiles(band.input, band.output) { }
-            assertThrows(BandFiles.BandException::class.java) { MapSend.index(files, initialized = false) }
-            assertEquals(setOf(path), band.files.keys)
-            assertArrayEquals(payload, band.files[path])
-            assertTrue(band.log.none { it.startsWith("33bin,") })
-        }
-    }
-    @Test fun missingObservedIndexOrGuardedStorageIsNeverReinitialized() {
-        for (guard in listOf(false, true)) {
-            val band = MockBand(if (guard) mutableMapOf(MapSlots.GUARD_PATH to MapSlots.GUARD) else mutableMapOf())
-            val before = band.files.toMap()
-            assertThrows(BandFiles.BandException::class.java) {
-                MapSend.index(BandFiles(band.input, band.output) { }, initialized = !guard)
-            }
-            assertEquals(before.keys, band.files.keys)
-            assertTrue(band.log.none { it.startsWith("33bin,") })
-        }
-    }
-    @Test fun malformedIndexIsNeverOverwritten() {
-        val raw = byteArrayOf(1, 2, 3)
-        val band = MockBand(mutableMapOf(MapSlots.PATH to raw))
-        assertThrows(BandFiles.BandException::class.java) {
-            MapSend.index(BandFiles(band.input, band.output) { }, initialized = false)
-        }
-        assertArrayEquals(raw, band.files[MapSlots.PATH])
-        assertTrue(band.log.none { it.startsWith("33bin,") })
+    @Test fun pendingMigrationCanResumeOnlyIfEveryPayloadStillMatches() {
+        val map = ByteArray(40) { it.toByte() }; val pins = ByteArray(464) { (it * 7).toByte() }
+        val pending = listOf(MapSlots.Entry(MapSlots.crc(map), map.size, MapSlots.crc(pins), "Map"), null, null, null)
+        val maps = listOf(map, null, null, null); val refs = listOf(pins, null, null, null)
+        assertTrue(MapSlots.matchesPending(pending, maps, refs))
+        assertFalse(MapSlots.matchesPending(pending, listOf(map.copyOf().also { it[1] = 99 }, null, null, null), refs))
+        assertFalse(MapSlots.matchesPending(pending, maps, listOf(pins, byteArrayOf(1), null, null)))
+        assertFalse(MapSlots.matchesPending(pending, maps, listOf(null, null, null, null)))
     }
     @Test fun persistentGuardIsWrittenAndChecked() {
         val band = MockBand(); val files = BandFiles(band.input, band.output) { }

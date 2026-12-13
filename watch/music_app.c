@@ -1,6 +1,6 @@
 /* Music: plays pre-encoded SBC files from the band's own storage to Bluetooth headphones (A2DP source). Docs: docs/music-app.md.
    Files: /user/musicNNN.f3sb (NNN = 000..254, no fixed song count: watch/musicpage.h; layout watch/sbc_file.h, packed by watch/sbcpack.py) and /user/musicaddr.txt with the headphone
-   address as text ("AA:BB:CC:DD:EE:FF", the companion writes it; there is no scan on the band). Tracks must share the first track's SBC parameters.
+   address as text ("B0:38:E2:20:CD:33", the companion writes it; there is no scan on the band). Tracks must share the first track's SBC parameters.
 
    Two parts in one image:
    - the ENGINE (eng_*, bt_*): files, ring, pacing, AVDTP, and AVRCP for the headphone volume (watch/avrcp.h). It never touches LVGL. It reads commands from a queue and publishes its status in
@@ -70,7 +70,7 @@ enum { NOTE_NONE = 0, NOTE_NO_PLUGIN = 32, NOTE_BAD_PLUGIN, NOTE_PLUGIN_VER, NOT
 typedef struct { const char *name; u32 attr_bits; void *cb_mem; u32 cb_size; void *stack_mem; u32 stack_size; i32 priority; u32 tz_module; u32 reserved; } OsThreadAttr;
 /* The engine thread's stack is RTOS-allocated (like 7 of the 11 stock threads) and chosen once, at resident start, by ep_stack_for (enginepolicy.h): THREAD_STACK_OPUS (24 KiB: the Opus decode runs in this
    thread, benchmark peak 15.3 KiB, docs/music-opus.md "Where it runs") only if the plugin file /user/opuscodec.f3x opens, else THREAD_STACK_SBC (6 KiB, the SBC pass-through) so SBC-only users do not pay for it. */
-#define THREAD_PRIO 42              /* Keep the decoder above the stock GUI thread (41) to avoid redraws starving audio. */
+#define THREAD_PRIO 42              /* just above the stock GUI thread (41): at 10 a menu redraw starved the decoder and the ring ran dry (band log 2026-12-11, 131 underruns, fill 0). The old freeze at 40 was the busy-wait osDelay (docs/music-app.md); it sleeps for real now, but this is the unproven part: revert to 10 if the phone link or the UI misbehaves */
 
 static int veneer_ok(u32 a, u32 rom) { const volatile u32 *p = (const volatile u32 *)a; return p[0] == 0x4802b401u && p[1] == 0xbc014684u && p[2] == 0xbf004760u && p[3] == rom; }
 static int resident_possible(void) {
@@ -105,6 +105,7 @@ struct Engine {
     OpusRt *op; OfIo oio;
     EqState eq; volatile int8_t eq_gain[EQ_BANDS]; volatile uint8_t eq_on;
     u32 close_pending, last_step, pub_ms, pub_track, pub_st; int pub_force;
+    u32 seek_target, seek_base, seek_serial, seek_scanned; uint32_t seek_left; volatile u32 seek_flush; u8 seek_active;
     u32 stack_bytes, await_sess; uint32_t reconn_wait, empty_run;   /* thread stack chosen at resident start (0 = foreground), settle wait before a reconnect, track ends that sent nothing, the BT thread's session count we wait for */
     volatile u32 started;           /* sessions the BT thread has started (bt_connect); writer: BT thread */
     /* shared with the BT thread: each field has one writer */
@@ -129,7 +130,7 @@ struct Engine {
 };
 
 /* The resident player's footprint that the Map's budget (heapguard.h HG_MUSIC_RESIDENT) subtracts: the Engine struct, the biggest engine thread stack, and room for the image copy (enforced by watch/build.py). The compile-time assertion includes the bounded playlist identity arrays. */
-#define RESIDENT_IMAGE_ALLOW 0x9800u
+#define RESIDENT_IMAGE_ALLOW 0xa000u
 typedef char hg_resident_check[sizeof(Engine) + THREAD_STACK_OPUS + THREAD_STACK_PACER + RESIDENT_IMAGE_ALLOW + ML_MAX_BYTES <= HG_MUSIC_RESIDENT ? 1 : -1];
 
 /* The stack callbacks carry no user pointer, so the engine pointer lives in one word inside the loaded image (an app_malloc block in RAM).
@@ -238,6 +239,7 @@ static void bt_flush(u32 s, u32 target, u32 a2, u32 a3) {
     if ((i32)(target - m->rd) > 0) m->rd = target;
     m->sent = 0; m->owed = lead_frames(m); m->silence_left = ~0u;
 }
+static void bt_seek_flush(u32 s, u32 serial, u32 a2, u32 a3) { Engine *m = (Engine *)s; (void)a2; (void)a3; m->sent = 0; m->seek_flush = serial; }
 static void bt_pump(u32 s, u32 a1, u32 a2, u32 a3) {
     Engine *m = (Engine *)s; u32 now = lv_tick_get(), el = now - m->last_tick, n, avail, i;
     (void)a1; (void)a2; (void)a3;
@@ -287,7 +289,7 @@ static void post_connect(Engine *s) { s->await_sess = s->started + 1u; post(s, b
 
 /* ---------- engine (no LVGL) ---------- */
 static int hexv(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
-/* "AA:BB:CC:DD:EE:FF" -> the stack's byte order (least significant byte first, as on the wire); a leading "r:" keeps the text order instead (in case the guess is wrong) */
+/* "B0:38:E2:20:CD:33" -> the stack's byte order (least significant byte first, as on the wire); a leading "r:" keeps the text order instead (in case the guess is wrong) */
 static int read_addr(u8 *bd) {
     char t[40]; u8 a[6]; i32 fd = f_open(ADDR_FILE, "r"), r; int i = 0, n = 0, rev = 1;
     if (fd < 0) return 0;
@@ -461,7 +463,7 @@ static void eng_init(Engine *s, u32 resident) {
     s->rio.open = rc_open; s->rio.send = rc_send; s->rio.close = rc_close; s->rio.key = rc_key; avr_init(&s->rc, &s->rio, s);
     s->sh.vol_pct = MSV_VOL_UNKNOWN;
     eng_load_library(s);
-    s->sh.native_ok = (u8)(0xe0u | (resident && s->fw_ok && native_present()));
+    s->sh.native_ok = (u8)(0xf0u | (resident && s->fw_ok && native_present()));
     eq_init(&s->eq); s->eq_on = 1;
     s->sh.flags = (u8)(MF_PAGED | (resident ? MF_RESIDENT : 0) | (s->fw_ok ? MF_FW_OK : 0));   /* FW_OK from the start: the UI must not say "unsupported firmware" until the first step */
     s->sh.abi = MSV_ABI; s->sh.size = (u16)sizeof(MsvShared);
@@ -474,7 +476,7 @@ static unsigned load_track(Engine *s, unsigned t) {
     char path[24]; u8 hdr[SBF_HEADER_SIZE]; unsigned g = track_group(s, t), why = 0; const SbfInfo *in = track_info(s, t);
     if (s->fd >= 0) { f_close(s->fd); s->fd = -1; }
     post(s, bt_flush, s->wr);                                    /* drop what the BT thread has not sent of the old track */
-    s->eof = 0; s->pl.duration_ms = in ? sbf_duration_ms(in) : 0; s->pl.pos_ms = 0; s->grp = (u8)g;
+    s->eof = 0; s->seek_active = 0; s->seek_base = 0; s->pl.duration_ms = in ? sbf_duration_ms(in) : 0; s->pl.pos_ms = 0; s->grp = (u8)g;
     if (g == 0) opus_unload(s);
     s->fd = in ? f_open(mp_slot_path(path, s->slot_of[t]), "r") : -1;
     if (s->fd >= 0 && f_read(s->fd, hdr, SBF_HEADER_SIZE) != SBF_HEADER_SIZE) { f_close(s->fd); s->fd = -1; }
@@ -507,7 +509,7 @@ static void eng_act(Engine *s, unsigned a) {
         else if (s->av.state == AS_IDLE || s->av.state == AS_FAILED) { s->pl.state = PL_CONNECTING; s->pl.want_play = 1; session_setup(s); post_connect(s); }
     }
     if (a & PA_SUSPEND) post(s, bt_suspend, 0);
-    if (a & PA_DISCONNECT) { s->close_issued = 0; s->close_pending = 1; post(s, bt_close, 0); }
+    if (a & PA_DISCONNECT) { s->seek_active = 0; s->close_issued = 0; s->close_pending = 1; post(s, bt_close, 0); }
 }
 /* going forward (next, end of a track): a track that cannot be played now (Opus without its plugin or without 48 kHz) is skipped; if a whole lap finds none, eng_act stops with the reason */
 static unsigned eng_skip(Engine *s, unsigned a) {
@@ -515,10 +517,52 @@ static unsigned eng_skip(Engine *s, unsigned a) {
     while ((a & PA_LOAD_TRACK) && track_note(s, s->pl.track) && n++ < s->ntracks) a = player_cmd(&s->pl, PC_NEXT);
     return a;
 }
+/* Reopen and scan in bounded chunks: the firmware exposes only sequential reads. */
+static void eng_seek(Engine *s, unsigned forward, u32 amount) {
+    u32 pos, end, target, units, scanned = 0; unsigned why;
+    if (s->fd < 0 || s->reconn || !s->pl.duration_ms ||
+        ((s->pl.state == PL_IDLE || s->pl.state == PL_ERROR) && !s->pl.resume)) return;
+    pos = s->seek_active ? s->seek_target : s->pl.pos_ms;
+    end = s->pl.duration_ms > 100u ? s->pl.duration_ms - 100u : 0;
+    if (pos > end) pos = end;
+    target = forward ? (amount >= end - pos ? end : pos + amount) : (amount >= pos ? 0 : pos - amount);
+    if (s->grp) units = target / 20u;
+    else { u32 frames = (target / 1280u) * 441u + (target % 1280u) * 441u / 1280u;
+        units = frames * s->fl; target = frames * 1280u / 441u; }
+    /* A later forward request can extend the scan already in progress. A backward
+       request must reopen because the firmware file API only reads forward. */
+    if (s->seek_active) {
+        if (s->grp) scanned = s->op->feed->packets_done;
+        else scanned = s->seek_scanned;
+        if (units >= scanned) { s->seek_target = target; s->pl.pos_ms = target; s->seek_left = units - scanned; return; }
+    }
+    why = load_track(s, s->pl.track);
+    if (why || s->fd < 0) { s->note = why ? (u8)why : NOTE_BAD_FILE; eng_act(s, player_cmd(&s->pl, PC_STOP)); return; }
+    s->seek_target = target; s->pl.pos_ms = target; s->seek_active = 1; s->seek_scanned = 0;
+    if (!++s->seek_serial) ++s->seek_serial;
+    post(s, bt_seek_flush, s->seek_serial);
+    s->seek_left = units;
+}
+static unsigned eng_seek_step(Engine *s) {
+    unsigned n = 0;
+    if (!s->seek_active) return 0;
+    if (s->grp) {
+        if (of_seek_packets(s->op->feed, &s->oio, &s->seek_left, 256u)) return NOTE_BAD_FILE;
+    } else {
+        u8 buf[512];
+        while (s->seek_left && n++ < 32u) { u32 count = s->seek_left < sizeof buf ? s->seek_left : sizeof buf; i32 got = f_read(s->fd, buf, count);
+            if (got <= 0) return NOTE_BAD_FILE;
+            s->seek_left -= (u32)got; s->seek_scanned += (u32)got;
+        }
+    }
+    if (!s->seek_left && s->seek_flush == s->seek_serial) { s->seek_base = s->seek_target; s->seek_active = 0; }
+    return 0;
+}
 static int eng_busy(const Engine *s) { return !s->ntracks || !s->fw_ok || s->close_pending || s->av.state == AS_CLOSING; }
 static void eng_cmd(Engine *s, unsigned op, unsigned arg) {
     if (op == MO_PLAY_PAUSE || op == MO_NEXT || op == MO_PREV || op == MO_SELECT || op == MO_CONNECT) s->empty_run = 0;   /* the user's own command starts a new count */
     switch (op) {
+    case MO_SEEK_FORWARD: case MO_SEEK_BACK: eng_seek(s, op == MO_SEEK_FORWARD, arg * 100u); return;
     case MO_PLAY_PAUSE:
         if (eng_busy(s) || (s->playlist_active && !s->pl.order_count)) return;
         if (s->pl.state == PL_CONNECTING) { s->pl.want_play = !s->pl.want_play; return; }
@@ -701,7 +745,8 @@ static void eng_step(Engine *s) {
         op = msv_key_op(op, s->pl.state == PL_STREAMING || (s->pl.state == PL_CONNECTING && s->pl.want_play));
         if (op != MO_NONE) eng_cmd(s, op, 0);
     }
-    if (s->grp) { unsigned why = refill_opus(s); if (why) { s->note = (u8)why; a |= player_cmd(&s->pl, PC_STOP); } }   /* a track the decoder gave up: stop, say why */
+    if (s->seek_active) { unsigned why = eng_seek_step(s); if (why) { s->seek_active = 0; s->note = (u8)why; a |= player_cmd(&s->pl, PC_STOP); } }
+    else if (s->grp) { unsigned why = refill_opus(s); if (why) { s->note = (u8)why; a |= player_cmd(&s->pl, PC_STOP); } }   /* a track the decoder gave up: stop, say why */
     else refill(s);
     if (s->av.state == AS_FAILED && s->av.error == AE_RATE) s->no48 = 1;                 /* the headphones lack 48 kHz: no more Opus tracks until a rescan */
     if (s->pl.state == PL_CONNECTING && s->av.state == AS_READY) a |= player_cmd(&s->pl, PC_LINK_UP);
@@ -719,7 +764,7 @@ static void eng_step(Engine *s) {
     if (s->rc_try && now - s->rc_t0 > 20000u && (s->pl.state == PL_STREAMING || s->pl.state == PL_PAUSED)) s->rc_try = 0;   /* it held for 20 s: a later drop gets its own try */
     if (s->av.state != AS_FAILED) s->seen_err = 0;
     if (s->pl.state == PL_STREAMING) {
-        s->pl.pos_ms = s->rate_hz == 48000u ? s->sent * 8u / 3u : s->sent * 1280u / 441u;   /* frames sent x 128 samples / rate */
+        if (!s->seek_active) s->pl.pos_ms = s->seek_base + (s->rate_hz == 48000u ? s->sent * 8u / 3u : s->sent * 1280u / 441u);   /* frames sent x 128 samples / rate */
         if (s->eof && s->wr == s->rd) {
             if (ep_track_end(&s->empty_run, s->sent)) { s->note = NOTE_EMPTY; a |= player_cmd(&s->pl, PC_STOP); }   /* EP_EMPTY_RUN_MAX track ends in a row that sent nothing: stop, say so, never cycle (and reconnect) forever */
             else a |= eng_skip(s, player_cmd(&s->pl, PC_TRACK_END));
@@ -826,7 +871,7 @@ static void eng_thread(void *arg) {
         eng_space(s);
         eng_queue(s);
         eng_log(s);
-        ms = s->pl.state == PL_STREAMING || s->pl.state == PL_CONNECTING || s->close_pending ? 10u : s->pl.state == PL_PAUSED ? 100u : 100u;   /* idle too: a real sleep now, and a Play press must not wait up to a second */
+        ms = s->seek_active || s->pl.state == PL_STREAMING || s->pl.state == PL_CONNECTING || s->close_pending ? 10u : s->pl.state == PL_PAUSED ? 100u : 100u;   /* idle too: a real sleep now, and a Play press must not wait up to a second */
         os_delay(ms * s->dly_per_ms);
     }
 }
@@ -899,10 +944,10 @@ static Engine *eng_start_resident(void) {
 typedef struct {
     lv_obj_t *root, *now, *browser, *title, *artist, *time, *toast, *toast_text, *toast_scrim, *scroll, *connect_btn, *play_icon, *pause_icon, *mode_icon[3], *list, *row[MP_ROWS], *pg_prev, *pg_next, *pg_back, *pg_play;
     lv_obj_t *heading, *mini_panel, *mini_title, *mini_artist, *mini_play, *mini_pause, *playlist_controls, *pl_play, *pl_pause, *progress;
-    Icon artwork[17];
+    Icon artwork[19];
     lv_obj_t *vol_pop, *vol_fill, *vol_clip, *vol_cap;
     lv_obj_t *eq_pop, *eq_img[3]; Icon eq_icon[3]; u8 *eq_buf; lv_obj_t *eq_value[EQ_BANDS], *eq_lab[EQ_BANDS], *eq_touch, *eq_knob, *eq_track, *eq_thumb; int eq_open, eq_drag_band, eq_drag_gain, eq_shown_on, eq_off, eq_drawn_off, eq_mode, eq_px0, eq_py0, eq_pyl, eq_off0; int8_t eq_shown[EQ_BANDS];
-    u32 vol_until, toast_until; int vol_open, browse_open, toast_open; unsigned toast_conn; i32 drag_anchor, drag_sent, drag_pct;
+    u32 vol_until, toast_until, seek_started, seek_last; int seek_dir; int vol_open, browse_open, toast_open; unsigned toast_conn; i32 drag_anchor, drag_sent, drag_pct;
     lv_timer_t *timer; char c[8][TXT_MAX], last_error[64];
     unsigned shown_track, shown_mode, shown_play, shown_conn, shown_gen, shown_vol, shown_progress, nrows, page, shown_page;
     unsigned view, item_count, artist_track, playlist_index, catalog_error; u8 item_ids[MP_SLOTS];
@@ -955,6 +1000,19 @@ static const char *status_text(const Ui *u) {
 /* LVGL clips overflowing labels and scrolls them back and forth; fitting text stays still. */
 #define lv_label_set_long_mode(o, m) F(0x2c28eb48, void, (lv_obj_t *, u32))(o, m)
 #define MUSIC_LABEL_SCROLL 2u
+#define style_prop(o, part, prop) F(0x2c27a5ec, u32, (lv_obj_t *, u32, u32))(o, part, prop)
+#define set_style_prop(o, prop, val) F(0x2c27ab0a, void, (lv_obj_t *, u32, u32, u32))(o, prop, val, 0)
+#define obj_disp(o) F(0x2c27af54, void *, (lv_obj_t *))(o)
+#define disp_dpi(d) F(0x2c289440, u32, (void *))(d)
+/* The firmware's scroll animation already pauses 300 ms at each end. Keep its original
+   callbacks so LVGL can find and remove animations when labels change or are deleted. */
+static void music_scroll_label(lv_obj_t *label) {
+    u32 speed = style_prop(label, 0, 101);
+    if (!speed) speed = disp_dpi(obj_disp(label)) / 4u;
+    speed /= 2u;
+    set_style_prop(label, 101, speed ? speed : 1u);
+    lv_label_set_long_mode(label, MUSIC_LABEL_SCROLL);
+}
 static void on_row(lv_event_t *e);
 static lv_obj_t *music_image(lv_obj_t *parent, Icon *art, i32 x, i32 y);
 /* the window of the track list: [previous-page row] rows of this page [next-page row]; row r is track page * MP_ROWS + r (title[1 + r], musicpage.h) */
@@ -1016,8 +1074,8 @@ static void ui_rows(Ui *u) {
         u->row[i]=mk_box(u->list,0,y,256,ROW_H,18,C_CARD); lv_obj_add_event_cb(u->row[i],on_row,0,u);
         if (u->view==UV_MENU) music_image(u->row[i],&u->artwork[12+at],12,20);
         l=mk_text(u->row[i],u->view==UV_MENU?52:12,songs?10:22,u->view==UV_MENU?158:196,FT_SMALL,C_WHITE,ALIGN_LEFT,u->item_names[at]); lv_obj_clear_flag(l,FL_CLICKABLE);
-        if (u->view!=UV_MENU) lv_label_set_long_mode(l,MUSIC_LABEL_SCROLL);
-        if (songs && read_header(u->e,u->item_ids[at],&info)) { l=mk_text(u->row[i],12,38,218,ROBOTO_MEDIUM(10),C_MUTED,ALIGN_LEFT,info.artist); lv_obj_clear_flag(l,FL_CLICKABLE); lv_label_set_long_mode(l,MUSIC_LABEL_SCROLL); }
+        if (u->view!=UV_MENU) music_scroll_label(l);
+        if (songs && read_header(u->e,u->item_ids[at],&info)) { l=mk_text(u->row[i],12,38,218,ROBOTO_MEDIUM(10),C_MUTED,ALIGN_LEFT,info.artist); lv_obj_clear_flag(l,FL_CLICKABLE); music_scroll_label(l); }
         if (!songs) { l=mk_text(u->row[i],225,22,22,FT_SMALL,C_MUTED,ALIGN_CENTER,">"); lv_obj_clear_flag(l,FL_CLICKABLE); }
     }
     if (u->page+1<pages) { u->pg_next=pager_row(u,y,"More ",(u->page+1)*MP_ROWS+1,mp_rows_in(u->item_count,u->page+1)+(u->page+1)*MP_ROWS); y+=66; }
@@ -1088,9 +1146,22 @@ static void ui_refresh(Ui *u) {
     i = s->av_state >= AS_READY && s->av_state < AS_CLOSING;
     if (u->shown_conn != i) { u->shown_conn = i; set_bg_color(u->connect_btn, i ? 0x08eau : C_CARD); }
 }
+/* A tap jumps ten seconds. After a half-second hold, seek in quarter-second
+   batches, ramping from 10 to 60 seconds per second over three seconds. */
+static void ui_seek_tick(Ui *u) {
+    u32 now, held, dt, speed;
+    if (!u->seek_dir || !u->sh) return;
+    now = lv_tick_get(); held = now - u->seek_started;
+    if (held < 750u || now - u->seek_last < 250u) return;
+    if (u->seek_last == u->seek_started) u->seek_last = u->seek_started + 500u;
+    dt = now - u->seek_last; if (dt > 400u) dt = 400u;
+    speed = held >= 3500u ? 60u : 10u + (held - 500u) * 50u / 3000u;
+    if (msvq_push(&u->sh->ui, u->seek_dir > 0 ? MO_SEEK_FORWARD : MO_SEEK_BACK, dt * speed / 100u)) u->seek_last = now;
+}
 static void ui_tick(lv_timer_t *tm) {
     Ui *u = (Ui *)timer_user_data(tm);
     if (u->own && u->e) eng_step(u->e);
+    ui_seek_tick(u);
     if (u->vol_open && !u->eq_open && (i32)(lv_tick_get() - u->vol_until) >= 0) { u->vol_open = 0; lv_obj_add_flag(u->vol_pop, FL_HIDDEN); }
     ui_refresh(u);
 }
@@ -1126,7 +1197,18 @@ static void on_row(lv_event_t *e) {
 #ifndef FL_GESTURE_BUBBLE
 #define FL_GESTURE_BUBBLE (1u << 15)
 #endif
-enum { EV_PRESSING = 2, EV_RELEASED = 8 };
+enum { EV_PRESSING = 2, EV_PRESS_LOST = 3, EV_RELEASED = 8 };
+static void seek_press(lv_event_t *e, int dir) {
+    Ui *u = (Ui *)lv_event_get_user_data(e); u32 code = lv_event_get_code(e), now;
+    if (code == EV_RELEASED || code == EV_PRESS_LOST) { u->seek_dir = 0; return; }
+    if (code != EV_PRESSED || !u->sh || !u->sh->ntracks) return;
+    now = lv_tick_get(); if (now - u->opened_ms < GUARD_MS) return;
+    if (msvq_push(&u->sh->ui, dir > 0 ? MO_SEEK_FORWARD : MO_SEEK_BACK, 100u)) {
+        u->seek_dir = dir; u->seek_started = now; u->seek_last = now;
+    }
+}
+static void on_seek_back(lv_event_t *e) { seek_press(e, -1); }
+static void on_seek_forward(lv_event_t *e) { seek_press(e, 1); }
 #define VOL_TRACK_Y 50
 #define VOL_DRAG_STEP_PX 28          /* passthrough mode (no absolute level): one step per this much finger travel */
 static void vol_push(Ui *u, unsigned op, unsigned arg) {
@@ -1303,9 +1385,9 @@ static void on_eq_close(lv_event_t *e) {
 static void music_art_init(Ui *u) {
     static const u8 *const data[] = { 0, 0, 0,
         music_bluetooth, music_speaker, music_normal, music_shuffle, music_repeat,
-        music_play, music_pause, music_previous, music_next, music_song, music_artists, music_playlist, music_volnote, music_volcap };
+        music_play, music_pause, music_previous, music_next, music_song, music_artists, music_playlist, music_volnote, music_volcap, music_rewind, music_fastforward };
     unsigned i;
-    for (i = 0; i < 17; i++) {
+    for (i = 0; i < 19; i++) {
         u32 w = i == 16 ? 96u : i == 15 ? 48u : 32u, h = i == 16 ? 48u : i == 15 ? 48u : 32u;
         u->artwork[i].hdr = 8u | (w << 10) | (h << 21); /* LV_IMG_CF_INDEXED_2BIT */
         u->artwork[i].data_size = 16u + w * h / 4u;
@@ -1337,7 +1419,7 @@ static void ui_attach(Ui *u) {
     if (resident_possible()) {
         p = *(volatile u32 *)MSV_SLOT_ADDR;
         if (p) {
-            if (msv_ptr_ok(p) && msv_shared_ok((const MsvShared *)p) && (((const MsvShared *)p)->flags & MF_PAGED) && (((const MsvShared *)p)->native_ok & 0x60u) == 0x60u) { u->e = (Engine *)p; u->sh = &u->e->sh; msvq_push(&u->sh->ui, MO_RESCAN, 0); }
+            if (msv_ptr_ok(p) && msv_shared_ok((const MsvShared *)p) && (((const MsvShared *)p)->flags & MF_PAGED) && (((const MsvShared *)p)->native_ok & 0x70u) == 0x70u) { u->e = (Engine *)p; u->sh = &u->e->sh; msvq_push(&u->sh->ui, MO_RESCAN, 0); }
             else u->why = "older player running: restart band";   /* never start a second engine next to one we cannot talk to */
             return;
         }
@@ -1359,10 +1441,14 @@ static void *music_create(lv_obj_t *root) {
     for (i = 0; i < 3; i++) u->mode_icon[i] = music_icon(face, u, 5 + i, 72, 56);
     u->title=mk_text(u->now,8,93,240,FT_BTN,C_WHITE,ALIGN_CENTER,""); lv_obj_clear_flag(u->title,FL_CLICKABLE);
     u->artist=mk_text(u->now,8,133,240,FT_SMALL,C_MUTED,ALIGN_CENTER,""); lv_obj_clear_flag(u->artist,FL_CLICKABLE);
-    lv_label_set_long_mode(u->title,MUSIC_LABEL_SCROLL); lv_label_set_long_mode(u->artist,MUSIC_LABEL_SCROLL);
+    music_scroll_label(u->title); music_scroll_label(u->artist);
     u->time=mk_text(u->now,8,169,240,ROBOTO_MEDIUM(10),C_MUTED,ALIGN_CENTER,""); lv_obj_clear_flag(u->time,FL_CLICKABLE);
     bar=mk_box(u->now,48,197,160,6,3,C_LINE); lv_obj_clear_flag(bar,FL_CLICKABLE);
     u->progress=mk_box(bar,0,0,1,6,3,MUSIC_CYAN); lv_obj_clear_flag(u->progress,FL_CLICKABLE);
+    button=mk_box(u->now,0,140,88,72,0,C_BLACK); set_bg_opa(button,0); lv_obj_clear_flag(button,FL_GESTURE_BUBBLE); lv_obj_add_event_cb(button,on_seek_back,0,u);
+    face=mk_box(button,0,24,44,48,14,C_CARD); lv_obj_clear_flag(face,FL_CLICKABLE); music_image(face,&u->artwork[17],6,8);
+    button=mk_box(u->now,168,140,88,72,0,C_BLACK); set_bg_opa(button,0); lv_obj_clear_flag(button,FL_GESTURE_BUBBLE); lv_obj_add_event_cb(button,on_seek_forward,0,u);
+    face=mk_box(button,44,24,44,48,14,C_CARD); lv_obj_clear_flag(face,FL_CLICKABLE); music_image(face,&u->artwork[18],6,8);
     button=mk_box(u->now,0,220,256,70,18,C_CARD); lv_obj_add_event_cb(button,on_browse,0,u);
     music_image(button,&u->artwork[12],20,19);
     l=mk_text(button,63,23,140,FT_SMALL,C_WHITE,ALIGN_LEFT,"Browse"); lv_obj_clear_flag(l,FL_CLICKABLE);
@@ -1382,7 +1468,7 @@ static void *music_create(lv_obj_t *root) {
     face=u->mini_panel=mk_box(u->browser,0,334,256,68,16,C_CARD); lv_obj_clear_flag(face,FL_CLICKABLE);
     u->mini_title=mk_text(face,8,3,125,ROBOTO_MEDIUM(10),C_WHITE,ALIGN_LEFT,""); lv_obj_clear_flag(u->mini_title,FL_CLICKABLE);
     u->mini_artist=mk_text(face,8,30,125,ROBOTO_MEDIUM(10),C_MUTED,ALIGN_LEFT,""); lv_obj_clear_flag(u->mini_artist,FL_CLICKABLE);
-    lv_label_set_long_mode(u->mini_title,MUSIC_LABEL_SCROLL); lv_label_set_long_mode(u->mini_artist,MUSIC_LABEL_SCROLL);
+    music_scroll_label(u->mini_title); music_scroll_label(u->mini_artist);
     button=mk_box(face,136,0,56,68,0,C_CARD); set_bg_opa(button,0); lv_obj_add_event_cb(button,on_play,0,u);
     u->mini_play=music_image(button,&u->artwork[8],12,18); u->mini_pause=music_image(button,&u->artwork[9],12,18);
     button=mk_box(face,192,0,64,68,0,C_CARD); set_bg_opa(button,0); lv_obj_add_event_cb(button,on_next,0,u); music_image(button,&u->artwork[11],16,18);

@@ -17,12 +17,12 @@ class CloudScene(val homeId: String, val sceneId: String, val actionsSha256: Str
 }
 
 /**
- * Private Tuya cloud project credentials and the fixed allowlist of seven tap-to-run toggle scenes (slot order).
+ * Private Tuya cloud project credentials and the allowlist of tap-to-run scenes (slot order).
  * Every control is a guarded scene; the app never sends a raw device command. Never logged or shown: toString is redacted.
  */
 class CloudConfig(val region: String, val accessId: String, val accessSecret: String, val scenes: Map<String, CloudScene>) {
     companion object {
-        val SCENE_KEYS = listOf("KITCHEN_LIGHTS", "LIVING_ROOM_LIGHTS", "BUG_TRAP", "PORCH_LIGHTS", "POOL_LIGHTS", "OFFICE_LIGHTS", "BEDROOM_LIGHTS")
+        val SCENE_KEYS = listOf("KITCHEN_LIGHTS", "LIVING_ROOM_LIGHTS", "BUG_TRAP", "PORCH_LIGHTS", "POOL_LIGHTS", "OFFICE_LIGHTS", "BEDROOM_LIGHTS", "ALL_OFF")
         val HOSTS = mapOf("us" to "openapi.tuyaus.com", "eu" to "openapi.tuyaeu.com", "cn" to "openapi.tuyacn.com",
             "in" to "openapi.tuyain.com", "us-e" to "openapi-ueaz.tuyaus.com", "eu-w" to "openapi-weaz.tuyaeu.com")
         private val ID = Regex("[A-Za-z0-9_-]{1,128}")
@@ -123,7 +123,7 @@ class TokenCache {
 data class CloudCheckItem(val key: String, val ok: Boolean, val detail: String)
 
 /**
- * Direct Tuya scene control. No request is ever retried or replayed:
+ * Faithful Kotlin port of the removed backend/phone_gateway.py TuyaScenes (in git history). No request is ever retried or replayed:
  * a rejected/uncertain response fails the whole command and only invalidates the cached token.
  */
 class TuyaCloud(
@@ -132,13 +132,11 @@ class TuyaCloud(
     private val tokens: TokenCache = TokenCache.shared,
     private val monotonicNanos: () -> Long = { android.os.SystemClock.elapsedRealtimeNanos() },
     private val wallMillis: () -> Long = { System.currentTimeMillis() },
-    private val sleeper: (Long) -> Unit = { Thread.sleep(it) },
 ) {
     companion object {
         const val ALL_OFF = "ALL_OFF"
         const val BUDGET_SECONDS = 12L
         const val ALL_OFF_BUDGET_SECONDS = 35L
-        const val SETTLE_MILLIS = 1000L
         private val HEX = "0123456789abcdef".toCharArray()
         fun hex(bytes: ByteArray) = buildString { bytes.forEach { append(HEX[(it.toInt() shr 4) and 15]).append(HEX[it.toInt() and 15]) } }
         fun sha256Hex(bytes: ByteArray) = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -237,57 +235,22 @@ class TuyaCloud(
 
     fun checkScene(key: String): String = sceneRow(key).let { config.scenes.getValue(key).name }
 
-    private fun status(path: String, code: String): Boolean {
-        val rows = request("GET", "$path/status", token = token)
-        val values = (rows as? List<*>)?.filterIsInstance<Map<*, *>>()?.filter { it["code"] == code }?.map { it["value"] } ?: emptyList()
-        check(values.size == 1 && values[0] is Boolean) { "Cloud did not report a definite relay state" }
-        return values[0] as Boolean
-    }
-
     private fun fireScene(key: String) {
         val scene = config.scenes.getValue(key)
         val result = request("POST", "/v1.0/homes/${quote(scene.homeId)}/scenes/${quote(scene.sceneId)}/trigger", "{}".toByteArray(), token)
         check(result == true) { "Scene acceptance unknown" }
     }
 
-    /** Reads every light first and aborts with no change if any state is indefinite; acts only on lights reported ON. */
-    private fun allOff(): Pair<Int, Int> {
-        auth()
-        data class Light(val key: String, val path: String, val code: String)
-        val lights = mutableListOf<Light>()
-        check(config.scenes.isNotEmpty()) { "No scenes configured" }
-        for (key in config.scenes.keys) {
-            val actions = sceneRow(key)["actions"]
-            val action = (actions as? List<*>)?.singleOrNull() as? Map<*, *>
-            val entity = action?.get("entity_id") as? String
-            check(actions is List<*> && actions.size == 1 && action != null && action["executor_property"] == mapOf("switch_1" to "toggle") && !entity.isNullOrEmpty()) { "Scene is not a single switch_1 toggle" }
-            lights.add(Light(key, "/v1.0/iot-03/devices/" + quote(entity!!), "switch_1"))
-        }
-        // Two controls toggling the same light would cancel out: refuse before changing anything.
-        check(lights.map { it.path }.toSet().size == lights.size) { "Two scenes toggle the same light" }
-        val states = lights.associate { it.key to status(it.path, it.code) }
-        val on = lights.filter { states.getValue(it.key) }.map { it.key }
-        for (key in on) fireScene(key)
-        for (attempt in 0 until 4) {
-            if (lights.filter { it.key in on }.none { status(it.path, it.code) }) break
-            check(attempt != 3) { "Cloud readback still reports a light on" }
-            sleeper(SETTLE_MILLIS)
-        }
-        return on.size to lights.size - on.size
-    }
-
     fun trigger(key: String) {
-        deadline = monotonicNanos() + TimeUnit.SECONDS.toNanos(if (key == ALL_OFF) ALL_OFF_BUDGET_SECONDS else BUDGET_SECONDS)
+        deadline = monotonicNanos() + TimeUnit.SECONDS.toNanos(BUDGET_SECONDS)
         try {
-            when (key) {
-                ALL_OFF -> allOff()
-                in config.scenes.keys -> { sceneRow(key); fireScene(key) } // Read-only guard against repurposed scenes.
-                else -> throw IllegalArgumentException("Unknown control")
-            }
+            if (key !in config.scenes) throw IllegalArgumentException("Unknown control")
+            sceneRow(key)
+            fireScene(key)
         } finally { deadline = Long.MAX_VALUE }
     }
 
-    /** Read-only: token and the seven scene guards. Never POSTs. */
+    /** Read-only: token and configured scene guards. Never POSTs. */
     fun check(): List<CloudCheckItem> {
         deadline = monotonicNanos() + TimeUnit.SECONDS.toNanos(ALL_OFF_BUDGET_SECONDS)
         try {

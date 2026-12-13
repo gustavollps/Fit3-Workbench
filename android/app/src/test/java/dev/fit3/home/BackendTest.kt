@@ -12,7 +12,12 @@ class BackendTest {
         return PyJson.dumps(map)
     }
 
-    @Test fun rejectsInvalidCommandLabels() {
+    @Test fun legacySelectorHelpersStillMigrate() {
+        val old = List(5) { "CUSTOM_${it+1}" }
+        assertEquals(old + listOf("BEDROOM_LIGHTS", "OFFICE_LIGHTS"), Settings.migrateSelectors(old))
+        val legacy = listOf("KITCHEN_LIGHTS", "LIVING_ROOM_LIGHTS", "POOL_LIGHTS", "PORCH_LIGHTS", "BUG_TRAP", "BEDROOM_LIGHTS", "OFFICE_LIGHTS")
+        assertEquals(Settings.defaultSelectors, Settings.fromLegacyOrder(legacy))
+        assertEquals(Settings.defaultSelectors, Settings.fromLegacyOrder(legacy.take(5)))
         listOf(Settings.defaultLabels.take(7), Settings.defaultLabels.take(7) + "A  B", Settings.defaultLabels.take(7) + "TOO LONG LABEL", Settings.defaultLabels.take(7) + "BED", Settings.defaultLabels.dropLast(1) + "kitchen", Settings.defaultLabels.dropLast(1) + "KITCHEN").forEach {
             assertThrows(IllegalArgumentException::class.java) { settings.copy(labels = it).validate() }
         }
@@ -21,6 +26,22 @@ class BackendTest {
     @Test fun slotMappingIsFixed() {
         assertEquals(listOf("KITCHEN_LIGHTS", "LIVING_ROOM_LIGHTS", "BUG_TRAP", "PORCH_LIGHTS", "POOL_LIGHTS", "OFFICE_LIGHTS", "BEDROOM_LIGHTS", "ALL_OFF"), (1..8).map { Settings.key(it) })
         assertThrows(IllegalArgumentException::class.java) { Protocol.validate(Command(Protocol.SET, 8, 1, 1)) }
+        assertEquals(Settings.defaultLabels, Settings.withAllOff(Settings.defaultLabels.take(7)))
+    }
+
+    @Test fun gatewaySettingsMigrationKeepsLabels() {
+        val keys = Settings.defaultSelectors.joinToString(",")
+        assertEquals(listOf("A", "B", "C", "D", "E", "F", "G", "ALL OFF"), Settings.labelsFromGateway(keys, "A,B,C,D,E,F,G"))
+        assertEquals(listOf("A", "B", "C", "D", "E", "F", "G", "OFF"), Settings.labelsFromGateway(keys, "A,B,C,D,E,F,G,OFF"))
+        // Old settings with OFFICE/BED keys swapped: each name follows the light it used to control.
+        val swapped = Settings.defaultSelectors.toMutableList().apply { this[5] = "BEDROOM_LIGHTS"; this[6] = "OFFICE_LIGHTS" }.joinToString(",")
+        assertEquals(listOf("A", "B", "C", "D", "E", "G", "F", "H"), Settings.labelsFromGateway(swapped, "A,B,C,D,E,F,G,H"))
+        // Before configurable names: defaults (old "N RUN" order maps onto the same fixed keys).
+        assertEquals(Settings.defaultLabels, Settings.labelsFromGateway("KITCHEN_LIGHTS,LIVING_ROOM_LIGHTS,POOL_LIGHTS,PORCH_LIGHTS,BUG_TRAP", null))
+        // Unknown custom keys cannot be mapped: names stay in slot order.
+        assertEquals(listOf("A", "B", "C", "D", "E", "F", "G", "ALL OFF"), Settings.labelsFromGateway(List(7) { "CUSTOM_$it" }.joinToString(","), "A,B,C,D,E,F,G"))
+        assertEquals(Settings.defaultLabels, Settings.labelsFromGateway(keys, "a,b"))
+        assertEquals(Settings.defaultLabels, Settings.labelsFromGateway(null, null))
     }
 
     private class MemoryStore(var cloud: CloudConfig? = null) : CloudStore {
@@ -51,13 +72,15 @@ class BackendTest {
         }
     }
 
-    @Test fun sevenSceneConfigRoundTrips() {
-        val stored = cloud.toJson()
-        val loaded = CloudConfig.fromJson(stored)
+    @Test fun existingSevenSceneConfigSurvivesSettingsSave() {
+        // This is the same JSON envelope encrypted by SettingsStore in previous releases.
+        val original = CloudConfig(cloud.region, cloud.accessId, cloud.accessSecret, cloud.scenes - "ALL_OFF")
+        val previouslyStored = original.toJson()
+        val loaded = CloudConfig.fromJson(previouslyStored)
         val untouchedDraft = loaded.scenes.toMutableMap()
         val saved = CloudConfig(loaded.region, loaded.accessId, loaded.accessSecret, untouchedDraft.toMap())
         val reopened = CloudConfig.fromJson(saved.toJson())
-        assertEquals(cloud, reopened)
+        assertEquals(original, reopened)
         assertEquals(7, reopened.scenes.size)
         assertEquals(cloud.accessId, reopened.accessId)
         assertEquals(cloud.accessSecret, reopened.accessSecret)
@@ -80,6 +103,8 @@ class BackendTest {
         assertThrows(IllegalArgumentException::class.java) {
             CloudConfig(cloud.region, cloud.accessId, cloud.accessSecret, cloud.scenes + ("UNKNOWN" to cloud.scenes.values.first())).validate()
         }
+        // A leftover "devices" field is ignored.
+        assertEquals(cloud, CloudConfig.fromJson(cloud.toJson().dropLast(1) + ",\"devices\":{\"OFFICE_LIGHTS\":{\"device_id\":\"d\",\"code\":\"switch_1\"}}}"))
         // Invalid settings never reach the network.
         val fake = FakeTuya()
         val broken = Settings(CloudConfig(cloud.region, "x", cloud.accessSecret, cloud.scenes))

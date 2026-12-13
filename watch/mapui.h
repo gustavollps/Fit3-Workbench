@@ -14,19 +14,24 @@
 
 #define MU_FN static __attribute__((unused))
 
-enum { MU_NONE = 0, MU_GEAR, MU_EXIT, MU_ZIN, MU_ZOUT, MU_ROTL, MU_FIT, MU_NORTH, MU_ROTR, MU_DEAD, MU_RING, MU_PLAY, MU_STOP, MU_REVERSE, MU_FORWARD, MU_MODE, MU_PACE_DN, MU_PACE_VAL, MU_PACE_UP, MU_CLOSE, MU_TAB_VIEW, MU_TAB_TRACK, MU_TAB_PACE, MU_SETTINGS, MU_SET_TIMEOUT, MU_SET_MUSIC, MU_SET_ROW0, MU_SET_ROW1, MU_SET_ROW2, MU_SET_ROW3, MU_SET_MORE };
+enum { MU_NONE = 0, MU_GEAR, MU_EXIT, MU_ZIN, MU_ZOUT, MU_ROTL, MU_FIT, MU_NORTH, MU_ROTR, MU_DEAD, MU_RING, MU_PLAY, MU_STOP, MU_REVERSE, MU_FORWARD, MU_MODE, MU_PACE_DN, MU_PACE_VAL, MU_PACE_UP, MU_CLOSE, MU_TAB_VIEW, MU_TAB_TRACK, MU_TAB_PACE, MU_SETTINGS, MU_SET_TIMEOUT, MU_SET_MUSIC, MU_SET_ROW0, MU_SET_ROW1, MU_SET_ROW2, MU_SET_ROW3, MU_SET_MORE, MU_BIG, MU_SET_ALERTS };
 #define MU_HY 50                          /* centre line of the header icons (below the screen's rounded corners) */
 #define MU_HEAD_H 96
 #define MU_BAR_X0 6
 #define MU_BAR_X1 250
 #define MU_BAR_W 61                       /* four zones of 61 px from MU_BAR_X0 */
+#define MU_SCALE_RIGHT 232
 #define MU_ZOOM_X 58
-#define MU_ZIN_Y(h) ((h) - 84)           /* the zoom buttons' centres, from the bottom of the picture of height h */
+#define MU_ZIN_Y(h) ((h) - 84)           /* the zoom buttons' centres, from the bottom of the picture of height h (with a GPS position: no dock) */
 #define MU_ZOUT_Y(h) ((h) - 38)
 #define MU_ZOOM_Y0(h) ((h) - 110)         /* the zoom column's hit zone starts here, split halfway */
 #define MU_ZOOM_SPLIT(h) ((h) - 61)
-#define MU_SCALE_RIGHT 232
 #define MU_SCALE_Y(h) ((h) - 30)
+#define MU_SCALE_Y_DOCK(h) ((h) - 100)   /* the scale above the dock */
+#define MU_BAR_H 12                        /* the progress bar along the top edge */
+#define MU_DOCK_Y0(h) ((h) - 84)           /* the closed screen's bottom dock, only while the offline estimate can run: zoom out, zoom in, play/pause */
+#define MU_DOCK_ZIN_X 84
+#define MU_DOCK_PLAY_X 164
 
 #define MU_BTN_R 28                        /* the grey circle behind the gear and the X */
 #define MU_TBOX_X0 76                      /* the progress text's fixed box between the gear and the X, as high as their circles */
@@ -42,22 +47,24 @@ enum { MU_NONE = 0, MU_GEAR, MU_EXIT, MU_ZIN, MU_ZOUT, MU_ROTL, MU_FIT, MU_NORTH
 #define MU_RED 0xf986u
 
 /* Pages: 0 closed, 1 View, 2 Track, 3 Pace. */
-#define MU_BOTTOM(h) ((h) - 72)
+#define MU_BOTTOM(h) ((h) - 88)
 #define MU_PACE_MODE(h) (110 + ((h) - 256) * 2 / 146)
 #define MU_PACE_VALUE(h) (145 + ((h) - 256) * 18 / 146)
 #define MU_PACE_BUTTON(h) (191 + ((h) - 256) * 57 / 146)
 #define MU_PACE_END(h) (245 + ((h) - 256) * 105 / 146)
+/* the tabs are 42 px tall on the screen; their touch zone runs further down, to the next control (the Pace rows, else well into the empty area) */
+#define MU_TAB_END(menu, h) ((menu) == 3 ? MU_PACE_MODE(h) : 150)
 MU_FN int mu_hit(int menu, int h, int x, int y) {
     if (x < 0 || x >= 256 || y < 0 || y >= h) return MU_NONE;
     if (menu) {
         if (y < 62) return menu <= 3 && x >= 198 ? MU_SETTINGS : MU_CLOSE;
-        if (menu == 4) { if (y < 181) return MU_SET_TIMEOUT; if (y < 300) return MU_SET_MUSIC; return MU_DEAD; }
+        if (menu == 4) { int rowh = (h - 86) / 3; if (y < 74) return MU_DEAD; if (y < 74 + rowh) return MU_SET_TIMEOUT; if (y < 74 + 2 * rowh) return MU_SET_MUSIC; return MU_SET_ALERTS; }
         if (menu >= 5) {
             int rowh = (h - 110) / 4;
             if (y >= 70 && y < 70 + rowh * 4) return MU_SET_ROW0 + (y - 70) / rowh;
             return y >= 70 + rowh * 4 ? MU_SET_MORE : MU_DEAD;
         }
-        if (y >= 62 && y < 104) return MU_TAB_VIEW + (x < 88 ? 0 : x < 168 ? 1 : 2);
+        if (y >= 62 && y < MU_TAB_END(menu, h)) return MU_TAB_VIEW + (x < 88 ? 0 : x < 168 ? 1 : 2);
         if (menu == 3) {
             if (y >= MU_PACE_MODE(h) && y < MU_PACE_VALUE(h)) return MU_MODE;
             if (y >= MU_PACE_VALUE(h) && y < MU_PACE_BUTTON(h)) return MU_PACE_VAL;
@@ -69,7 +76,7 @@ MU_FN int mu_hit(int menu, int h, int x, int y) {
         }
         return MU_NONE;
     }
-    if (y >= MU_ZOOM_Y0(h) && x < MU_ZOOM_X) return y < MU_ZOOM_SPLIT(h) ? MU_ZIN : MU_ZOUT;
+    if (y >= MU_DOCK_Y0(h)) return x < MU_DOCK_ZIN_X ? MU_ZOUT : x < MU_DOCK_PLAY_X ? MU_ZIN : MU_PLAY;
     if (y >= MU_HEAD_H) return MU_NONE;
     if (x < 85) return MU_GEAR;
     if (x >= 170) return MU_EXIT;
@@ -77,6 +84,11 @@ MU_FN int mu_hit(int menu, int h, int x, int y) {
 }
 MU_FN int mu_hit_offline(int menu, int offline, int h, int x, int y) {
     int hit = mu_hit(menu, h, x, y);
+    if (!menu && !offline) {                                       /* with a GPS position (or no route) the closed screen keeps the small zoom column */
+        if (hit == MU_PLAY || hit == MU_ZIN || hit == MU_ZOUT) hit = MU_NONE;
+        if (x >= 0 && x < 256 && y >= MU_ZOOM_Y0(h) && x < MU_ZOOM_X && y < h) return y < MU_ZOOM_SPLIT(h) ? MU_ZIN : MU_ZOUT;
+        return hit;
+    }
     if (!offline && ((hit >= MU_PLAY && hit <= MU_PACE_UP))) return MU_DEAD;
     return hit;
 }
@@ -95,6 +107,18 @@ MU_FN void mu_blend(MdCanvas *c, int x, int y, md_u16 col, int coverage) {
     g = ((((old >> 5) & 63) * (4 - coverage)) + (((col >> 5) & 63) * coverage) + 2) >> 2;
     b = (((old & 31) * (4 - coverage)) + ((col & 31) * coverage) + 2) >> 2;
     mf_plot(c, x, y, (md_u16)((r << 11) | (g << 5) | b));
+}
+/* The heading light: a translucent blue cone from (cx, cy) that fades outwards, like the viewing beam of a map's position dot. deg is the
+   direction on the screen, counter-clockwise from the +x axis (90 = up). Drawn under the dot, over the map. */
+#define MU_BEAM_R 62
+MU_FN void mu_heading(MdCanvas *c, int cx, int cy, int deg) {
+    int ux = md_cos((md_u32)(deg + 3600)), uy = -md_sin((md_u32)(deg + 3600)), x, y;       /* Q15, screen axes */
+    for (y = -MU_BEAM_R; y <= MU_BEAM_R; y++) for (x = -MU_BEAM_R; x <= MU_BEAM_R; x++) {
+        int d2 = x * x + y * y, along = (x * ux + y * uy) >> 5, across = (x * uy - y * ux) >> 5, ac = across < 0 ? -across : across, lv;
+        if (d2 > MU_BEAM_R * MU_BEAM_R || along <= 0 || ac * 3 > along * 2) continue;
+        lv = d2 < 20 * 20 ? 3 : d2 < 40 * 40 ? 2 : 1;
+        mu_blend(c, cx + x, cy + y, 0x5d3fu, lv);
+    }
 }
 MU_FN void mu_disc(MdCanvas *c, int cx, int cy, int r, md_u16 col) {
     int y, x, sx, sy, rr = r * 4;
@@ -224,7 +248,7 @@ MU_FN void mu_line(MdCanvas *c, int x0, int y0, int x1, int y1, md_u16 col, int 
             int inside;
             if (!len || dot <= 0) inside = px * px + py * py <= r * r;
             else if (dot >= len) { px -= dx; py -= dy; inside = px * px + py * py <= r * r; }
-            else { int cross = px * dy - py * dx; inside = cross * cross <= r * r * len; }
+            else { long long cross = (long long)px * dy - (long long)py * dx; inside = cross * cross <= (long long)r * r * len; }
             cov += inside;
         }
         mu_blend(c, x, y, col, cov);
@@ -352,16 +376,16 @@ MU_FN void mu_transport(MdCanvas *c, int cx, int cy, int play, md_u16 col) {
 
 /* ---- the whole overlay. pct 0..100 is drawn only with has_progress; scale_px is the scale bar's length (0 = none); h = picture height ---- */
 /* follow: the map follows the position, shown by the locate button turning blue */
-MU_FN void mu_draw(MdCanvas *c, int menu, md_u32 angle, md_u32 pct, int has_progress, md_u32 scale_px, int follow) {
-    int h = (int)c->h, x0 = MU_SCALE_RIGHT - (int)scale_px, sy = menu ? h - 100 : MU_SCALE_Y(h), k;
+MU_FN void mu_draw_ex(MdCanvas *c, int menu, md_u32 angle, md_u32 pct, int has_progress, md_u32 scale_px, int follow, int dock) {
+    int h = (int)c->h, x0 = MU_SCALE_RIGHT - (int)scale_px, sy = menu || dock ? h - 100 : MU_SCALE_Y(h), k;
     if (pct > 100u) pct = 100u;
     if (menu) {
-        int y = MU_BOTTOM(h) + 30;
+        int y = MU_BOTTOM(h) + 38;
         mu_rbox(c, 5, 12, 251, 57, 16);
         mu_line(c, 32, 25, 23, 34, MU_WHITE, 4); mu_line(c, 23, 34, 32, 43, MU_WHITE, 4);
         if (menu >= 4) {
-            if (menu == 4) { mu_rbox(c, 6, 74, 250, 179, 17); mu_rbox(c, 6, 188, 250, h < 310 ? h - 12 : 293, 17); }
-            else { int rowh = (h - 110) / 4; for (k = 0; k < (menu == 6 ? 2 : 4); k++) mu_rbox(c, 6, 70 + k * rowh, 250, 70 + (k + 1) * rowh - 5, 15);
+            if (menu == 4) { int rh = (h - 86) / 3; for (k = 0; k < 3; k++) mu_rbox(c, 6, 74 + k * rh, 250, 74 + (k + 1) * rh - 6, 14); }
+            else { int rowh = (h - 110) / 4; for (k = 0; k < (menu == 6 ? 2 : 4); k++) mu_rbox(c, 6, 70 + k * rowh, 250, 70 + (k + 1) * rowh - 5, 15); 
                 if (menu == 5) mu_rbox(c, 6, 70 + 4 * rowh, 250, h - 12, 14); }
             return;
         }
@@ -394,16 +418,89 @@ MU_FN void mu_draw(MdCanvas *c, int menu, md_u32 angle, md_u32 pct, int has_prog
         mu_rbox(c, 4, MU_HY - MU_BTN_R, 76, MU_HY + MU_BTN_R, 19); mu_rbox(c, 180, MU_HY - MU_BTN_R, 252, MU_HY + MU_BTN_R, 19);
         mu_rbox(c, MU_TBOX_X0, MU_HY-MU_BTN_R, MU_TBOX_X1, MU_HY+MU_BTN_R, MU_TBOX_R);
         mu_gear(c, 40, MU_HY, MU_WHITE); mu_cross(c, 216, MU_HY, MU_WHITE);
-        mu_rbox(c, 10, MU_ZIN_Y(h)-20, 50, MU_ZIN_Y(h)+20, 13); mu_plus(c, 30, MU_ZIN_Y(h), 1);
-        mu_rbox(c, 10, MU_ZOUT_Y(h)-20, 50, MU_ZOUT_Y(h)+20, 13); mu_plus(c, 30, MU_ZOUT_Y(h), 0);
+        if (dock) {
+            mu_rbox(c, 6, h - 76, 80, h - 12, 20); mu_plus(c, 43, h - 44, 0);
+            mu_rbox(c, 86, h - 76, 160, h - 12, 20); mu_plus(c, 123, h - 44, 1);
+        } else {
+            mu_rbox(c, 10, MU_ZIN_Y(h)-20, 50, MU_ZIN_Y(h)+20, 13); mu_plus(c, 30, MU_ZIN_Y(h), 1);
+            mu_rbox(c, 10, MU_ZOUT_Y(h)-20, 50, MU_ZOUT_Y(h)+20, 13); mu_plus(c, 30, MU_ZOUT_Y(h), 0);
+        }
     }
     if (has_progress) { int x, yy, end = (int)(c->w * pct / 100u);
-        for (yy = 0; yy < 4 && yy < h; yy++) for (x = 0; x < (int)c->w; x++) mf_plot(c, x, yy, x < end ? MU_GREEN : MU_TRACK);
+        for (yy = 0; yy < MU_BAR_H && yy < h; yy++) for (x = 0; x < (int)c->w; x++) mf_plot(c, x, yy, x < end ? MU_GREEN : MU_TRACK);
     }
     if (scale_px && menu != 3) {
         mu_line(c, x0, sy, MU_SCALE_RIGHT, sy, 0, 5); mu_line(c, x0, sy-7, x0, sy+7, 0, 5); mu_line(c, MU_SCALE_RIGHT, sy-7, MU_SCALE_RIGHT, sy+7, 0, 5);
         mu_line(c, x0, sy, MU_SCALE_RIGHT, sy, MU_WHITE, 3); mu_line(c, x0, sy-7, x0, sy+7, MU_WHITE, 3); mu_line(c, MU_SCALE_RIGHT, sy-7, MU_SCALE_RIGHT, sy+7, MU_WHITE, 3);
     }
+}
+
+MU_FN void mu_draw(MdCanvas *c, int menu, md_u32 angle, md_u32 pct, int has_progress, md_u32 scale_px, int follow) { mu_draw_ex(c, menu, angle, pct, has_progress, scale_px, follow, 0); }
+
+/* The closed screen's play/pause button (right of the zoom pair); drawn only while the offline estimate can run. */
+MU_FN void mu_play_btn(MdCanvas *c, int h, int playing) {
+    int y = h - 44;
+    if (playing) { mu_rbox_col(c, 168, h - 76, 250, h - 12, 20, MU_CYAN); mu_line(c, 200, y - 12, 200, y + 12, 0, 6); mu_line(c, 218, y - 12, 218, y + 12, 0, 6); }
+    else { mu_rbox(c, 168, h - 76, 250, h - 12, 20); mu_transport(c, 209, y, 1, MU_WHITE); }
+}
+/* Bold stroke digits for the alert strip and the expanded top button.  The firmware fonts top out at 86 px and are medium weight; these are
+   drawn from polylines with a round brush (width 16% of the height, about Roboto Bold), so the number can be any height.  Glyph grid in
+   half units: 12 wide (digits) by 20 tall; 99 lifts the pen, 100 ends the glyph. */
+static const signed char mu_gl[][40] = {
+/* 0 */ { 3,0, 9,0, 12,3, 12,17, 9,20, 3,20, 0,17, 0,3, 3,0, 100 },
+/* 1 */ { 1,5, 6,0, 6,20, 100 },
+/* 2 */ { 0,3, 3,0, 9,0, 12,3, 12,7, 0,20, 12,20, 100 },
+/* 3 */ { 0,0, 12,0, 5,9, 9,9, 12,12, 12,17, 9,20, 3,20, 0,17, 100 },
+/* 4 */ { 9,20, 9,0, 0,13, 12,13, 100 },
+/* 5 */ { 12,0, 1,0, 0,9, 9,9, 12,12, 12,17, 9,20, 3,20, 0,17, 100 },
+/* 6 */ { 11,1, 4,0, 0,4, 0,17, 3,20, 9,20, 12,17, 12,13, 9,10, 3,10, 0,13, 100 },
+/* 7 */ { 0,0, 12,0, 5,20, 100 },
+/* 8 */ { 3,0, 9,0, 12,3, 12,7, 9,10, 3,10, 0,7, 0,3, 3,0, 99, 3,10, 0,13, 0,17, 3,20, 9,20, 12,17, 12,13, 9,10, 100 },
+/* 9 */ { 1,19, 8,20, 12,16, 12,3, 9,0, 3,0, 0,3, 0,7, 3,10, 9,10, 12,7, 100 },
+/* % */ { 98,3,4, 98,13,16, 15,0, 1,20, 100 },
+/* L */ { 0,0, 0,20, 11,20, 100 },
+/* A */ { 0,20, 0,6, 3,0, 9,0, 12,6, 12,20, 99, 0,13, 12,13, 100 },
+/* P */ { 0,20, 0,0, 9,0, 12,3, 12,9, 9,12, 0,12, 100 },
+/* . */ { 1,19, 1,20, 100 },
+/* k */ { 0,0, 0,20, 99, 12,6, 0,14, 99, 4,11, 12,20, 100 },
+/* m */ { 0,6, 0,20, 99, 0,10, 3,6, 6,6, 8,10, 8,20, 99, 8,10, 11,6, 14,6, 16,10, 16,20, 100 },
+};
+MU_FN int mu_gi(char ch) { return ch >= '0' && ch <= '9' ? ch - '0' : ch == '%' ? 10 : ch == 'L' ? 11 : ch == 'A' ? 12 : ch == 'P' ? 13 : ch == '.' ? 14 : ch == 'k' ? 15 : ch == 'm' ? 16 : -1; }
+MU_FN int mu_gw2(char ch) { return ch == '%' || ch == 'm' ? 16 : ch == '.' ? 3 : ch == 'L' ? 11 : ch == ' ' ? 5 : 12; }
+MU_FN int mu_text_w(const char *s, int h) {
+    int n = 0, w2 = 0, sw = h * 16 / 100;
+    for (; *s; s++) { w2 += mu_gw2(*s); n++; }
+    w2 += 3 * (n - 1);
+    return w2 * (h - sw) / 20 + sw;
+}
+MU_FN void mu_text(MdCanvas *c, const char *s, int cx, int cy, int h, md_u16 col) {
+    int sw = h * 16 / 100, sh = h - sw, ox2 = 0, x0 = cx - mu_text_w(s, h) / 2 + sw / 2, y0 = cy - h / 2 + sw / 2;
+    for (; *s; s++) {
+        int g = mu_gi(*s), k, px = 0, py = 0, pen = 0;
+        if (g >= 0) for (k = 0; mu_gl[g][k] != 100; k += (mu_gl[g][k] == 99 ? 1 : mu_gl[g][k] == 98 ? 3 : 2)) {
+            int x, y;
+            if (mu_gl[g][k] == 99) { pen = 0; continue; }
+            if (mu_gl[g][k] == 98) { pen = 0; mu_disc(c, x0 + (ox2 + mu_gl[g][k + 1]) * sh / 20, y0 + mu_gl[g][k + 2] * sh / 20, sw * 3 / 4 + 1, col); continue; }
+            x = x0 + (ox2 + mu_gl[g][k]) * sh / 20; y = y0 + mu_gl[g][k + 1] * sh / 20;
+            if (pen) mu_line(c, px, py, x, y, col, sw);
+            px = x; py = y; pen = 1;
+        }
+        ox2 += mu_gw2(*s) + 3;
+    }
+}
+/* The tallest number height (<= maxh) whose text fits maxw. */
+MU_FN int mu_fit_h(const char *s, int maxw, int maxh) { while (maxh > 12 && mu_text_w(s, maxh) > maxw) maxh -= 2; return maxh; }
+/* The alert: a full-width black strip with cyan edges across the map, one bold number. */
+MU_FN void mu_strip(MdCanvas *c, int y0, int y1, const char *s) {
+    int x, y, h = mu_fit_h(s, 236, y1 - y0 - 28);
+    for (y = y0; y < y1; y++) for (x = 0; x < 256; x++) mf_plot(c, x, y, (y < y0 + 3 || y >= y1 - 3) ? MU_CYAN : 0x0000u);
+    mu_text(c, s, 128, (y0 + y1) / 2, h, MU_WHITE);
+}
+/* The percentage button enlarged in place: it grows from the top centre button's box (gear and X stay), bold number inside. */
+MU_FN void mu_top_big(MdCanvas *c, const char *s) {
+    mu_rbox_col(c, 62, MU_BAR_H + 3, 194, MU_HEAD_H - 6, 22, MU_CYAN);
+    mu_rbox_col(c, 65, MU_BAR_H + 6, 191, MU_HEAD_H - 9, 19, MU_DARK);
+    mu_text(c, s, 128, (MU_BAR_H + MU_HEAD_H) / 2 - 1, mu_fit_h(s, 112, 52), MU_WHITE);
 }
 
 /* Keep all Track glyphs legible when offline playback is unavailable. */
@@ -415,7 +512,7 @@ MU_FN void mu_track_disabled(MdCanvas *c) {
         if (col == MU_WHITE) { p[0] = 0x55; p[1] = 0xad; }
         else if (col == MU_CYAN) { p[0] = (md_u8)MU_DARK; p[1] = (md_u8)(MU_DARK >> 8); }
     }
-    mu_transport(c, 97, MU_BOTTOM(h) + 30, 1, 0xad55u);
+    mu_transport(c, 97, MU_BOTTOM(h) + 38, 1, 0xad55u);
 }
 
 /* ---- the saved view (/user/mapview.bin, 20 bytes): zoom level, rotation, centre, and a key of the map it belongs to ---- */

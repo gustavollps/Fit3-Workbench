@@ -10,6 +10,7 @@ object PhotoFrame {
     const val SLOTS = 10
     fun path(slot: Int): String { require(slot in 0 until SLOTS); return "/user/photo$slot.bin" }
     const val STATUS_PATH = "/user/photost.bin"
+    const val WHATSAPP_STATUS_PATH = "/user/waphotost.bin"
     /** The fit box: twice the band screen (256 x 402) per side (watch/photofile.h PF_SRC_W, PF_SRC_H). */
     const val W = 512
     const val H = 804
@@ -20,7 +21,7 @@ object PhotoFrame {
     const val LUT_BYTES = 4096
     const val JPEG_MAX_BYTES = 196608
     const val JPEG_FILE_MAX_BYTES = JPEG_HEADER + PALETTE_BYTES + LUT_BYTES + JPEG_MAX_BYTES
-    private val JPEG_QUALITIES = intArrayOf(75, 65, 55, 45, 35, 25, 15, 5, 0)
+    const val JPEG_DEFAULT_QUALITY = 75
     const val STATUS_SIZE = 8
     const val FLAG_ROTATED = 1
 
@@ -145,12 +146,15 @@ object PhotoFrame {
     }
 
     /** Try successively smaller JPEG qualities until the file fits the band memory/storage budget. */
-    fun boundedJpeg(compress: (Int) -> ByteArray): ByteArray {
-        for (quality in JPEG_QUALITIES) {
+    fun boundedJpeg(maxQuality: Int = JPEG_DEFAULT_QUALITY, compress: (Int) -> ByteArray): ByteArray {
+        var quality = maxQuality.coerceIn(0, 100)
+        while (true) {
             val data = compress(quality)
             require(data.size >= 4 && data[0] == 0xff.toByte() && data[1] == 0xd8.toByte() &&
                 data[data.lastIndex - 1] == 0xff.toByte() && data.last() == 0xd9.toByte()) { "Invalid JPEG" }
             if (data.size <= JPEG_MAX_BYTES) return data
+            if (quality == 0) break
+            quality = (quality - 10).coerceAtLeast(0)
         }
         throw IllegalArgumentException("JPEG exceeds band size limit")
     }
@@ -175,6 +179,12 @@ object PhotoFrame {
     fun status(seq: Int, code: Code, newest: Int = 0, count: Int = 0): ByteArray {
         require(seq in 1..255 && newest in 0 until SLOTS && count in 0..SLOTS)
         return ByteBuffer.allocate(STATUS_SIZE).order(ByteOrder.LITTLE_ENDIAN).put("PST1".toByteArray(Charsets.US_ASCII)).put(seq.toByte()).put(code.value.toByte()).put(newest.toByte()).put(count.toByte()).array()
+    }
+    /** Same status plus the requested message timestamp, without sharing the camera status file. */
+    fun whatsAppStatus(seq: Int, code: Code, newest: Int, count: Int, messageTime: Long): ByteArray {
+        require(messageTime > 0L)
+        return ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+            .put(status(seq, code, newest, count)).putLong(messageTime).array()
     }
     fun nextSeq(current: Int): Int = current % 255 + 1
 }

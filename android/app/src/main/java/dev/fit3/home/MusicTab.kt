@@ -21,8 +21,12 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ScrollView
+import android.widget.HorizontalScrollView
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.ViewTreeObserver
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -218,9 +222,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                 val value = PairedDevices.normalize(address.text.toString())
                 if (value == null) address.error = "Use the format AA:BB:CC:DD:EE:FF"
                 else {
-                    chooseDevice(value, null)
-                    ui.setStatus(deviceStatus, "Earphone address saved on this phone.")
-                    dialog.dismiss()
+                    if (chooseDevice(value, null)) dialog.dismiss()
                 }
             }
         }
@@ -272,14 +274,69 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         }
     }
 
+    /** Scroll only visible overflowing lines; pause at each edge and stop when detached. */
+    private inner class ScrollingLine(content: TextView) : HorizontalScrollView(act) {
+        private val visibleRect = Rect()
+        private var scheduled = false
+        private var startedAt = 0L
+        private val scrollListener = ViewTreeObserver.OnScrollChangedListener {
+            if (isShown && getGlobalVisibleRect(visibleRect) && getChildAt(0).width > width) schedule()
+        }
+        private val step = object : Runnable {
+            override fun run() {
+                val overflow = (getChildAt(0).width - width).coerceAtLeast(0)
+                if (!isAttachedToWindow || !isShown || !getGlobalVisibleRect(visibleRect) || overflow == 0) {
+                    scheduled = false; startedAt = 0L
+                    if (overflow == 0) scrollTo(0, 0)
+                    return
+                }
+                val now = SystemClock.uptimeMillis()
+                if (startedAt == 0L) startedAt = now
+                val travel = (overflow * 1000L / ui.dp(28).coerceAtLeast(1)).coerceAtLeast(1L)
+                val hold = 900L
+                val phase = (now - startedAt) % (2 * (hold + travel))
+                val x = when {
+                    phase < hold -> 0
+                    phase < hold + travel -> (overflow * (phase - hold) / travel).toInt()
+                    phase < 2 * hold + travel -> overflow
+                    else -> (overflow * (2 * (hold + travel) - phase) / travel).toInt()
+                }
+                scrollTo(x, 0)
+                postDelayed(this, 40L)
+            }
+        }
+        init {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            content.maxLines = 1; content.ellipsize = null
+            addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        private fun schedule() {
+            if (!scheduled && isAttachedToWindow) { scheduled = true; post(step) }
+        }
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            viewTreeObserver.addOnScrollChangedListener(scrollListener)
+            schedule()
+        }
+        override fun onDetachedFromWindow() {
+            viewTreeObserver.removeOnScrollChangedListener(scrollListener)
+            removeCallbacks(step); scheduled = false; startedAt = 0L
+            super.onDetachedFromWindow()
+        }
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            schedule()
+        }
+    }
+
     private fun songRow(title: String, subtitle: String, selected: Boolean, previewTrack: MusicTrack? = null, onBand: Boolean = false, toggle: () -> Boolean): View {
         val mark = SelectionMark(selected)
         val row = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; minimumHeight = ui.dp(55)
             addView(mark, LinearLayout.LayoutParams(ui.dp(38), ui.dp(44)))
             addView(ui.column().apply {
-                addView(ui.text(title, 15f, bold = true).apply {
-                    maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                addView(ScrollingLine(ui.text(title, 15f, bold = true).apply {
                     if (onBand) {
                         val icon = act.getDrawable(R.drawable.ic_music_on_band)!!
                         icon.setBounds(0, 0, ui.dp(18), ui.dp(24))
@@ -287,8 +344,8 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                             setSpan(android.text.style.ImageSpan(icon, android.text.style.ImageSpan.ALIGN_BOTTOM), length - 1, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         }
                     }
-                })
-                addView(ui.muted(subtitle).apply { maxLines = 1 })
+                }))
+                addView(ScrollingLine(ui.muted(subtitle)))
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(10) })
             if (previewTrack != null && previewTrack.codec.isOpus) {
                 val playing = preview.playingId == previewTrack.id
@@ -408,7 +465,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
           if (chosenBandArtist == null) bandList.addView(artistHeading(group))
           tracks.forEach { s ->
             val t = s.track!!; val artist = t.artist.ifBlank { "Unknown artist" }
-            bandList.addView(songRow(t.title, "$artist · ${MusicBand.clock(t.durationMs)}", s.slot in selectedBandSlots) {
+            bandList.addView(songRow(t.title, "$artist · ${MusicBand.clock(t.durationMs)} · ${BandSpace.size(s.fileBytes)}", s.slot in selectedBandSlots) {
                 if (!selectedBandSlots.add(s.slot)) selectedBandSlots.remove(s.slot)
                 updateActions(); s.slot in selectedBandSlots
             })
@@ -793,10 +850,32 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
             }.show()
     }
 
-    private fun chooseDevice(addr: String, name: String?) {
-        preferences.edit().putString("headphone_address", addr).putString("headphone_name", name ?: "").apply()
-        if (::address.isInitialized) address.setText(addr)
-        renderSelected()
+    private fun chooseDevice(addr: String, name: String?): Boolean {
+        if (working) {
+            ui.setStatus(deviceStatus, "Wait for the current Music task to finish, then select the earphones again.", true)
+            return false
+        }
+        working = true; ui.enable(add, false); render()
+        ui.setStatus(deviceStatus, "Saving earphones to the band…")
+        try {
+            Execution.worker.execute {
+                val result = runCatching { MusicTransfer.saveAddress(act.applicationContext, addr) }
+                act.runOnUiThread {
+                    if (act.isDestroyed || act.isFinishing) return@runOnUiThread
+                    working = false; ui.enable(add, true); render()
+                    result.onSuccess { ui.setStatus(deviceStatus, "Earphones saved on the band.") }
+                        .onFailure { ui.setStatus(deviceStatus, "Saved on phone, but not confirmed on band: ${it.message ?: "connection failed"}. Select again to retry.", true) }
+                }
+            }
+            preferences.edit().putString("headphone_address", addr).putString("headphone_name", name ?: "").apply()
+            if (::address.isInitialized) address.setText(addr)
+            renderSelected()
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            working = false; ui.enable(add, true); render()
+            ui.setStatus(deviceStatus, "Another task is running. Select the earphones again when it finishes.", true)
+            return false
+        }
+        return true
     }
 
     private fun renderSelected() {
@@ -910,9 +989,8 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         rows.forEach { row ->
             val label = row.title + if (row.selected) "  ✓" else ""
             deviceList.addView(ui.secondary(label) {
-                chooseDevice(row.address, row.title); stopScan()
-                listMode = 0; renderDevices()
-                ui.setStatus(deviceStatus, "Selected ${row.title}.")
+                if (!working) { stopScan(); listMode = 0; renderDevices() }
+                chooseDevice(row.address, row.title)
             })
         }
         deviceList.addView(ui.secondary(if (showAll) "Show headphones only" else "Show all devices") { showAll = !showAll; renderDevices() })

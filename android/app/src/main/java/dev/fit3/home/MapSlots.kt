@@ -52,4 +52,13 @@ object MapSlots {
         val slot = b.int; val crc = b.int.toLong() and 0xffffffffL
         return if (slot in 0..3) Active(slot, crc) else null
     }
+    /** Recovery must never publish a manifest against different or unexpected payloads. */
+    fun matchesPending(entries: List<Entry?>, mapData: List<ByteArray?>, pinData: List<ByteArray?>): Boolean {
+        if (entries.size != 4 || mapData.size != 4 || pinData.size != 4) return false
+        return entries.indices.all { i ->
+            val e = entries[i]; val m = mapData[i]; val p = pinData[i]
+            if (e == null) m == null && p == null
+            else m != null && p != null && m.size == e.size && p.size == 464 && crc(m) == e.crc && crc(p) == e.refsCrc
+        }
+    }
 }

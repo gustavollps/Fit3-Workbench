@@ -511,13 +511,13 @@ static const md_u8 mf_minm[4] = { 15, 15, 10, 5 };
    Splitting each product avoids overflow while retaining the same Q15 precision as md_project. */
 MF_FN void mf_area_project(const MdView *v, int wx, int wy, int w, int h, int *sx, int *sy) {
     int dx = (wx - (v->cx >> 4)) >> v->sh, dy = (wy - (v->cy >> 4)) >> v->sh;
-    int rx = dx * (v->c >> 11) - dy * (v->s >> 11) + ((dx * (v->c & 2047) - dy * (v->s & 2047) + 1024) >> 11);
-    int ry = dx * (v->s >> 11) + dy * (v->c >> 11) + ((dx * (v->s & 2047) + dy * (v->c & 2047) + 1024) >> 11);
+    int rx = dx * (v->c >> 11) - dy * (v->s >> 11) + ((dx * (v->c & 2047) - dy * (v->s & 2047) - v->ox + 1024) >> 11);
+    int ry = dx * (v->s >> 11) + dy * (v->c >> 11) + ((dx * (v->s & 2047) + dy * (v->c & 2047) - v->oy + 1024) >> 11);
     int lim = 0x7fffffff / (v->zoom > 0 ? v->zoom : 1);     /* a scaled map reaches 262 km: clamp so rx * zoom cannot overflow (only vertices far beyond the screen move) */
     if (rx > lim) rx = lim; else if (rx < -lim) rx = -lim;
     if (ry > lim) ry = lim; else if (ry < -lim) ry = -lim;
-    *sx = w / 2 + ((rx * v->zoom) >> 12) - v->ox;
-    *sy = h / 2 - ((ry * v->zoom) >> 12) + v->oy;
+    *sx = w / 2 + ((rx * v->zoom) >> 12);
+    *sy = h / 2 - ((ry * v->zoom) >> 12);
 }
 
 /* 0 <= numerator <= denominator, Q12 without a potentially overflowing multiply. */
@@ -681,10 +681,10 @@ MF_FN md_u32 mf_render(MdCanvas *c, const MdView *v, const MfMap *m, const short
    metre arithmetic of md_project, the sixteenths are added after the rotation, and the centre's own fraction cancels exactly
    (so for whole metres this equals mf_screen) */
 MF_FN int mf_screen16(const MdView *v, int x16, int y16, int w, int h, int *sx, int *sy) {
-    int dx = ((x16 >> 4) - (v->cx >> 4)) >> v->sh, dy = ((y16 >> 4) - (v->cy >> 4)) >> v->sh, fx = v->sh ? 0 : (x16 & 15) - (v->cx & 15), fy = v->sh ? 0 : (y16 & 15) - (v->cy & 15), rx, ry;
+    int dx = ((x16 >> 4) - (v->cx >> 4)) >> v->sh, dy = ((y16 >> 4) - (v->cy >> 4)) >> v->sh, fx = v->sh ? 0 : x16 & 15, fy = v->sh ? 0 : y16 & 15, rx, ry;
     if (dx > MD_FAR || dx < -MD_FAR || dy > MD_FAR || dy < -MD_FAR) return 0;
-    rx = ((dx * v->c - dy * v->s + 1024) >> 11) + ((fx * v->c - fy * v->s + 16384) >> 15);
-    ry = ((dx * v->s + dy * v->c + 1024) >> 11) + ((fx * v->s + fy * v->c + 16384) >> 15);
+    rx = (dx * v->c - dy * v->s - v->ox + ((fx * v->c - fy * v->s) >> 4) + 1024) >> 11;
+    ry = (dx * v->s + dy * v->c - v->oy + ((fx * v->s + fy * v->c) >> 4) + 1024) >> 11;
     *sx = w / 2 + ((rx * v->zoom) >> 12);
     *sy = h / 2 - ((ry * v->zoom) >> 12);
     return *sx >= 0 && *sx < w && *sy >= 0 && *sy < h;

@@ -22,7 +22,8 @@ static void test_layout(void) {
 }
 static void test_budget_numbers(void) {
     CHECK(HG_SAFE_TOTAL == 1024u * 1024u && HG_SAFE_TOTAL + 96u * 1024u == 1120u * 1024u);   /* 96 KiB under the measured block (docs/band-hardware.md#heap-ceiling) */
-    CHECK(HG_MAP_BUDGET_OPUS == HG_SAFE_TOTAL - HG_MUSIC_RESIDENT - HG_OPUS_BLOCKS);
+    CHECK(HG_MAP_BUDGET_OPUS == HG_SAFE_TOTAL - HG_MUSIC_RESIDENT - HG_OPUS_BLOCKS - HG_MAP_RESIDENT);
+    CHECK(HG_MAP_RESIDENT >= 4096u + 0x600u + 256u);                                          /* the Map worker: RTOS stack + code slice + its struct (mapresident.h; map_app.c asserts it exactly) */
     CHECK(HG_OPUS_BLOCKS >= 86770u);                                                          /* the current build's two blocks */
     printf("  Map budget with Opus live: %u B (%u KiB)\n", (unsigned)HG_MAP_BUDGET_OPUS, (unsigned)(HG_MAP_BUDGET_OPUS / 1024u));
 }
@@ -39,11 +40,11 @@ static void test_map_side(void) {
     /* the estimate: struct + picture + route buffer (fixed), the file block (+1), road boxes (8 per road + 8), route classes (1 per point + 1) */
     CHECK(hg_map_need(1000, 500, 0, 0) == 1501u && hg_map_need(1000, 500, 10, 0) == 1501u + 88u && hg_map_need(1000, 500, 10, 20) == 1501u + 88u + 21u);
     CHECK(hg_map_fits(0, 0xFFFFFFFFu) && hg_map_fits(100, 100) && !hg_map_fits(100, 101));
-    /* with Opus live: a 96 KiB map fits; the worst case (512 KiB file of 2-point roads, about 52,000 roads, boxes about 410 KiB) does not, before and after the file is read */
+    /* with Opus live: a legacy 96 KiB map fits; the worst case (512 KiB file of 2-point roads, about 52,000 roads, boxes about 410 KiB) does not, before and after the file is read */
     CHECK(hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 96u * 1024u, 9000u, 100u)));
     CHECK(hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, MF_MAX_BYTES, 0, 0)));                                   /* stage 1 (before the file is read, boxes unknown): even 512 KiB fits ... */
     CHECK(!hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, MF_MAX_BYTES, 52000u, 0)));                              /* ... stage 2 (boxes known) refuses the worst case: 512 KiB with 52,000 roads */
-    CHECK(hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 400u * 1024u, 19000u, 0)) && !hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 400u * 1024u, 40000u, 0)));
+    CHECK(hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 400u * 1024u, 18000u, 0)) && !hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 400u * 1024u, 40000u, 0)));
     printf("  with Opus live a 512 KiB map is accepted up to %u roads, a 400 KiB map up to %u roads\n",
            (unsigned)((HG_MAP_BUDGET_OPUS - fixed - MF_MAX_BYTES - 1u - 8u) / 8u), (unsigned)((HG_MAP_BUDGET_OPUS - fixed - 400u * 1024u - 1u - 8u) / 8u));
     CHECK(hg_map_fits(0, hg_map_need(fixed, MF_MAX_BYTES, 52000u, 0)));                                                                                       /* without Opus: no new limit (the old rule stays: docs/band-hardware.md) */

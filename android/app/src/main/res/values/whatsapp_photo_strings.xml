@@ -1,0 +1,6 @@
+<resources>
+    <string name="photo_notification_access">Allow notification access</string>
+    <string name="photo_notification_enabled">WhatsApp notification access: allowed</string>
+    <string name="photo_notification_disabled">WhatsApp notification access: needed</string>
+    <string name="photo_notification_settings_error">Open notification access in Android settings and allow Fit 3 Home.</string>
+</resources>

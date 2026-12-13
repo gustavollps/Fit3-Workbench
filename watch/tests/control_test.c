@@ -61,8 +61,8 @@ int main(void) {
     assert(!hc_begin(&s,8,HC_SET,0,0,out) && !hc_begin(&s,8,HC_GET,0,0,out) && !hc_begin(&s,9,HC_TRIGGER,0,0,out));
     assert(!hc_begin(&s,8,HC_TRIGGER,1,0,out));
     assert(hc_begin(&s,8,HC_TRIGGER,0,0,out) && out[1]==3 && out[2]==8 && out[3]==0);
-    assert(!hc_tick(&s,HC_TIMEOUT_MS) && !hc_tick(&s,HC_ALL_OFF_TIMEOUT_MS-1u));
-    assert(hc_tick(&s,HC_ALL_OFF_TIMEOUT_MS) && s.status==HC_TIMEOUT && !s.pending);
+    assert(!hc_tick(&s,HC_TIMEOUT_MS-1u));
+    assert(hc_tick(&s,HC_TIMEOUT_MS) && s.status==HC_TIMEOUT && !s.pending);
     { unsigned k; for (k=0; k<HC_DEVICE_COUNT; ++k) assert(s.state[k]==255); }
     assert(hc_begin(&s,8,HC_TRIGGER,0,0,out));
     { hc_u8 all[8]={1,0x83,8,255,0,0,HC_ACCEPTED,0}; all[4]=out[4]; all[5]=out[5];

@@ -31,31 +31,81 @@ static unsigned fetch(void *ctx, hc_u8 *rec, hc_u32 key, hc_u32 index) {
 static void add(Store *st, unsigned group, unsigned seq, const char *pkg, const char *title, const char *text) {
     Fake f; f.group=group; f.seq=seq; f.pkg=pkg; f.title=title; f.text=text; st->n[st->count++]=f;
 }
+static int result(const char *text, hc_u8 device, hc_u8 *why) {
+    static hc_u8 rec[NT_REC_SIZE]; memset(rec, 0, sizeof rec); put_str(rec, NT_OFF_TEXT, NT_TEXT_MAX, text);
+    return nt_result(rec, device, why);
+}
 int main(void) {
-    Store st; NtStore ns; NtScan sc; char diag[12]; hc_u8 rec[NT_REC_SIZE]; hc_u32 seq=0;
+    Store st; NtStore ns; NtScan sc; char diag[12]; hc_u8 rec[NT_REC_SIZE], why, out[8]; hc_u32 seq=0; int quiet=0; NtState t; HcState m; hc_u8 frame[6]; int i;
     ns.list=list; ns.fetch=fetch; ns.ctx=&st;
+    /* Labels: the companion's defaults, logical ID order. */
     assert(!strcmp(nt_label(1), "KITCHEN") && !strcmp(nt_label(3), "CLIMB") && !strcmp(nt_label(7), "BED") && !strcmp(nt_label(8), "ALL OFF") && !strcmp(nt_label(9), "HOME 09") && !strcmp(nt_label(24), "HOME 24") && !nt_label(0) && !nt_label(25));
-    assert(!strcmp(NT_GPS_ON, "GPS ON"));
-    /* Only exact package and current titles are command targets. */
+    assert(!strcmp(NT_GPS_ON, "GPS ON"));          /* the Map app's reply text; android Notifications.GPS_ON must equal it */
+    /* Result texts (android CommandJob.kt). */
+    assert(result("KITCHEN accepted", 1, &why)==HC_ACCEPTED && why==NT_SENT);
+    assert(result("Home controls: KITCHEN accepted", 1, &why)==HC_ACCEPTED);
+    assert(result("KITCHEN accepted", 2, &why)==NT_PENDING);            /* another control's result */
+    assert(result("BED accepted", 7, &why)==HC_ACCEPTED && result("XBED accepted", 7, &why)==NT_PENDING);
+    assert(result("ALL OFF accepted", 8, &why)==HC_ACCEPTED);
+    assert(result("KITCHEN acceptedness", 1, &why)==HC_ACCEPTED);       /* prefix match is enough: text is the companion's */
+    assert(result("Failed/unknown (3); do not retry blindly", 4, &why)==HC_BACKEND);
+    assert(result("Failed/unknown (4); do not retry blindly", 4, &why)==HC_TIMEOUT);
+    assert(result("Failed/unknown (2); do not retry blindly", 4, &why)==HC_UNAVAILABLE);
+    assert(result("Failed/unknown (9); do not retry blindly", 4, &why)==HC_BACKEND);
+    assert(result("ALL OFF failed (3); lights unchanged or partly changed. Safe to run ALL OFF again", 8, &why)==HC_BACKEND);
+    assert(result("ALL OFF failed (3); lights unchanged", 1, &why)==NT_PENDING);
+    assert(result("Busy; verify device before reissuing before another command", 2, &why)==HC_UNAVAILABLE && why==NT_BUSY);
+    assert(result("Unable to queue; try again", 2, &why)==HC_UNAVAILABLE && why==NT_BUSY);
+    assert(result("Expired command discarded; verify device before reissuing", 2, &why)==HC_TIMEOUT);
+    assert(result("Command interrupted/unknown; verify device before reissuing", 2, &why)==HC_TIMEOUT);
+    assert(result("Previously dispatched scene is unknown; not retried", 2, &why)==HC_TIMEOUT);
+    assert(result("Queued: LIVING (waiting for network)", 2, &why)==NT_PENDING);
+    assert(result("Control lights", 2, &why)==NT_PENDING);
+    { /* Unterminated text filling the whole field is read with its bound. */
+        memset(rec, 0, sizeof rec); memset(rec+NT_OFF_TEXT, 'A', NT_TEXT_MAX); rec[NT_OFF_TEXT+NT_TEXT_MAX]='K';
+        assert(nt_result(rec, 1, &why)==NT_PENDING);
+    }
+    /* Target: newest companion notice, never the PING test, never another app. */
     memset(&st, 0, sizeof st);
-    assert(!nt_latest(&ns, rec, &seq, &sc));
-    add(&st, 3, 50, "com.example.other", NT_LINK_TITLE, "");
-    add(&st, 70009, 40, "dev.fit3.home", NT_LINK_TITLE, "");
+    assert(!nt_latest(&ns, rec, &seq, &quiet, &sc));
+    add(&st, 3, 50, "com.whatsapp", "Alice", "KITCHEN accepted");
+    add(&st, 70009, 40, "dev.fit3.home", "Fit3 Home Control", "Control lights");
     add(&st, 70009, 70, "dev.fit3.home", "Fit3 safe PING test", "On the Fit3, reply PING.");
-    add(&st, 70009, 45, "dev.fit3.homey", NT_LINK_TITLE, "");
-    add(&st, 1063, 44, "dev.fit3.home", NT_GPS_TITLE, "");
-    assert(nt_latest(&ns, rec, &seq, &sc) && seq==44);
-    st.n[4].seq=30; assert(nt_latest(&ns, rec, &seq, &sc) && seq==40);
-    add(&st, 1063, 100, "dev.fit3.home", "Fit 3 Link failed", "");
-    assert(nt_latest(&ns, rec, &seq, &sc) && seq==40);
-    st.n[5].title=NT_LINK_TITLE; st.n[5].text="PING";
-    assert(nt_latest(&ns, rec, &seq, &sc) && seq==40);
-    st.n[5].text="";
-    assert(nt_latest(&ns, rec, &seq, &sc) && seq==100);
-    /* Bounded title fields reject unterminated or extended names. */
-    memset(rec, 0, sizeof rec); memset(rec+NT_OFF_TITLE, 'A', NT_TITLE_MAX);
-    assert(!nt_is_command(rec));
-    /* Status file the companion writes after each command: {seq, status} per device. */
+    add(&st, 70009, 45, "dev.fit3.homey", "Fake", "Control lights");
+    add(&st, 1063, 44, "dev.fit3.home", "Fit3 Home Control", "Earlier");
+    assert(nt_latest(&ns, rec, &seq, &quiet, &sc) && seq==44);
+    st.n[4].seq=30; assert(nt_latest(&ns, rec, &seq, &quiet, &sc) && seq==40);
+    assert(!quiet);
+    add(&st, 8164, 41, "dev.fit3.home", "Fit3 Home Control", "Control lights (no results)");
+    assert(nt_latest(&ns, rec, &seq, &quiet, &sc) && seq==41 && quiet);
+    st.count--;                                                          /* results back on */
+    add(&st, 8164, 41, "dev.fit3.home", NT_LINK_TITLE, "");
+    assert(nt_latest(&ns, rec, &seq, &quiet, &sc) && seq==41 && quiet);
+    st.n[st.count-1].title=NT_LINK_TITLE_OLD;
+    assert(nt_latest(&ns, rec, &seq, &quiet, &sc) && quiet);
+    st.n[st.count-1].title=NT_GPS_TITLE;
+    assert(nt_latest(&ns, rec, &seq, &quiet, &sc) && quiet);
+    st.n[st.count-1].title="Fit 3 Link failed";
+    assert(nt_latest(&ns, rec, &seq, &quiet, &sc) && !quiet);
+    st.count--;
+    /* End to end with the control model: Kitchen. */
+    hc_init(&m); memset(&t, 0, sizeof t);
+    assert(hc_begin(&m, 1, HC_TRIGGER, 0, 0, frame) && nt_accepts(frame));
+    t.seq0=40; t.device=frame[2]; t.req_lo=frame[4]; t.req_hi=frame[5]; t.active=1;
+    assert(nt_poll(&ns, rec, &t, &why)==NT_PENDING);            /* only the old notice */
+    add(&st, 70009, 71, "dev.fit3.home", "Fit3 Home Control", "Queued: KITCHEN (waiting for network)");
+    assert(nt_poll(&ns, rec, &t, &why)==NT_PENDING);
+    add(&st, 70009, 72, "dev.fit3.home", "Fit3 Home Control", "KITCHEN accepted");
+    i=nt_poll(&ns, rec, &t, &why); assert(i==HC_ACCEPTED);
+    nt_response(&t, i, out); assert(hc_receive(&m, out, 8) && m.status==HC_ACCEPTED && !m.pending);
+    /* Same command again: the old "KITCHEN accepted" (seq 72) is not the new answer. */
+    assert(hc_begin(&m, 1, HC_TRIGGER, 0, 1000, frame)); t.seq0=72; t.req_lo=frame[4]; t.req_hi=frame[5];
+    assert(nt_poll(&ns, rec, &t, &why)==NT_PENDING);
+    add(&st, 70009, 73, "dev.fit3.home", "Fit3 Home Control", "Failed/unknown (3); do not retry blindly");
+    add(&st, 70009, 74, "dev.fit3.home", "Fit3 Home Control", "KITCHEN accepted");   /* newest final notice wins */
+    i=nt_poll(&ns, rec, &t, &why); assert(i==HC_ACCEPTED);
+    nt_response(&t, i, out); assert(hc_receive(&m, out, 8));
+    /* Status file the companion writes when it sends no result notice: {seq, status} per device. */
     {   hc_u8 raw[NT_RESULT_SIZE]={0}; HcSlot a1={0}, a2={0}; int n;
         assert(nt_file_status(raw, 1, 0)==0 && nt_file_status(raw, 8, 0)==0);          /* empty file */
         assert(nt_file_status(raw, 0, 0)==0 && nt_file_status(raw, 25, 0)==0);
@@ -70,20 +120,27 @@ int main(void) {
         raw[1]=HC_ACCEPTED+1; assert(nt_file_status(raw, 1, 0)==0);
         raw[0]=0; raw[1]=HC_ACCEPTED; assert(nt_file_status(raw, 1, 0)==0);            /* same seq as at press: old answer */
         assert(!hc_slot_tick(&a1, 1, 1000+HC_TIMEOUT_MS-1) && hc_slot_tick(&a1, 1, 1000+HC_TIMEOUT_MS) && a1.status==HC_TIMEOUT && !a1.pending);
-        assert(hc_slot_begin(&a1, 0, 5000) && !hc_slot_tick(&a1, HC_ALL_OFF, 5000+HC_TIMEOUT_MS) && hc_slot_tick(&a1, HC_ALL_OFF, 5000+HC_ALL_OFF_TIMEOUT_MS));
+        assert(hc_slot_begin(&a1, 0, 5000) && !hc_slot_tick(&a1, HC_ALL_OFF, 5000+HC_TIMEOUT_MS-1) && hc_slot_tick(&a1, HC_ALL_OFF, 5000+HC_TIMEOUT_MS));
     }
+    /* A response for an old request id is refused by the model. */
+    assert(hc_begin(&m, 2, HC_TRIGGER, 0, 2000, frame)); out[2]=2; assert(!hc_receive(&m, out, 8));
+    /* seq_id wrap-around. */
     assert(nt_after(5u, 0xfffffff0u) && !nt_after(0xfffffff0u, 5u));
-    /* Each group is listed once and read by its key, not list position. */
-    st.calls=0; st.lists=0; nt_latest(&ns, rec, &seq, &sc);
-    assert(st.lists==3 && st.calls==st.count && sc.groups==3 && sc.notices==st.count);
-    assert(sc.ours==st.count-2);
-    nt_diag(&sc, diag); assert(!strcmp(diag, "3/6/4"));
-    { Store o; NtStore on; memset(&o, 0, sizeof o); on.list=list; on.fetch=fetch; on.ctx=&o;
-      assert(!nt_latest(&on, rec, &seq, &sc)); nt_diag(&sc, diag); assert(!strcmp(diag, "0/0/0"));
-      add(&o, 4000000000u, 5, "com.example.other", NT_LINK_TITLE, "");
-      add(&o, 77, 6, "dev.fit3.home", "Fit3 safe PING test", "PING");
-      assert(!nt_latest(&on, rec, &seq, &sc)); nt_diag(&sc, diag); assert(!strcmp(diag, "2/2/1"));
-      sc.groups=99; sc.notices=10; sc.ours=0; nt_diag(&sc, diag); assert(!strcmp(diag, "99/10/0"));
+    /* Frame checks: TRIGGER 1..8 only. */
+    { hc_u8 f[6]={1,3,8,0,1,0}; assert(nt_accepts(f)); f[1]=1; assert(!nt_accepts(f)); f[1]=3; f[2]=9; assert(!nt_accepts(f)); f[2]=1; f[4]=0; assert(!nt_accepts(f)); }
+    /* The scan lists every group once, then reads each group by its key, capped at NT_PER_GROUP. */
+    st.calls=0; st.lists=0; nt_latest(&ns, rec, &seq, &quiet, &sc);
+    assert(st.lists==3 && st.calls==st.count && sc.groups==3 && sc.notices==st.count);   /* 3 groups hold notices */
+    assert(sc.ours==st.count-2);                                         /* not WhatsApp, not the look-alike package */
+    nt_diag(&sc, diag); assert(!strcmp(diag, "3/9/7"));
+    { /* No companion notice: the diagnostics say what was seen. */
+        Store o; NtStore on; memset(&o, 0, sizeof o); on.list=list; on.fetch=fetch; on.ctx=&o;
+        assert(!nt_latest(&on, rec, &seq, &quiet, &sc)); nt_diag(&sc, diag); assert(!strcmp(diag, "0/0/0"));
+        add(&o, 4000000000u, 5, "com.whatsapp", "Alice", "Hi"); add(&o, 77, 6, "dev.fit3.home", "Fit3 safe PING test", "PING");
+        assert(!nt_latest(&on, rec, &seq, &quiet, &sc)); nt_diag(&sc, diag); assert(!strcmp(diag, "2/2/1"));
+        sc.groups=99; sc.notices=10; sc.ours=0; nt_diag(&sc, diag); assert(!strcmp(diag, "99/10/0"));
     }
+    hc_unavailable(&m); assert(m.status==HC_UNAVAILABLE && !hc_tick(&m, 99999));
+    assert(hc_begin(&m, 4, HC_TRIGGER, 0, 0, frame)); hc_sent(&m); assert(!m.pending && m.status==HC_SENT && !hc_tick(&m, 99999) && !hc_receive(&m, out, 8));
     puts("notice transport tests passed"); return 0;
 }

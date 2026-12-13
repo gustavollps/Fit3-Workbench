@@ -33,6 +33,7 @@ class MainActivity : Activity() {
     private lateinit var musicTab: MusicTab
     private lateinit var settings: SettingsScreen
     private lateinit var bandHub: BandHubScreen
+    private lateinit var setupGuide: SetupGuide
     private lateinit var homeLayoutCard: HomeLayoutCard
     private var settingsVisible = false
     private val screens = ArrayList<View>()
@@ -58,7 +59,18 @@ class MainActivity : Activity() {
         val todo = todoLists.view(); val home = buildHome(provisioning)
         musicTab = MusicTab(this, ui); val music = musicTab.build()
         settings = SettingsScreen(this, ui, showMap = { select(TAB_MAP) }, replay = { mapTab.startFeed(true) }, onBack = { select(TAB_BAND) }); val set = settings.build()
-        bandHub = BandHubScreen(this, ui) { showBandSettings() }; val band = bandHub.build()
+        setupGuide = SetupGuide(this, ui,
+            openSettings = { showBandSettings() },
+            openFirmware = { showBandSettings(); settings.showFirmware() },
+            openWearable = { openSetupWearable() },
+            requestPermissions = { requestSetupPermissions() },
+            requestLocation = { requestSetupLocation() },
+            openAppPermissions = { openSetupAppSettings() },
+            requestBatteryExemption = { requestSetupBattery() },
+            openApps = { select(TAB_BAND); bandHub.open(3) },
+            enableNotification = { enableSetupNotification() },
+            postPing = { postSetupPing() })
+        bandHub = BandHubScreen(this, ui, { showBandSettings() }, { setupGuide.show() }); val band = bandHub.build()
         bandHub.restorePage(savedInstanceState?.getInt("bandPage", 0) ?: 0)
         listOf(band, map, todo, home, music, set).forEach { screens += it; content.addView(it) }
         val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundResource(R.drawable.bg_nav) }
@@ -116,6 +128,65 @@ class MainActivity : Activity() {
         select(tab)
         if (savedInstanceState?.getBoolean("settingsVisible") == true) showBandSettings()
         handle(intent)
+        if (savedInstanceState == null) setupGuide.showFirstTime()
+    }
+
+    private fun openSetupWearable() {
+        val intent = packageManager.getLaunchIntentForPackage("com.samsung.android.app.watchmanager")
+        if (intent == null) Toast.makeText(this, "Galaxy Wearable is not installed.", Toast.LENGTH_LONG).show()
+        else startActivity(intent)
+    }
+
+    private fun openSetupAppSettings() {
+        val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName"))
+        runCatching { startActivity(intent) }.onFailure { Toast.makeText(this, "Open Android settings for this app.", Toast.LENGTH_LONG).show() }
+    }
+
+    private fun requestSetupPermissions() {
+        val permissions = mutableListOf<String>()
+        if (android.os.Build.VERSION.SDK_INT >= 31) permissions += Manifest.permission.BLUETOOTH_CONNECT
+        if (android.os.Build.VERSION.SDK_INT >= 33) permissions += Manifest.permission.POST_NOTIFICATIONS
+        val missing = permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) Toast.makeText(this, "Nearby devices and notification permissions are granted.", Toast.LENGTH_LONG).show()
+        else requestPermissions(missing.toTypedArray(), 81)
+    }
+
+    private fun requestSetupLocation() {
+        if (hasLocationPermission(this)) {
+            Toast.makeText(this, R.string.setup_location_granted, Toast.LENGTH_LONG).show()
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION), 3)
+        }
+    }
+
+    private fun requestSetupBattery() {
+        val direct = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName"))
+        runCatching { startActivity(direct) }.onFailure {
+            runCatching { startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                .onFailure { Toast.makeText(this, "Open Android battery settings for this app.", Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    private fun enableSetupNotification(): String {
+        val manager = getSystemService(android.app.NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled()) return "Notifications are blocked. Allow them in app settings, then try again."
+        return runCatching {
+            Notifications.show(this)
+            NoticeRecovery.reconcile(this)
+            if (NoticeRecovery.health(this) == NoticeRecovery.Health.BLOCKED) "The notification channel is blocked. Allow it in app notification settings."
+            else "Fit 3 Link is enabled on this phone. Check Galaxy Wearable forwards it to the band."
+        }.getOrElse { "Could not post the notification: ${it.message ?: "try again"}." }
+    }
+
+    private fun postSetupPing(): String {
+        val manager = getSystemService(android.app.NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled()) return "Notifications are blocked. Allow them in app settings, then try again."
+        return runCatching {
+            BandProof.post(this)
+            if (manager.getNotificationChannel("fit3-safe-ping")?.importance == android.app.NotificationManager.IMPORTANCE_NONE)
+                "The Safe PING notification channel is blocked. Allow it in app notification settings."
+            else "Safe PING posted. Reply PING on the band, then check the receipt below."
+        }.getOrElse { "Could not post Safe PING: ${it.message ?: "try again"}." }
     }
 
     /** Shared across every tab and nested screen; the link owner supplies the task name. */
@@ -184,9 +255,7 @@ class MainActivity : Activity() {
 
     /** Bottom navigation always returns to the chosen section's main page. */
     private fun openTabHome(i: Int) {
-        (labelsView?.parent as? FrameLayout)?.removeView(labelsView)
-        labelsView = null
-        labelsOpen = false
+        if (labelsOpen && !closeHomeSettings()) return
         if (::homeLayoutCard.isInitialized) homeLayoutCard.reload()
         if (i == TAB_BAND) bandHub.open(0)
         if (i == TAB_TODO) todoLists.home()
@@ -194,12 +263,13 @@ class MainActivity : Activity() {
     }
 
     override fun onBackPressed() {
-        if (labelsOpen) { (labelsView?.parent as? FrameLayout)?.removeView(labelsView); labelsView = null; labelsOpen = false; homeLayoutCard.reload(); return }
+        if (labelsOpen) { closeHomeSettings(); return }
         if (tab == TAB_TODO && todoLists.back()) return
         if (settingsVisible) select(TAB_BAND) else if (tab == TAB_BAND && bandHub.back()) return else if (tab != TAB_BAND) select(TAB_BAND) else super.onBackPressed()
     }
 
     private fun select(i: Int) {
+        if (labelsOpen && !closeHomeSettings()) return
         settingsVisible = false
         if (resumed && tab == TAB_TODO && i != TAB_TODO) todoLists.hide()
         val enteringTodo = tab != TAB_TODO && i == TAB_TODO
@@ -228,11 +298,23 @@ class MainActivity : Activity() {
 
     private var labelsView: View? = null
     private var labelsOpen = false
+    private var homeSettings: HomeSettings? = null
+
+    private fun closeHomeSettings(): Boolean {
+        return leaveHomeSettings({ homeSettings?.saveOnExit() != false }) {
+            labelsOpen = false
+            (labelsView?.parent as? FrameLayout)?.removeView(labelsView)
+            labelsView = null
+            homeSettings = null
+            homeLayoutCard.reload()
+        }
+    }
 
     /** Configure cloud credentials and assign a scene to each fixed band command. */
     private fun showLabels() {
-        fun close() { labelsOpen = false; (labelsView?.parent as? FrameLayout)?.removeView(labelsView); labelsView = null; homeLayoutCard.reload() }
-        val screen = HomeSettings(this, ui, ::close) { close(); recreate() }.build()
+        val settingsScreen = HomeSettings(this, ui) { closeHomeSettings() }
+        homeSettings = settingsScreen
+        val screen = settingsScreen.build()
         screen.setBackgroundColor(ui.color(R.color.background))
         (screens[0].parent as FrameLayout).addView(screen, FrameLayout.LayoutParams(-1, -1))
         labelsView = screen; labelsOpen = true
@@ -250,7 +332,6 @@ class MainActivity : Activity() {
         if (requestCode == MapTab.PICK && resultCode == RESULT_OK) data?.data?.let { mapTab.onPicked(it) }
         if (requestCode == MusicTab.PICK && resultCode == RESULT_OK) data?.let { d -> musicTab.onPicked(d.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(d.data)) }
         if (requestCode == MusicTab.PICK_FOLDER && resultCode == RESULT_OK) data?.data?.let { musicTab.onFolderPicked(it) }
-        if (requestCode == BandAppsCard.PICK_F3X && resultCode == RESULT_OK) data?.data?.let { bandHub.onAppPicked(it) }
         if (requestCode == FirmwareCard.PICK && resultCode == RESULT_OK) data?.data?.let { settings.onFirmwarePicked(it) }
     }
     override fun onResume() {
@@ -261,6 +342,7 @@ class MainActivity : Activity() {
         receiptHandler.post(receiptRefresh)
     }
     override fun onPause() {
+        if (labelsOpen) homeSettings?.saveOnExit()
         receiptHandler.removeCallbacks(receiptRefresh)
         if (tab == TAB_TODO) todoLists.hide()
         resumed = false

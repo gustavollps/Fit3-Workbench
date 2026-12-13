@@ -88,6 +88,12 @@ class PhotoFrameTest {
         fun jpeg(n: Int) = ByteArray(n).apply { this[0] = 0xff.toByte(); this[1] = 0xd8.toByte(); this[n-2] = 0xff.toByte(); this[n-1] = 0xd9.toByte() }
         val out = PhotoFrame.boundedJpeg { q -> attempted += q; jpeg(if (q == 75) PhotoFrame.JPEG_MAX_BYTES + 1 else 32) }
         assertEquals(listOf(75, 65), attempted); assertEquals(32, out.size)
+        val chosen = mutableListOf<Int>()
+        PhotoFrame.boundedJpeg(100) { q -> chosen += q; jpeg(if (q > 85) PhotoFrame.JPEG_MAX_BYTES + 1 else 32) }
+        assertEquals(listOf(100, 90, 80), chosen)
+        val low = mutableListOf<Int>()
+        PhotoFrame.boundedJpeg(5) { q -> low += q; jpeg(if (q > 0) PhotoFrame.JPEG_MAX_BYTES + 1 else 32) }
+        assertEquals(listOf(5, 0), low)
         assertThrows(IllegalArgumentException::class.java) { PhotoFrame.boundedJpeg { jpeg(PhotoFrame.JPEG_MAX_BYTES + 1) } }
         assertThrows(IllegalArgumentException::class.java) { PhotoFrame.boundedJpeg { byteArrayOf(1, 2, 3, 4) } }
         assertThrows(IllegalArgumentException::class.java) { PhotoFrame.encodeJpeg(1, 0, 1, 1, IntArray(256), jpeg(PhotoFrame.JPEG_MAX_BYTES + 1)) }
@@ -100,9 +106,22 @@ class PhotoFrameTest {
         assertEquals(8, PhotoFrame.status(9, PhotoFrame.Code.SAME)[5].toInt())     // watch/photofile.h PF_SAME
         assertEquals(7, PhotoFrame.status(9, PhotoFrame.Code.NOT_NEW)[5].toInt())     // watch/photofile.h PF_E_NOT_NEW
         assertEquals(1, PhotoFrame.nextSeq(255)); assertEquals(1, PhotoFrame.nextSeq(0))
+        val messageTime = 1_797_135_662_000L
+        val wa = PhotoFrame.whatsAppStatus(9, PhotoFrame.Code.NO_PHOTO, 4, 6, messageTime)
+        assertEquals("/user/waphotost.bin", PhotoFrame.WHATSAPP_STATUS_PATH)
+        assertEquals(16, wa.size)
+        assertArrayEquals(PhotoFrame.status(9, PhotoFrame.Code.NO_PHOTO, 4, 6), wa.copyOfRange(0, 8))
+        assertEquals(messageTime, ByteBuffer.wrap(wa).order(ByteOrder.LITTLE_ENDIAN).getLong(8))
+        assertThrows(IllegalArgumentException::class.java) { PhotoFrame.whatsAppStatus(9, PhotoFrame.Code.OK, 0, 0, 0) }
     }
 
     @Test fun replyTextIsExact() {
+        assertEquals(1_797_135_662_000L, Notifications.whatsAppPhotoTime("WA PHOTO 1797135662000"))
+        assertEquals(Notifications.WhatsAppPhotoRequest(123, 0x12345678, 0xabcdef01), Notifications.whatsAppPhotoRequest("WA PHOTO 123 12345678 abcdef01"))
+        assertNull(Notifications.whatsAppPhotoRequest("WA PHOTO 123 12345678 zbcdef01"))
+        assertNull(Notifications.whatsAppPhotoTime("WA PHOTO 0")); assertNull(Notifications.whatsAppPhotoTime("WA PHOTO -1"))
+        assertNull(Notifications.whatsAppPhotoTime("WA PHOTO 1 2")); assertNull(Notifications.whatsAppPhotoTime("WA PHOTO 9223372036854775808"))
+        assertNull(Notifications.whatsAppPhotoTime("WA PHOTO ")); assertNull(Notifications.whatsAppPhotoTime("WA PHOTO 1\n"))
         assertTrue(Notifications.isPhoto("PHOTO")); assertFalse(Notifications.isPhoto("photo")); assertFalse(Notifications.isPhoto("PHOTO "))
         assertTrue(Notifications.isPhotoNew("PHOTO NEW")); assertFalse(Notifications.isPhoto("PHOTO NEW")); assertFalse(Notifications.isPhotoNew("PHOTO"))
         assertTrue(Notifications.isPhoto("PHOTO 0")); assertTrue(Notifications.isPhoto("PHOTO 2")); assertFalse(Notifications.isPhoto("PHOTO 3")); assertFalse(Notifications.isPhoto("PHOTO 12")); assertFalse(Notifications.isPhoto("PHOTO NEW 1"))

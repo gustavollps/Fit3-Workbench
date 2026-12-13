@@ -28,6 +28,7 @@ parser.add_argument("--opus-bench-out", type=Path, default=Path("build/watch/opu
 parser.add_argument("--flag-arm-out", type=Path, default=Path("build/watch/flag_arm.f3x"))
 parser.add_argument("--gps-pin-check-out", type=Path, default=Path("build/watch/gps_pin_check.f3x"))
 parser.add_argument("--photo-out", type=Path, default=Path("build/watch/photo_app.f3x"))
+parser.add_argument("--whatsapp-viewer-out", type=Path, default=Path("build/watch/whatsapp_viewer.f3x"))
 parser.add_argument("--music-out", type=Path, default=Path("build/watch/music_app.f3x"))
 parser.add_argument("--sets-out", type=Path, default=Path("build/watch/sets_timer.f3x"))
 # Optional targeted builds use the same recipes and icons as a full bundle build.
@@ -38,7 +39,7 @@ APP_OUTPUTS = {
     "notice_dump": "notice_dump_out", "shortcuts": "shortcuts_out", "gps_pin_test": "gps_pin_test_out",
     "tick_test": "tick_test_out", "tick_fault": "tick_fault_out", "flag_probe": "flag_probe_out",
     "list_probe": "list_probe_out", "space_probe": "space_probe_out", "flag_arm": "flag_arm_out",
-    "gps_pin_check": "gps_pin_check_out", "photo_app": "photo_out", "music_app": "music_out", "opus_bench": "opus_bench_out",
+    "gps_pin_check": "gps_pin_check_out", "photo_app": "photo_out", "whatsapp_viewer": "whatsapp_viewer_out", "music_app": "music_out", "opus_bench": "opus_bench_out",
 }
 parser.add_argument("--only", choices=APP_OUTPUTS, help="build only this app (use the bundle filename stem)")
 parser.add_argument("--single-out", type=Path, help="output path for --only")
@@ -261,7 +262,7 @@ if not args.only or args.only == "flag_probe":
     flag_probe = Path(__file__).resolve().parent / "flag_probe.c"
     subprocess.run(["python3", "-I", str(builder), str(flag_probe), str(args.flag_probe_out.resolve()), "--icon", str(icon)], check=True)
     subprocess.run(["python3", "-I", str(builder), "--check", str(args.flag_probe_out.resolve())], check=True)
-# List probe (diagnostic, read-only): a list with three lines and a lens.
+# List probe (diagnostic, read-only, removed research doc, see git history): a list with three lines and a lens.
 if not args.only or args.only == "list_probe":
     icon = args.list_probe_out.resolve().with_suffix(".png")
     d = IconDraw()
@@ -333,6 +334,18 @@ if not args.only or args.only == "photo_app":
     photo = Path(__file__).resolve().parent / "photo_app.c"
     subprocess.run(["python3", "-I", str(builder), str(photo), str(args.photo_out.resolve()), "--name", "Photo", "--icon", str(icon)], check=True)
     subprocess.run(["python3", "-I", str(builder), "--check", str(args.photo_out.resolve())], check=True)
+# Exploratory WhatsApp notice list; does not guess a photo for a selected notice.
+if not args.only or args.only == "whatsapp_viewer":
+    icon = args.whatsapp_viewer_out.resolve().with_suffix(".png")
+    d = IconDraw()
+    d.ellipse((0, 0, 63, 63), fill=(30, 145, 85))
+    d.rounded_rectangle((10, 15, 53, 47), radius=6, fill=(255, 255, 255))
+    d.ellipse((18, 22, 27, 31), fill=(30, 145, 85))
+    d.line((18, 40, 29, 30, 37, 36, 44, 28), fill=(30, 145, 85), width=4)
+    d.save(icon)
+    src = Path(__file__).resolve().parent / "whatsapp_viewer.c"
+    subprocess.run(["python3", "-I", str(builder), str(src), str(args.whatsapp_viewer_out.resolve()), "--name", "WhatsApp viewer", "--icon", str(icon)], check=True)
+    subprocess.run(["python3", "-I", str(builder), "--check", str(args.whatsapp_viewer_out.resolve())], check=True)
 # Music (docs/music-app.md): headphones with a note, on violet.
 if not args.only or args.only == "music_app":
     icon = args.music_out.resolve().with_suffix(".png")

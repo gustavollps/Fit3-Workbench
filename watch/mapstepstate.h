@@ -6,13 +6,13 @@
 #ifndef FIT3_MAPSTEPSTATE_H
 #define FIT3_MAPSTEPSTATE_H
 #include "mapoffline.h"
-#define MS_N 15u
+#define MS_N 16u
 #define MS_BYTES (MS_N * 4u + 4u)
 #define MS_MAGIC 0x3254534du                  /* "MST2" */
 #define MS_FN static __attribute__((unused))
 /* pace_local: the band's own mode/pace stands instead of the phone's; pace_view: the time mode is shown as min:sec per km */
-typedef struct { md_u32 magic, key; MoTrack t; MoSteps s; md_u32 stride, mode, speed, pace_s, pace_local, pace_view, tick; } MsState;
-#define MS_BODY (sizeof(MsState) - 8u)            /* t .. tick */
+typedef struct { md_u32 magic, key; MoTrack t; MoSteps s; md_u32 stride, mode, speed, pace_s, pace_local, pace_view, tick, lap; } MsState;
+#define MS_BODY (sizeof(MsState) - 8u)            /* t .. lap */
 MS_FN void ms_put(md_u8 *b, md_u32 v) { b[0]=v; b[1]=v>>8; b[2]=v>>16; b[3]=v>>24; }
 MS_FN md_u32 ms_hash_byte(md_u32 h, md_u32 v) { return (h ^ v) * 16777619u; }
 /* Key the actual route and geographic origin, not only dimensions or length. */
@@ -38,6 +38,6 @@ MS_FN int ms_unpack(const md_u8 *b, md_u32 key, md_u32 total, MsState *s) {
     return s->magic==MS_MAGIC && s->key==key && mf_u32(b+4u*MS_N)==ms_checksum(b) &&
         s->stride>=20u && s->stride<=200u && total && s->t.distance16<=total && s->t.rem<36000u && s->t.playing<=1u &&
         s->s.valid<=1u && s->s.rem<100u && s->mode<=1u && s->speed<=MO_MAX_SPEED && s->pace_s<=7200u &&
-        s->pace_local<=1u && s->pace_view<=1u && !(s->t.playing && s->t.distance16==total);
+        s->pace_local<=1u && s->pace_view<=1u && s->lap>=1u && s->lap<=9999u && !(s->t.playing && s->t.distance16==total);
 }
 #endif

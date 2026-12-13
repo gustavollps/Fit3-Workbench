@@ -8,12 +8,18 @@ test:
 	../build/watch/control_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/sets_test tests/sets_test.c
 	../build/watch/sets_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -Wno-unused-function -o ../build/watch/setsresident_test tests/setsresident_test.c
+	../build/watch/setsresident_test
 	$(CC) -std=c99 -D_GNU_SOURCE -Wall -Wextra -Werror -o ../build/watch/level_test tests/level_test.c -lm
 	../build/watch/level_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/notice_test tests/notice_test.c
 	../build/watch/notice_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/noticedump_test tests/noticedump_test.c
 	../build/watch/noticedump_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/whatsapp_notices_test tests/whatsapp_notices_test.c
+	../build/watch/whatsapp_notices_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/wa_handoff_test tests/wa_handoff_test.c
+	../build/watch/wa_handoff_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/gpspintest_test tests/gpspintest_test.c
 	../build/watch/gpspintest_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/ticktest_test tests/ticktest_test.c
@@ -29,6 +35,8 @@ test:
 	python3 -I gps_pin/mkpredh.py --check
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/todo_test tests/todo_test.c
 	../build/watch/todo_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/mapprojection_test tests/mapprojection_test.c
+	../build/watch/mapprojection_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/mapdraw_test tests/mapdraw_test.c
 	../build/watch/mapdraw_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/btaudio_test tests/btaudio_test.c
@@ -52,6 +60,10 @@ test:
 	../build/watch/mapcfg_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/mapoffline_test tests/mapoffline_test.c
 	../build/watch/mapoffline_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/mapalert_test tests/mapalert_test.c
+	../build/watch/mapalert_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/mapresident_test tests/mapresident_test.c
+	../build/watch/mapresident_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/mapgps_test tests/mapgps_test.c
 	../build/watch/mapgps_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/maproute_test tests/maproute_test.c

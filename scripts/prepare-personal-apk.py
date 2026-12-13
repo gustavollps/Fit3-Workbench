@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HOSTS = ("us", "eu", "cn", "in", "us-e", "eu-w")
 SCENE_KEYS = ("KITCHEN_LIGHTS", "LIVING_ROOM_LIGHTS", "BUG_TRAP", "PORCH_LIGHTS", "POOL_LIGHTS", "OFFICE_LIGHTS", "BEDROOM_LIGHTS")
+OPTIONAL_SCENE_KEYS = ("ALL_OFF",)
 ASSET = "fit3_tuya_cloud.json"
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 CREDENTIAL = re.compile(r"[A-Za-z0-9_-]{8,128}")
@@ -32,17 +33,19 @@ def validate(data):
         raise ValueError("region must be one of " + ", ".join(HOSTS))
     if not _text(data.get("access_id"), CREDENTIAL) or not _text(data.get("access_secret"), CREDENTIAL):
         raise ValueError("access_id/access_secret missing or malformed")
-    scenes = data.get("scenes")
-    if not isinstance(scenes, dict) or set(scenes) != set(SCENE_KEYS):
-        raise ValueError("scenes must contain exactly " + ", ".join(SCENE_KEYS))
+    scenes = data.get("scenes")  # a "devices" field (old direct relay control) is ignored
+    if not isinstance(scenes, dict) or not set(SCENE_KEYS) <= set(scenes) or not set(scenes) <= set(SCENE_KEYS + OPTIONAL_SCENE_KEYS):
+        raise ValueError("scenes must contain " + ", ".join(SCENE_KEYS) + "; ALL_OFF is optional")
     clean = {"region": data["region"], "access_id": data["access_id"], "access_secret": data["access_secret"], "scenes": {}}
-    for key in SCENE_KEYS:
+    for key in SCENE_KEYS + OPTIONAL_SCENE_KEYS:
+        if key not in scenes:
+            continue
         scene = scenes[key]
         if not (isinstance(scene, dict) and _text(scene.get("home_id"), ID) and _text(scene.get("scene_id"), ID)
                 and _text(scene.get("actions_sha256"), SHA256) and _text(scene.get("name"))):
             raise ValueError("scene " + key + " needs home_id, scene_id, actions_sha256 (lowercase sha256) and name")
         clean["scenes"][key] = {name: scene[name] for name in ("home_id", "scene_id", "actions_sha256", "name")}
-    if len({(c["home_id"], c["scene_id"]) for c in clean["scenes"].values()}) != len(SCENE_KEYS):
+    if len({(c["home_id"], c["scene_id"]) for c in clean["scenes"].values()}) != len(clean["scenes"]):
         raise ValueError("controls must not map to the same scene")
     return clean
 

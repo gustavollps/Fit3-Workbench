@@ -18,12 +18,15 @@ interface CloudStore {
 
 /**
  * Tuya cloud config is AES-GCM encrypted with a non-exportable Android Keystore key; command names and the
- * revision are plaintext.
+ * revision are plaintext. Settings from the old HTTPS-gateway app (url/token/keys/iv) are migrated once:
+ * names are kept, the URL, bearer token and its Keystore key are deleted.
  */
 class SettingsStore(private val context: Context) : CloudStore {
     companion object {
         private const val ALIAS = "tuya-cloud"
+        private const val OLD_ALIAS = "backend-token"
         private val AAD = "fit3-tuya-cloud-v1".toByteArray(Charsets.UTF_8)
+        val GATEWAY_FIELDS = listOf("url", "token", "iv", "keys")
     }
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private fun key(): SecretKey {
@@ -35,12 +38,25 @@ class SettingsStore(private val context: Context) : CloudStore {
     }
     private fun newRevision() = java.util.UUID.randomUUID().toString()
 
+    @Synchronized private fun migrateGateway() {
+        val snapshot = prefs.all
+        if (GATEWAY_FIELDS.none { snapshot.containsKey(it) }) return
+        val labels = Settings.labelsFromGateway(snapshot["keys"] as? String, snapshot["labels"] as? String)
+        WorkAdmission.cancel(context)
+        val edit = prefs.edit()
+        GATEWAY_FIELDS.forEach { edit.remove(it) }
+        check(edit.putString("labels", labels.joinToString(",")).putString("revision", newRevision()).commit())
+        runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(OLD_ALIAS) }
+    }
+
     /** Stored command names (defaults when none are saved). Independent of the cloud config. */
     @Synchronized fun labels(): List<String> {
-        return runCatching { prefs.getString("labels", null)!!.split(',').also { Settings.validateLabels(it) } }.getOrDefault(Settings.defaultLabels)
+        migrateGateway()
+        return runCatching { Settings.withAllOff(prefs.getString("labels", null)!!.split(',')).also { Settings.validateLabels(it) } }.getOrDefault(Settings.defaultLabels)
     }
 
     @Synchronized override fun loadCloud(): CloudConfig? = runCatching {
+        migrateGateway()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, Base64.decode(prefs.getString("cloud_iv", null)!!, Base64.NO_WRAP)))
             updateAAD(AAD)
@@ -51,6 +67,7 @@ class SettingsStore(private val context: Context) : CloudStore {
     @Synchronized override fun saveCloud(cloud: CloudConfig) {
         cloud.validate()
         TokenCache.shared.invalidate()
+        migrateGateway()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()); updateAAD(AAD) }
         val encrypted = cipher.doFinal(cloud.toJson().toByteArray(Charsets.UTF_8))
         WorkAdmission.cancel(context)
@@ -59,8 +76,26 @@ class SettingsStore(private val context: Context) : CloudStore {
             .putString("cloud_iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP)).commit())
     }
 
+    @Synchronized fun homeId(): String? {
+        if (!prefs.contains("home_id")) return null
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, Base64.decode(prefs.getString("home_id_iv", null)!!, Base64.NO_WRAP)))
+            updateAAD(AAD)
+        }
+        return String(cipher.doFinal(Base64.decode(prefs.getString("home_id", null)!!, Base64.NO_WRAP)), Charsets.UTF_8)
+    }
+
+    @Synchronized fun saveHomeId(value: String) {
+        require(value.isEmpty() || value.matches(Regex("[A-Za-z0-9_-]{1,128}")))
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()); updateAAD(AAD) }
+        val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        check(prefs.edit().putString("home_id", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .putString("home_id_iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP)).commit())
+    }
+
     @Synchronized fun saveLabels(labels: List<String>) {
         Settings.validateLabels(labels)
+        migrateGateway()
         WorkAdmission.cancel(context)
         check(prefs.edit().putString("revision", newRevision()).putString("labels", labels.joinToString(",")).commit())
     }

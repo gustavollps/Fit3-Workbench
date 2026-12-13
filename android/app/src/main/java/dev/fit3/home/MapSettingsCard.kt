@@ -113,11 +113,63 @@ class MapSettingsCard(private val act: Activity, private val ui: Ui) {
             isChecked = store.musicRouteOnly
             setOnCheckedChangeListener { _, on -> if (!updating) { store.musicRouteOnly = on; settingsChanged() } }
         }
+        // One list: off, every N percent, every N metres (pct, metres); metres win on the band when set.
+        val alertChoices = MapCfg.ALERT_CHOICES.map { it to 0 } + MapCfg.ALERT_M_CHOICES.map { MapCfg.DEFAULT_ALERT_PCT to it }
+        fun alertText(p: Int, m: Int) = when {
+            m >= 1000 && m % 1000 == 0 -> act.getString(R.string.map_cfg_alert_km, m / 1000)
+            m > 0 -> act.getString(R.string.map_cfg_alert_m, m)
+            p == 0 -> act.getString(R.string.map_cfg_alert_off)
+            else -> act.getString(R.string.map_cfg_alert_pct, p)
+        }
+        fun alertIndex() = (if (store.alertM != 0) alertChoices.indexOfFirst { it.second == store.alertM } else alertChoices.indexOfFirst { it.second == 0 && it.first == store.alertPct }).coerceAtLeast(0)
+        val alertEvery = ui.selector(act.getString(R.string.map_cfg_alert_every), alertChoices.map { alertText(it.first, it.second) }, { alertIndex() }) {
+            val (p, m) = alertChoices[it]
+            if (m == 0) store.alertPct = p
+            if (store.alertM != m) store.alertM = m
+            settingsChanged()
+        }
+        val alertTimeLabel = ui.text("", 15f, ui.accentText, bold = true)
+        val alertTime = SeekBar(act).apply {
+            max = MapCfg.MAX_ALERT_S - MapCfg.MIN_ALERT_S; progress = store.alertS - MapCfg.MIN_ALERT_S
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                    val s = value + MapCfg.MIN_ALERT_S
+                    alertTimeLabel.text = act.getString(R.string.map_cfg_alert_time_value, s)
+                    bar?.contentDescription = act.getString(R.string.map_cfg_control_value, act.getString(R.string.map_cfg_alert_time), alertTimeLabel.text)
+                    if (fromUser) { store.alertS = s; settingsChanged() }
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        }
+        alertTimeLabel.text = act.getString(R.string.map_cfg_alert_time_value, store.alertS)
+        alertTime.contentDescription = act.getString(R.string.map_cfg_control_value, act.getString(R.string.map_cfg_alert_time), alertTimeLabel.text)
+        val alertVibrate = Switch(act).apply {
+            text = act.getString(R.string.map_cfg_alert_vibrate); textSize = 15f; setTextColor(ui.color(R.color.text))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(16) }
+            isChecked = store.alertVibrate
+            setOnCheckedChangeListener { _, on -> if (!updating) { store.alertVibrate = on; settingsChanged() } }
+        }
+        val repeatLaps = Switch(act).apply {
+            text = act.getString(R.string.map_cfg_repeat_laps); textSize = 15f; setTextColor(ui.color(R.color.text))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(16) }
+            isChecked = store.repeatLaps
+            setOnCheckedChangeListener { _, on -> if (!updating) { store.repeatLaps = on; settingsChanged() } }
+        }
+        val alertSettings = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(ui.text(act.getString(R.string.map_cfg_alert_every), 15f).apply { setPadding(0, ui.dp(14), 0, 0) })
+            addView(alertEvery)
+            addView(sliderSection(R.string.map_cfg_alert_time, alertTimeLabel, alertTime))
+            addView(alertVibrate)
+            addView(repeatLaps)
+            addView(ui.muted(act.getString(R.string.map_cfg_alert_hint)))
+        }
         val details = ui.sectionCollapsible(act.getString(R.string.map_cfg_title),
             ui.muted(act.getString(R.string.map_cfg_section_hint)).apply { setPadding(0, ui.dp(14), 0, ui.dp(12)) },
             ui.body(act.getString(R.string.map_cfg_keep)), timeout,
             musicRouteOnly, ui.muted(act.getString(R.string.map_cfg_music_route_only_hint)),
-            mode, stepSettings, timeSettings, ui.row(cfgSend, gravity = android.view.Gravity.START), cfgStatus)
+            mode, stepSettings, timeSettings, alertSettings, ui.row(cfgSend, gravity = android.view.Gravity.START), cfgStatus)
         updateControls = {
             updating = true
             timeout.text = timeoutText(store.screenTimeoutS) + "  ▾"
@@ -126,6 +178,11 @@ class MapSettingsCard(private val act: Activity, private val ui: Ui) {
             strideLabel.text = act.getString(R.string.map_cfg_stride_value, store.offlineStrideCm)
             mode.isChecked = store.offlineMode == MapCfg.MODE_STEPS
             musicRouteOnly.isChecked = store.musicRouteOnly
+            alertEvery.text = alertText(store.alertPct, store.alertM) + "  ▾"
+            alertTime.progress = store.alertS - MapCfg.MIN_ALERT_S
+            alertTimeLabel.text = act.getString(R.string.map_cfg_alert_time_value, store.alertS)
+            alertVibrate.isChecked = store.alertVibrate
+            repeatLaps.isChecked = store.repeatLaps
             updating = false
         }
         details.onExpand = { if (MapJob.phase == MapJob.Phase.IDLE && !SyncRunner.isRunning()) { cfgNote = ""; MapJob.sendConfig(act, readOnly = true) } }
@@ -142,7 +199,7 @@ class MapSettingsCard(private val act: Activity, private val ui: Ui) {
             if (conflict != 0) {
                 seenCfgRevision = MapJob.cfgRevision
                 val field = when (conflict) {
-                    1 -> "screen timeout"; 2 -> "speed or pace"; 4 -> "movement mode"; 8 -> "stride"; else -> "music behavior"
+                    1 -> "screen timeout"; 2 -> "speed or pace"; 4 -> "movement mode"; 8 -> "stride"; 32 -> "alert share of the route"; 64 -> "alert time"; 128 -> "alert vibration"; 256 -> "lap repeat"; 512 -> "alert distance"; else -> "music behavior"
                 }
                 android.app.AlertDialog.Builder(act).setTitle("Choose $field")
                     .setMessage("This setting changed on both the band and the phone. Which value should be kept?")

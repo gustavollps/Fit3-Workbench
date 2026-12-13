@@ -32,8 +32,8 @@ class HomeLayoutCard(private val act: Activity, private val ui: Ui, private val 
         }
         fun labels(context: Context): Map<Int, String> {
             return HomeSceneRegistry(context).entries().filter { it.command != 0 }.associate {
-                it.command to (HomeLayoutModel.iconNames[it.icon] + if (it.number > 1) " ${it.number}" else "")
-            } + (8 to "All off")
+                it.command to HomeSceneRegistry(context).display(it)
+            }
         }
     }
     private val registry = HomeSceneRegistry(act)
@@ -96,7 +96,7 @@ class HomeLayoutCard(private val act: Activity, private val ui: Ui, private val 
                 if (cell == HomeLayoutModel.empty) {
                     button.addView(ui.text("＋", 22f)); button.contentDescription = "Add button"
                 } else {
-                    val number = registry.entries().firstOrNull { it.command == cell.command }?.number?.takeIf { it > 1 } ?: 0
+                    val number = registry.entries().firstOrNull { it.command == cell.command && registry.customName(it.command) == null && it.icon != HomeLayoutModel.GENERIC }?.number?.takeIf { it > 1 } ?: 0
                     button.addView(sceneIcon(act, ui, cell.icon, number), LinearLayout.LayoutParams(ui.dp(40), ui.dp(33)))
                     button.addView(ui.text(labels[cell.command] ?: "", 9f).apply { gravity = Gravity.CENTER; maxLines = 1 })
                     button.contentDescription = "Edit ${labels[cell.command]}, position ${index + 1}"
@@ -142,15 +142,14 @@ class HomeLayoutCard(private val act: Activity, private val ui: Ui, private val 
         }
         val entries = registry.entries()
         HomeLayoutModel.iconNames.forEachIndexed { icon, name ->
-            if (icon == 7 && 8 !in used) row(icon, name) { change(HomeLayoutModel.Cell(8, icon)) }
             entries.filter { it.icon == icon && (it.command == 0 || it.command !in used) }.forEach { entry ->
                 val number = entry.number.takeIf { it > 1 } ?: 0
-                row(icon, name + if (number > 0) " $number" else "", number) {
+                row(icon, registry.display(entry), if (registry.customName(entry.command) != null || icon == HomeLayoutModel.GENERIC) 0 else number) {
                     val selected = if (entry.command == 0) registry.forButton(icon, cells) else entry
                     if (selected == null) unavailable() else change(HomeLayoutModel.Cell(selected.command, icon))
                 }
             }
-            if (icon != 7 && entries.any { it.icon == icon && it.command in used }) {
+            if (entries.any { it.icon == icon && it.command in used }) {
                 row(icon, "Add another $name") {
                     val entry = registry.add(icon)
                     if (entry == null) unavailable() else change(HomeLayoutModel.Cell(entry.command, icon))
@@ -172,7 +171,7 @@ class HomeLayoutCard(private val act: Activity, private val ui: Ui, private val 
         if (SyncRunner.isRunning() || MapJob.phase == MapJob.Phase.SENDING || PosProbeJob.running || BandLink.busyForRequests) {
             ui.setStatus(status, BandLink.busyText(act.getString(R.string.map_send_busy)), true); return
         }
-        val bytes = HomeLayoutModel.encodeBand(cells, registry.entries().associate { it.command to it.number })
+        val bytes = HomeLayoutModel.encodeBand(cells, registry.entries().associate { it.command to it.number }, registry.generic(), registry.names())
         if (!BandUiJobs.begin("Home controls", if (write) "Saving buttons…" else "Reading buttons…")) return
         try { Execution.worker.execute {
             val result = runCatching { BandLink.use(act.applicationContext, who = "Home controls") { files ->
@@ -180,18 +179,21 @@ class HomeLayoutCard(private val act: Activity, private val ui: Ui, private val 
                     files.write(HomeLayoutModel.PATH, bytes, BandLink.rangeCallback(0, 50))
                     check(files.read(HomeLayoutModel.PATH, HomeLayoutModel.BAND_SIZE, BandLink.rangeCallback(50, 100))?.contentEquals(bytes) == true) { "Read-back did not match; save again." }
                     null
-                } else files.read(HomeLayoutModel.PATH, HomeLayoutModel.BAND_SIZE, BandLink.rangeCallback(0, 100))?.let(HomeLayoutModel::decode)
+                } else files.read(HomeLayoutModel.PATH, HomeLayoutModel.BAND_SIZE, BandLink.rangeCallback(0, 100))
             } }
             act.runOnUiThread {
                 result.onSuccess { loaded ->
                     if (!write) {
-                        val next = loaded ?: HomeLayoutModel.default
-                        val reconciled = runCatching { registry.reconcile(next) }
+                        val reconciled = runCatching {
+                            val next = loaded?.let(HomeLayoutModel::decode) ?: HomeLayoutModel.default
+                            registry.reconcile(next, loaded?.let { HomeLayoutModel.decodeGeneric(it, next) } ?: emptyMap(), loaded?.let { HomeLayoutModel.decodeNames(it, next) } ?: emptyMap())
+                            next
+                        }
                         if (reconciled.isFailure) {
                             BandUiJobs.finish(reconciled.exceptionOrNull()?.message ?: "Could not read these buttons.", true)
                             return@onSuccess
                         }
-                        cells = next
+                        cells = reconciled.getOrThrow()
                     }
                     if (write) registry.bandSaved(cells)
                     dirty = false; remember()

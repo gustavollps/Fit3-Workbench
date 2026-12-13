@@ -11,7 +11,7 @@ import android.widget.LinearLayout
  * The Band tab (the app's start screen) owns its sub-screens so editing a draft never sends it to the band. Opening it sends nothing to the band;
  * the only read is the current watch face picture ([BandFace]), fetched in the background when none is cached or the cache is a day old and the band link is free.
  */
-class BandHubScreen(private val act: Activity, private val ui: Ui, private val onSettings: () -> Unit) {
+class BandHubScreen(private val act: Activity, private val ui: Ui, private val onSettings: () -> Unit, private val onHelp: () -> Unit) {
     private val root = ui.column()
     private val tiles = TilesCard(act, ui)
     private val shortcuts = ShortcutsCard(act, ui)
@@ -19,7 +19,6 @@ class BandHubScreen(private val act: Activity, private val ui: Ui, private val o
     private var page = 0
     private var faceImage: ImageView? = null
 
-    fun onAppPicked(uri: android.net.Uri) = apps.onPicked(uri)
     fun build(): View { show(0); return root }
     fun savePage(): Int = page
     fun restorePage(saved: Int) { show(saved.coerceIn(0, 3)) }
@@ -45,12 +44,22 @@ class BandHubScreen(private val act: Activity, private val ui: Ui, private val o
             apps.onDetail = { name -> title.text = name ?: "Band apps"; subtitle.visibility = if (name == null) View.VISIBLE else View.GONE }
         }
         if (which != 0) col.addView(when (which) { 1 -> tiles.build(); 2 -> shortcuts.build(); else -> apps.build() })
-        root.addView(scroll, LinearLayout.LayoutParams(-1, -1))
+        if (which == 0) {
+            val overlay = FrameLayout(act).apply {
+                addView(scroll, FrameLayout.LayoutParams(-1, -1))
+                addView(ui.centeredGlyph("?", 12f, R.drawable.bg_outline_help) { onHelp() }.apply {
+                    contentDescription = act.getString(R.string.setup_help)
+                }, FrameLayout.LayoutParams(ui.dp(48), ui.dp(48), Gravity.TOP or Gravity.END).apply {
+                    topMargin = ui.dp(16); marginEnd = ui.dp(8)
+                })
+            }
+            root.addView(overlay, LinearLayout.LayoutParams(-1, -1))
+        } else root.addView(scroll, LinearLayout.LayoutParams(-1, -1))
     }
 
     /** Status chip, title, the framed band preview, then the four hub cards (prototype .hero and .grid). */
     private fun hub(): Pair<android.widget.ScrollView, LinearLayout> {
-        val col = ui.column().apply { setPadding(ui.dp(22), ui.dp(28), ui.dp(22), ui.dp(26)) }
+        val col = ui.column().apply { setPadding(ui.dp(22), ui.dp(14), ui.dp(22), ui.dp(26)) }
         val hero = ui.column().apply { gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, ui.dp(8), 0, ui.dp(14)) }
         val count = BandUiJobs.appTable?.count { it?.name != null }
         if (count != null) hero.addView(ui.chip(act.getString(R.string.band_read, count)))
@@ -76,7 +85,16 @@ class BandHubScreen(private val act: Activity, private val ui: Ui, private val o
                 isClickable = true; setOnClickListener { openWearable() }
             }
             hero.addView(wrapper)
-            hero.addView(ui.secondary("↻  Refresh", { refreshFace(manual = true) }))
+            hero.addView(LinearLayout(act).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_outline_pill)
+                // Balance the glyph's built-in side bearings against the label's visible edge.
+                setPadding(ui.dp(13), 0, ui.dp(19), 0)
+                addView(ui.centeredGlyph("↻", 32f, android.R.color.transparent) {}.apply { isClickable = false; minWidth = 0; minimumWidth = 0; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, LinearLayout.LayoutParams(ui.dp(32), -1))
+                addView(ui.text(act.getString(R.string.band_refresh), 15f).apply { setPadding(ui.dp(8), 0, 0, 0) })
+                contentDescription = act.getString(R.string.band_refresh_description)
+                setOnClickListener { refreshFace(manual = true) }
+            }, LinearLayout.LayoutParams(-2, ui.dp(48)))
             refreshFace()
         }
         col.addView(hero)

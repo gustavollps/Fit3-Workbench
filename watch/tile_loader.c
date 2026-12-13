@@ -7,3 +7,7 @@
 #ifdef MUSIC_NATIVE
 #include "music_native.c"
 #endif
+
+#ifdef WA_NATIVE
+#include "wa_native.c"
+#endif

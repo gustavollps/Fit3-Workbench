@@ -59,8 +59,7 @@ object BandLink {
         }, work)
         }
 
-    /** Read the same system font as the PC first-flash probe. This checks the file service,
-     * not write permission, firmware compatibility, or whether installation will succeed. */
+    /** Read-only setup-screen probe; does not test writing or firmware compatibility. */
     fun probeSetup(context: Context): Int = use(context, timeoutMs = 180_000, who = "Setup connection check") { files ->
         val bytes = files.read("/nand/system/font/FONT_ROBOTO_22_GBK_en.bin", limit = 8 * 1024 * 1024)
             ?: throw BandFiles.BandException("The band could not open the setup test file.")

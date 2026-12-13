@@ -92,6 +92,19 @@ static int of_packet(OpusFeed *f, const OfIo *io) {
     return (int)k;
 }
 
+/* Skip toward a packet boundary, decoding the final four packets to warm the codec. */
+static int of_seek_packets(OpusFeed *f, const OfIo *io, uint32_t *left, unsigned limit) {
+    while (*left && limit--) {
+        if (*left > 4u) { const uint8_t *pkt; uint32_t len; int r = of_fetch(f, io, &pkt, &len);
+            if (r != 1 || !f->packets_left) return OF_FATAL;
+            f->packets_left--; f->packets_done++; f->skip_left = 0;
+        } else if (of_packet(f, io) < 0) return OF_FATAL;
+        (*left)--;
+    }
+    if (!*left) f->fifo_n = 0;
+    return 0;
+}
+
 /* The engine's frame ring as the feed sees it: `count` slots of `slot` bytes (count a power of two), counters that only ever grow. */
 typedef struct OfRing { uint8_t *base; uint32_t slot, count; volatile uint32_t *wr; const volatile uint32_t *rd; } OfRing;
 /* Decode at most `max_packets` packets while the ring holds fewer than `target` frames (and has room for a whole packet's frames). Returns the number decoded;

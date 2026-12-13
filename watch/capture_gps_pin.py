@@ -31,7 +31,7 @@ GATE_MS = gps_pin.GATE_MINUTES * 60 * 1000            # uptime gate of pin_updat
 ARM_FLAG_ADDR, ARM_MAGIC = gps_pin.ARM_FLAG_ADDR, gps_pin.ARM_MAGIC   # reset-cleared arming flag (watch/armflag.h): the emulator runs no reset copy, so the RAM word starts 0 (= the flash value, disarmed); tests arm it
 LV_HEAP = (0x3c400000, 0x3cc00000)                   # LVGL objects made after boot (screen, face, dot, pin) come from here: inside the real PSRAM span [0x3c000000,0x3cf23820) that pin_update's CHKPTR accepts
 PK = "dev.fit3.home"
-HOME = (PK, "Fit 3 Link", "")
+HOME = (PK, "Fit 3 Companion", "Band link ready (no results)")
 GPS = (PK, "GPS transmitting", "GPS transmitting")
 checks = []
 def check(ok, what):
@@ -93,16 +93,11 @@ def green_pixels(path):
 
 # --- reference: the unpatched image has no pin object
 ref = boot(args.reference, "reference")
-# --- uptime gate: a patched face built and ticked while the clock is below the gate is the unpatched face; the pin appears only once the clock reaches it
-gated = boot(args.package, "gated", clock=0)
-check(len(gated["kids"]) == len(ref["kids"]), "gate closed at boot (0 ms): the patched face has the same %d children as the unpatched one" % len(ref["kids"]))
-for t, nm in ((0, "0 s"), (1000, "1 s"), (5 * 60000, "5 min"), (GATE_MS - 1000, "19:59")):
-    gated["s"].tick = t; p = shoot(gated, "0_gate_closed_%d" % t, [(GPS, [GPS])]); gk = [gated["e"].u32(gated["e"].u32(gated["e"].u32(gated["scr"] + 8)) + 4 * i) for i in range(gated["e"].u32(gated["e"].u32(gated["scr"] + 8) + 4))]
-    check(len(gk) == len(ref["kids"]) and green_pixels(p) < 20 and gated["locks"].count("L") == 0, "uptime %-5s, GPS notice present: no pin object, no green pixels (%d), notice mutex untouched (%d locks)" % (nm, green_pixels(p), gated["locks"].count("L")))
-gated["s"].tick = GATE_MS; p = shoot(gated, "0_gate_opens", [(GPS, [GPS])]); gk = [gated["e"].u32(gated["e"].u32(gated["e"].u32(gated["scr"] + 8)) + 4 * i) for i in range(gated["e"].u32(gated["e"].u32(gated["scr"] + 8) + 4))]
-check(len(gk) == len(ref["kids"]) + 1 and green_pixels(p) > 100 and gated["locks"].count("L") == gated["locks"].count("U") > 0, "uptime 20:00 (gate open), GPS present: one pin created, visible (green px %d)" % green_pixels(p))
-shoot(gated, "0_gate_opens_2", [(GPS, [GPS])]); gk2 = [gated["e"].u32(gated["e"].u32(gated["e"].u32(gated["scr"] + 8)) + 4 * i) for i in range(gated["e"].u32(gated["e"].u32(gated["scr"] + 8) + 4))]
-check(len(gk2) == len(gk), "second tick after the gate opened: still one pin")
+# Armed immediately: the old uptime delay is no longer active.
+early = boot(args.package, "early", clock=0)
+p = shoot(early, "0_early", [(GPS, [GPS])])
+early_kids = [early["e"].u32(early["e"].u32(early["e"].u32(early["scr"] + 8)) + 4 * i) for i in range(early["e"].u32(early["e"].u32(early["scr"] + 8) + 4))]
+check(len(early_kids) == len(ref["kids"]) + 1 and green_pixels(p) > 100 and early["locks"].count("L") == early["locks"].count("U") > 0, "armed at zero uptime: one visible pin and balanced mutex")
 # --- arming flag: a DISARMED band (flag 0 = boot value, or any value but ARM_MAGIC) shows no pin even long past the gate; arming later lets the next update create it; disarming freezes it
 nkids = lambda r: [r["e"].u32(r["e"].u32(r["e"].u32(r["scr"] + 8)) + 4 * i) for i in range(r["e"].u32(r["e"].u32(r["scr"] + 8) + 4))]
 dis = boot(args.package, "disarmed", flag=0)

@@ -30,7 +30,7 @@ def track(title, artist):
 class Capture(Harness):
     def __init__(self):
         virtual = hub_virtual(args, "music_app")
-        virtual.update({"/user/musicaddr.txt": b"AA:BB:CC:DD:EE:FF",
+        virtual.update({"/user/musicaddr.txt": b"B0:38:E2:20:CD:33",
                         "/user/music000.f3sb": track("Alpha", "Artist A"),
                         "/user/music001.f3sb": track("Beta", "Artist B"),
                         "/user/music002.f3sb": track("Gamma", "Artist C")})
@@ -60,6 +60,12 @@ s.settle(12); e.call(0x2c2782a8, app); s.tick += 30; e.call(0x2c28a46c, max_insn
 roots = children(e, app); print("ROOT CHILDREN", len(roots), [labels(o) for o in roots], flush=True)
 assert len(roots) == 6          # Now-playing, Browse, toast scrim, toast, volume and equalizer
 now, browser = roots[0], roots[1]
+# The two invisible seek targets extend one button width toward the center.
+coords = lambda o: tuple(e.i32(o + 0x14 + 4 * k) for k in range(4))
+seek_back, seek_forward = children(e, now)[7:9]
+assert coords(seek_back) == (0, 140, 87, 211), coords(seek_back)
+assert coords(seek_forward) == (168, 140, 255, 211), coords(seek_forward)
+assert all(e.u32(o + 0x24) & (1 << 1) for o in (seek_back, seek_forward))
 def hidden(o): return bool(e.u32(o + 0x24) & 1)
 def pump(n=1):
     for _ in range(n): s.tick += 25; e.call(0x2c28a46c, max_insns=4_000_000_000)

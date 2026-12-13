@@ -113,8 +113,10 @@ class FirmwareFlashService : Service() {
                 batteryOptimizationRemoved = c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName),
                 bandBonded = runCatching { BandLink.bands(c).isNotEmpty() }.getOrDefault(false), linkFree = linkFree,
                 phoneBatteryPercent = if (level >= 0 && scale > 0) level * 100 / scale else 0,
-                phoneCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL,
-                packageValid = true, confirmedVersion = true, confirmedCharger = true, confirmedRisk = true, typedFlash = "FLASH")
+                phoneCharging = (battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0 &&
+                    (status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL),
+                packageValid = true, confirmedVersion = true, confirmedCharger = true, confirmedRisk = true, typedFlash = "FLASH",
+                bandFreeBytes = BandStorageStore.latestSpace(c)?.first?.user?.free)
         }
     }
 
@@ -195,7 +197,7 @@ class FirmwareFlashService : Service() {
                 val info = FirmwarePackage.validate(bytes) { done, total -> update(FirmwareFlash.Stage.VALIDATING, done, total) }
                 if (info.sha256 != sha) throw IllegalStateException("the file hashes to ${info.sha256.take(16)}…, not the ${sha.take(16)}… that was announced: nothing was sent")
                 data = bytes; size = bytes.size; label = info.known?.file ?: "unlisted package"
-                val missing = FirmwareRequirements.missing(phoneInputs(this))
+                val missing = FirmwareRequirements.uploadMissing(phoneInputs(this))
                 if (missing.isNotEmpty()) throw IllegalStateException("not ready: " + missing.joinToString(" "))
                 setVerified(this, null)          // the upload below overwrites the band's OTA file: whatever was verified there before is gone
                 save(FlashOutcome.RUNNING, "checked $label (${info.components} components)", TaskState.RUNNING)
@@ -219,14 +221,14 @@ class FirmwareFlashService : Service() {
                 is FirmwareFlash.Result.Verified -> { outcome = FlashOutcome.VERIFIED; setVerified(this, Verified(sha, size, label, System.currentTimeMillis())); detail = "uploaded and read back identical; nothing is installed (the package waits in ${BandFiles.OTA_PATH})" }
                 is FirmwareFlash.Result.UpdateStarted -> { outcome = FlashOutcome.UPDATE_SENT
                     detail = "update command sent (answer ${result.reply?.let { String(it, Charsets.ISO_8859_1).filter { c -> c.code in 0x20..0x7e } }?.ifEmpty { null } ?: "none: the band restarts first, this is normal"}). The band now restarts and installs: " +
-                        "leave it alone on its charger for at least 10 minutes. Expect the setup screen afterwards." }
+                        "leave it alone on its charger for at least 10 minutes. Expect the setup screen afterwards (docs/firmware-flashing.md section 3 step 8)." }
             }
         } catch (e: FirmwareFlash.Cancelled) { outcome = FlashOutcome.CANCELLED; detail = e.message ?: "stopped"
         } catch (e: Throwable) {
             if (e is VirtualMachineError && e !is OutOfMemoryError) throw e
             outcome = FlashOutcome.FAILED
             val sending = commandStarted
-            detail = (if (e is OutOfMemoryError) "not enough memory to hold the package" else e.message ?: e.javaClass.simpleName) + if (sending) ". The update command may have reached the band: leave it alone on its charger for at least 10 minutes before doing anything."
+            detail = (if (e is OutOfMemoryError) "not enough memory to hold the package" else e.message ?: e.javaClass.simpleName) + if (sending) ". The update command may have reached the band: leave it alone on its charger for at least 10 minutes before doing anything (docs/firmware-flashing.md section 3 step 7)."
                 else ". Nothing was installed: the update command is sent only after an identical read-back. If later writes time out, restart the band, then flash again."
         } finally {
             val finished = System.currentTimeMillis()
@@ -254,13 +256,9 @@ class FirmwareFlashService : Service() {
         }
     }
 
-    /** Overall 0..100: checking 3 %, upload 25 %, read-back 70 % (the read-back is the long part), then done. */
+    /** Each phase reports its own 0..100, including on the link and foreground notification. */
     private fun update(st: FirmwareFlash.Stage, done: Int, total: Int) {
-        val part = if (total > 0) done.coerceIn(0, total).toDouble() / total else 0.0
-        val pct = when (st) {
-            FirmwareFlash.Stage.VALIDATING -> 3 * part; FirmwareFlash.Stage.UPLOADING -> 3 + 25 * part; FirmwareFlash.Stage.VERIFYING -> 28 + 70 * part
-            FirmwareFlash.Stage.STARTING -> 98.0; FirmwareFlash.Stage.SENT -> 100.0
-        }.toInt()
+        val pct = FirmwareRequirements.stagePercent(done, total)
         BandLink.reportProgress(pct)      // a no-op outside a link session (validating, the final stage)
         FirmwareJob.stage = st; FirmwareJob.percent = pct; FirmwareJob.text = "${st.label} ($pct %)"
         val now = android.os.SystemClock.elapsedRealtime()

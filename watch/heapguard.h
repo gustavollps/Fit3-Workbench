@@ -21,10 +21,11 @@ enum { HG_MAP_LIVE = 0, HG_OPUS_LIVE = 1 };
 
 /* ---- the budget. The one place the numbers live; docs/music-opus.md "Memory" explains and labels them. ---- */
 #define HG_SAFE_TOTAL (1024u * 1024u)         /* the most all our allocations together may reach: 96 KiB under the measured single block that worked (1,120 KiB; 1,152 KiB reset the band) */
-#define HG_MUSIC_RESIDENT (179u * 1024u)      /* the resident Music player that stays after its first open: Engine struct + image copy + engine thread stack + playlist catalog; music_app.c asserts it covers all four */
+#define HG_MUSIC_RESIDENT (181u * 1024u)      /* the resident Music player that stays after its first open: Engine struct + image copy + engine thread stack + playlist catalog; music_app.c asserts it covers all four */
 #define HG_OPUS_BLOCKS (88u * 1024u)          /* the Opus plugin block + state block together (86,770 B in the current build plus slack for the decoder size, measured on the host only); opusrt.h refuses a plugin whose blocks exceed it */
+#define HG_MAP_RESIDENT (6u * 1024u)          /* the Map's resident alert worker that stays after its first open: MapResident + code slice + RTOS stack; map_app.c asserts MR_FOOTPRINT fits */
 /* What the Map may allocate in total (its struct, framebuffer, map file, road boxes, route buffer) while the Opus blocks are live. */
-#define HG_MAP_BUDGET_OPUS (HG_SAFE_TOTAL - HG_MUSIC_RESIDENT - HG_OPUS_BLOCKS)
+#define HG_MAP_BUDGET_OPUS (HG_SAFE_TOTAL - HG_MUSIC_RESIDENT - HG_OPUS_BLOCKS - HG_MAP_RESIDENT)
 
 /* ---- Map side ---- */
 /* The Map opens. `s` is the resident player's shared block (validated by the caller) or 0 when none exists. Returns the Map's allocation budget in bytes: 0 = no limit

@@ -65,11 +65,21 @@ class MapStore(private val ctx: Context) {
     var offlineMode: Int; get() = prefs.getInt("offline_mode", MapCfg.MODE_TIME).coerceIn(MapCfg.MODE_TIME, MapCfg.MODE_STEPS); set(v) = synchronized(configLock) { prefs.edit().putInt("offline_mode", v.coerceIn(MapCfg.MODE_TIME, MapCfg.MODE_STEPS)).apply(); mark(MapConfigMerge.MODE) }
     var offlineStrideCm: Int; get() = prefs.getInt("offline_stride_cm", MapCfg.DEFAULT_STRIDE).coerceIn(MapCfg.MIN_STRIDE, MapCfg.MAX_STRIDE); set(v) = synchronized(configLock) { prefs.edit().putInt("offline_stride_cm", v.coerceIn(MapCfg.MIN_STRIDE, MapCfg.MAX_STRIDE)).apply(); mark(MapConfigMerge.STRIDE) }
     var musicRouteOnly: Boolean; get() = prefs.getBoolean("music_route_only", true); set(v) = synchronized(configLock) { prefs.edit().putBoolean("music_route_only", v).apply(); mark(MapConfigMerge.MUSIC) }
-    fun config() = MapCfg(screenTimeoutS, offlineSpeedTenths, offlineMode, offlineStrideCm, musicRouteOnly)
+    var alertPct: Int; get() = prefs.getInt("alert_pct", MapCfg.DEFAULT_ALERT_PCT).coerceIn(0, MapCfg.MAX_ALERT_PCT); set(v) = synchronized(configLock) { prefs.edit().putInt("alert_pct", v.coerceIn(0, MapCfg.MAX_ALERT_PCT)).apply(); mark(MapConfigMerge.ALERT_PCT) }
+    var alertS: Int; get() = prefs.getInt("alert_s", MapCfg.DEFAULT_ALERT_S).coerceIn(MapCfg.MIN_ALERT_S, MapCfg.MAX_ALERT_S); set(v) = synchronized(configLock) { prefs.edit().putInt("alert_s", v.coerceIn(MapCfg.MIN_ALERT_S, MapCfg.MAX_ALERT_S)).apply(); mark(MapConfigMerge.ALERT_S) }
+    var alertVibrate: Boolean; get() = prefs.getBoolean("alert_vibrate", true); set(v) = synchronized(configLock) { prefs.edit().putBoolean("alert_vibrate", v).apply(); mark(MapConfigMerge.VIBRATE) }
+    var repeatLaps: Boolean; get() = prefs.getBoolean("repeat_laps", true); set(v) = synchronized(configLock) { prefs.edit().putBoolean("repeat_laps", v).apply(); mark(MapConfigMerge.LAPS) }
+    /** Step alerts every this many metres; 0 = every [alertPct] percent. */
+    var alertM: Int; get() = prefs.getInt("alert_m", 0).let { if (it in MapCfg.MIN_ALERT_M..MapCfg.MAX_ALERT_M) it else 0 }; set(v) = synchronized(configLock) { prefs.edit().putInt("alert_m", if (v in MapCfg.MIN_ALERT_M..MapCfg.MAX_ALERT_M) v else 0).apply(); mark(MapConfigMerge.ALERT_M) }
+    /** The band's Pace tab view, as last read from the band (band-owned: never marked dirty here). */
+    private val paceView: Boolean get() = prefs.getBoolean("pace_view", false)
+    fun config() = MapCfg(screenTimeoutS, offlineSpeedTenths, offlineMode, offlineStrideCm, musicRouteOnly, alertPct, alertS, alertVibrate, repeatLaps, alertM, paceView)
     private fun baseline(): MapCfg? = prefs.getString("cfg_baseline", null)?.let { runCatching { MapCfg.decode(android.util.Base64.decode(it, android.util.Base64.NO_WRAP)) }.getOrNull() }
     private fun saveConfig(value: MapCfg, baseline: MapCfg, dirty: Int) {
         prefs.edit().putInt("screen_timeout_s", value.screenTimeoutS).putInt("offline_speed_tenths", value.speedTenthsKmh)
             .putInt("offline_mode", value.offlineMode).putInt("offline_stride_cm", value.strideCm).putBoolean("music_route_only", value.musicRouteOnly)
+            .putInt("alert_pct", value.alertPct).putInt("alert_s", value.alertS).putBoolean("alert_vibrate", value.vibrate).putBoolean("repeat_laps", value.repeatLaps)
+            .putInt("alert_m", value.alertM).putBoolean("pace_view", value.paceView)
             .putString("cfg_baseline", android.util.Base64.encodeToString(baseline.encode(), android.util.Base64.NO_WRAP)).putInt("cfg_dirty", dirty).commit()
     }
     /** Read the shared file on demand. Dirty phone fields are retained until sent. */
@@ -77,7 +87,7 @@ class MapStore(private val ctx: Context) {
         val raw = files.read(MapCfg.PATH, MapCfg.SIZE)
         val band = raw?.let { MapCfg.decode(it) ?: throw MapSettingsInvalidException() }
         val (phone, dirty, base) = synchronized(configLock) { Triple(config(), prefs.getInt("cfg_dirty", 0), baseline()) }
-        val merged = if (band == null) phone else MapConfigMerge.merge(phone, band, base, dirty, if (send) preferPhone else 31)
+        val merged = if (band == null) phone else MapConfigMerge.merge(phone, band, base, dirty, if (send) preferPhone else MapConfigMerge.ALL)
         if (send && (band == null || merged != band)) MapSend.writeCfg(files, merged)
         // Preserve edits made while the band operation was in progress.
         synchronized(configLock) {
@@ -86,7 +96,12 @@ class MapStore(private val ctx: Context) {
             (if (latest.speedTenthsKmh != phone.speedTenthsKmh) MapConfigMerge.SPEED else 0) or
             (if (latest.offlineMode != phone.offlineMode) MapConfigMerge.MODE else 0) or
             (if (latest.strideCm != phone.strideCm) MapConfigMerge.STRIDE else 0) or
-            (if (latest.musicRouteOnly != phone.musicRouteOnly) MapConfigMerge.MUSIC else 0)
+            (if (latest.musicRouteOnly != phone.musicRouteOnly) MapConfigMerge.MUSIC else 0) or
+            (if (latest.alertPct != phone.alertPct) MapConfigMerge.ALERT_PCT else 0) or
+            (if (latest.alertS != phone.alertS) MapConfigMerge.ALERT_S else 0) or
+            (if (latest.vibrate != phone.vibrate) MapConfigMerge.VIBRATE else 0) or
+            (if (latest.repeatLaps != phone.repeatLaps) MapConfigMerge.LAPS else 0) or
+            (if (latest.alertM != phone.alertM) MapConfigMerge.ALERT_M else 0)
         val applied = MapConfigMerge.merge(latest, merged, null, changed)
         val nextBase = if (send) merged else if (band == null) merged else MapConfigMerge.merge(base ?: band, band, null, dirty)
         saveConfig(applied, nextBase, (if (send) 0 else dirty) or changed)
@@ -215,11 +230,11 @@ object MapJob {
             try {
                 if (!store.hasLayerSource()) throw IllegalStateException("Map has changed; download it again to choose layers")
                 val pins = MapPins(app)
-                val oldPins = pins.get()
+                val oldPins = pins.get(MapFile.decode(store.mapFile.readBytes()))
                 val built = MapFile.filter(store.layerSourceFile.readBytes(), layers)
                 if (cancel) throw DownloadCancelled()
                 store.saveLayerSelection(built, layers)
-                pins.put(oldPins)
+                pins.put(MapFile.decode(built.bytes), oldPins)
                 set(Phase.IDLE, "")
             } catch (e: DownloadCancelled) { set(Phase.IDLE, text(app, R.string.map_cancelled))
             } catch (e: Exception) { set(Phase.IDLE, "Could not apply map layers: ${e.message}", true) }
@@ -258,7 +273,7 @@ object MapJob {
         Thread({
             try {
                 val map = MapFile.decode(data)
-                val refs = MapPins.encode(map, MapPins(app).get())
+                val refs = MapPins.encode(map, MapPins(app).get(map))
                 if (PosFeedJob.running) throw BandFiles.WriteNotStarted("Stop live position before sending a map.")
                 BandLink.use(app, who = "Map send") { files ->
                     MapStore(app).syncConfig(files, send = true)
@@ -332,34 +347,53 @@ object MapSend {
         progress(100)
         return next
     }
-    /** Read the current slot index, or initialize storage only when every slot is empty. */
+    /** Migrate legacy data only if no secondary slot has ever been observed. File-open errors are generic. */
     fun index(files: BandFiles, ctx: Context, progress: (Int) -> Unit = {}): List<MapSlots.Entry?> {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val result = index(files, prefs.getBoolean("initialized", false), progress)
-        if (!prefs.edit().putBoolean("initialized", true).commit())
-            throw BandFiles.BandException("Could not save band map initialization state")
-        return result
-    }
-    internal fun index(files: BandFiles, initialized: Boolean, progress: (Int) -> Unit = {}): List<MapSlots.Entry?> {
         progress(0)
         val raw = files.read(MapSlots.PATH, MapSlots.SIZE) { done, total -> if (total > 0) progress((done.toLong() * 40 / total).toInt()) }
         progress(40)
+        val pendingText = prefs.getString("pending_index", null)
+        if (pendingText != null) {
+            val pending = try { android.util.Base64.decode(pendingText, android.util.Base64.NO_WRAP) } catch (e: Exception) { throw BandFiles.BandException("Pending band map migration is invalid; recovery is required.") }
+            val expected = try { MapSlots.decode(pending) } catch (e: Exception) { throw BandFiles.BandException("Pending band map migration is invalid; recovery is required.") }
+            if (raw != null && !raw.contentEquals(pending) && runCatching { MapSlots.decode(raw) }.isSuccess)
+                throw BandFiles.BandException("Band map index changed during migration; recovery is required.")
+            ensureGuard(files); progress(70)
+            if (raw == null || !raw.contentEquals(pending)) {
+                val maps = MapSlots.maps.map { files.read(it, MapFile.BUDGET_BYTES) }
+                val refs = MapSlots.refs.map { files.read(it, 464) }
+                if (!MapSlots.matchesPending(expected, maps, refs)) throw BandFiles.BandException("Band map files changed during migration; not replacing the index.")
+                writeIndex(files, expected)
+            }
+            if (!prefs.edit().putBoolean("initialized", true).remove("pending_index").commit()) throw BandFiles.BandException("Could not finish map migration state")
+            return expected
+        }
         if (raw != null) {
             val decoded = try { MapSlots.decode(raw) } catch (e: IllegalArgumentException) { throw BandFiles.BandException("Band map index is invalid; not replacing it.") }
-            ensureGuard(files); progress(100)
+            ensureGuard(files); progress(90)
+            prefs.edit().putBoolean("initialized", true).commit()
             return decoded
         }
-        if (initialized) throw BandFiles.BandException("Band map index could not be read; not replacing it.")
-        if (files.read(MapSlots.GUARD_PATH, MapSlots.GUARD.size) != null)
-            throw BandFiles.BandException("Band map index is unavailable but multi-map storage exists; recovery is required.")
-        for (i in MapSlots.maps.indices)
-            if (files.read(MapSlots.maps[i], MapFile.BUDGET_BYTES) != null || files.read(MapSlots.refs[i], 464) != null)
-                throw BandFiles.BandException("Band map index is unavailable but slot data exists; recovery is required.")
+        if (prefs.getBoolean("initialized", false)) throw BandFiles.BandException("Band map index could not be read; not replacing it.")
+        if (files.read(MapSlots.GUARD_PATH, MapSlots.GUARD.size) != null) throw BandFiles.BandException("Band map index is unavailable but multi-map storage exists; recovery is required.")
+        for (i in 1..3) if (files.read(MapSlots.maps[i], MapFile.BUDGET_BYTES) != null || files.read(MapSlots.refs[i], 464) != null)
+            throw BandFiles.BandException("Band map index is unavailable but slot data exists; recovery is required.")
         progress(70)
-        val result = List<MapSlots.Entry?>(4) { null }
-        writeIndex(files, result)
+        val legacy = files.read(MapSlots.maps[0], MapFile.BUDGET_BYTES)
+        val legacyRefs = files.read(MapSlots.refs[0], 464)
+        if (legacy == null && legacyRefs != null) throw BandFiles.BandException("Legacy map could not be read; not replacing the index.")
+        val first = if (legacy == null) null else {
+            if (legacyRefs == null || legacyRefs.size != 464) throw BandFiles.BandException("Legacy map pins could not be read; not replacing the index.")
+            try { MapFile.decode(legacy) } catch (e: Exception) { throw BandFiles.BandException("Legacy map is invalid; not replacing the index.") }
+            MapSlots.Entry(MapSlots.crc(legacy), legacy.size, MapSlots.crc(legacyRefs), "Map")
+        }
+        val result = listOf(first, null, null, null)
+        val pending = android.util.Base64.encodeToString(MapSlots.encode(result), android.util.Base64.NO_WRAP)
+        if (!prefs.edit().putBoolean("initialized", true).putString("pending_index", pending).commit()) throw BandFiles.BandException("Could not save map migration state")
         ensureGuard(files)
-        progress(100)
+        writeIndex(files, result)
+        if (!prefs.edit().remove("pending_index").commit()) throw BandFiles.BandException("Could not finish map migration state")
         return result
     }
     fun write(files: BandFiles, data: ByteArray) {

@@ -15,6 +15,27 @@ class MusicTransferTest {
     private fun probe(part: Int, user: Long, nand: Long) = "SP1 $part\nuser $user 100000000\nnand $nand 100000000\n".toByteArray()
     private fun send(band: MockBand) = MusicTransfer.sendFiles(client(band), track(), 2, "ab:cd:ef:12:34:56")
 
+    @Test fun selectionWritesAndVerifiesAddressWithoutSendingSong() {
+        val band = MockBand()
+        MusicTransfer.saveAddressFiles(client(band), "ab:cd:ef:12:34:56")
+        assertArrayEquals("AB:CD:EF:12:34:56".toByteArray(), band.files[MusicTransfer.ADDRESS_PATH])
+        assertEquals(setOf(MusicTransfer.ADDRESS_PATH), band.files.keys)
+        assertEquals(2, band.log.count { it.startsWith("061${MusicTransfer.ADDRESS_PATH}") })
+        val writes = band.log.count { it.startsWith("33bin,") }
+        MusicTransfer.saveAddressFiles(client(band), "AB:CD:EF:12:34:56")
+        assertEquals(writes, band.log.count { it.startsWith("33bin,") })
+    }
+
+    @Test fun selectionReportsFailedWriteOrReadbackAndDoesNotWriteAfterReadError() {
+        val refused = MockBand(refuseWrites = true)
+        assertThrows(BandFiles.BandException::class.java) { MusicTransfer.saveAddressFiles(client(refused), "ab:cd:ef:12:34:56") }
+        val badRead = MockBand(readReplyOverride = "ERROR")
+        assertThrows(BandFiles.BandException::class.java) { MusicTransfer.saveAddressFiles(client(badRead), "ab:cd:ef:12:34:56") }
+        assertTrue(badRead.log.none { it == "300" })
+        val tail = MockBand(mutableMapOf(MusicTransfer.ADDRESS_PATH to "r:00:00:00:00:00:00".toByteArray()), keepTailOnShortWrite = true)
+        assertThrows(BandFiles.BandException::class.java) { MusicTransfer.saveAddressFiles(client(tail), "ab:cd:ef:12:34:56") }
+    }
+
     @Test fun queueProgressAccountsForDifferentSongSizes() {
         assertEquals(0, MusicTransfer.queuePercent(0, 100, 400, 0))
         assertEquals(12, MusicTransfer.queuePercent(0, 100, 400, 50))

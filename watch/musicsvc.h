@@ -49,7 +49,7 @@ static inline int msvq_pop(MsvQueue *q, unsigned *op, unsigned *arg) {
     return 1;
 }
 /* commands to the engine (UI queue and native queue) */
-enum { MO_NONE, MO_PLAY_PAUSE, MO_NEXT, MO_PREV, MO_CONNECT, MO_SELECT, MO_MODE, MO_REFRESH, MO_RESCAN, MO_VOL_UP, MO_VOL_DOWN, MO_VOL_SET, MO_PAGE, MO_QUEUE, MO_ALL, MO_ARTIST, MO_PLAYLIST, MO_EQ, MO_EQ_ON };
+enum { MO_NONE, MO_PLAY_PAUSE, MO_NEXT, MO_PREV, MO_CONNECT, MO_SELECT, MO_MODE, MO_REFRESH, MO_RESCAN, MO_VOL_UP, MO_VOL_DOWN, MO_VOL_SET, MO_PAGE, MO_QUEUE, MO_ALL, MO_ARTIST, MO_PLAYLIST, MO_EQ, MO_EQ_ON, MO_SEEK_FORWARD, MO_SEEK_BACK };
 /* MO_REFRESH (native queue): republish the band's state to the stock UI. MO_RESCAN (UI queue): reread the track list and address while idle.
    MO_VOL_UP / MO_VOL_DOWN (UI queue): one headphone volume step over AVRCP (watch/avrcp.h avr_step).
    MO_VOL_SET (UI queue, arg = 0..100): set the level in Absolute Volume mode (avr_set_volume).
@@ -64,7 +64,7 @@ enum { MF_FW_OK = 1, MF_NO_TRACKS = 2, MF_NO_ADDR = 4, MF_RESIDENT = 8, MF_CLOSI
 typedef struct {
     uint32_t magic; uint16_t abi, size;
     volatile uint8_t band_source;        /* 1: the stock Music UI shows and controls this player (engine) */
-    volatile uint8_t native_ok;          /* bit 0: the firmware has the matching hooks (engine, from the flash bytes); bits 5-6 (0x60): engine layout marker, 0x40 the paged lists, 0x20 the ten-band EQ with eq_on; a UI attaches only to an engine that has both */
+    volatile uint8_t native_ok;          /* bit 0: the firmware has the matching hooks (engine, from the flash bytes); bits 4-6 (0x70): engine layout marker, 0x40 the paged lists, 0x20 the ten-band EQ with eq_on, 0x10 seeking; a UI attaches only to an engine that has all three */
     volatile uint8_t pad[2];             /* [0] map_live (Map), [1] opus_live (engine): watch/heapguard.h. Never read by the firmware hooks; same layout as the two reserved bytes (ABI 3, size 0x37c) */
     MsvQueue native;                     /* stock Music UI key presses, from the firmware hook */
     MsvQueue ui;                         /* our UI's taps */

@@ -27,7 +27,7 @@ internal class MapLibraryDisk(private val root: File) {
     }
 }
 
-/** A bounded collection of independent snapshots with a separate editable working copy. */
+/** A bounded collection of independent snapshots; the old files remain the editable working copy. */
 class MapLibrary(private val context: Context) {
     data class Entry(val id: String, val name: String)
     private val root = File(context.filesDir, "map-library")
@@ -52,14 +52,25 @@ class MapLibrary(private val context: Context) {
     }
     fun selectedMatches(bytes: ByteArray): Boolean = selectedId?.let { id -> runCatching { Base64.decode(read(path(id)).getString("map"), Base64.DEFAULT).contentEquals(bytes) }.getOrDefault(false) } ?: false
 
+    /** Migrate by copying, never consuming the existing map or its pins. */
+    @Synchronized fun migrate() {
+        if (prefs.getBoolean("migrated", false)) return
+        if (entries().isEmpty() && store.mapFile.exists()) {
+            val oldName = store.routeName.ifBlank { if (store.areaMap) "Area map" else "My map" }
+            val ascii = java.text.Normalizer.normalize(oldName, java.text.Normalizer.Form.NFD)
+                .filter { it in ' '..'~' }.trim().take(20).ifBlank { "My map" }
+            saveCurrent(ascii)
+        }
+        prefs.edit().putBoolean("migrated", true).commit()
+    }
     @Synchronized fun saveCurrent(name: String): Entry {
         require(entries().size < LIMIT) { "The library already contains 20 maps. Delete one first." }
         val title = validName(name)
         val s = store
         val bytes = s.mapFile.readBytes()
         require(bytes.size <= MapFile.BUDGET_BYTES) { "Map exceeds the size limit" }
-        MapFile.decode(bytes)
-        val savedPins = MapPins(context).get()
+        val map = MapFile.decode(bytes)
+        val savedPins = MapPins(context).get(map)
         val pins = JSONArray()
         savedPins.forEach { pins.put(JSONObject().put("x", it.x).put("y", it.y).put("label", it.label)) }
         val obj = JSONObject().put("name", title).put("map", Base64.encodeToString(bytes, Base64.NO_WRAP))
@@ -69,12 +80,12 @@ class MapLibrary(private val context: Context) {
             .put("water", s.includesWaterQuery).put("areas", s.includesWaterAreas).put("area", s.areaMap).put("pins", pins)
         val id = disk.create(obj)
         prefs.edit().putString("selected", id).commit()
-        MapPins(context).put(savedPins)
+        MapPins(context).put(map, savedPins)
         return Entry(id, title)
     }
     @Synchronized fun open(id: String) {
         val obj = read(path(id)); val bytes = Base64.decode(obj.getString("map"), Base64.DEFAULT)
-        require(bytes.size <= MapFile.BUDGET_BYTES); MapFile.decode(bytes)
+        require(bytes.size <= MapFile.BUDGET_BYTES); val map = MapFile.decode(bytes)
         val s = store
         s.invalidateLayerSource()
         val tmp = File(context.filesDir, "library-map.tmp"); tmp.writeBytes(bytes)
@@ -86,7 +97,7 @@ class MapLibrary(private val context: Context) {
         s.overBudget = obj.optBoolean("over"); s.droppedWater = obj.optBoolean("droppedWater"); s.includesWaterQuery = obj.optBoolean("water"); s.includesWaterAreas = obj.optBoolean("areas"); s.areaMap = obj.optBoolean("area")
         prefs.edit().putString("selected", id).commit()
         val pins = obj.optJSONArray("pins") ?: JSONArray()
-        MapPins(context).put((0 until pins.length()).map { val p = pins.getJSONObject(it); MapPin(p.getInt("x"), p.getInt("y"), p.getString("label")) })
+        MapPins(context).put(map, (0 until pins.length()).map { val p = pins.getJSONObject(it); MapPin(p.getInt("x"), p.getInt("y"), p.getString("label")) })
     }
     @Synchronized fun updatePins(pins: List<MapPin>) {
         val id = selectedId ?: return

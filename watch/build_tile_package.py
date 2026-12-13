@@ -115,6 +115,7 @@ def main():
     ap.add_argument("--original-tiles", action="store_true", help="EXPERIMENTAL: compile with TILE_ORIGINAL_SUPPORTED=1 (0xfe = the stock tile; the capability answer advertises it). The lifecycle latch is not verified on a band (docs/tiles.md#original-tiles); never flashed")
     ap.add_argument("--music-native", action="store_true", help="also let the stock Music controller drive the band's resident Music player (watch/music_native.c, docs/music-app.md): 12 guarded stock patches")
     ap.add_argument("--gps-pin", action="store_true", help="also add the GPS pin of the watch face (watch/gps_pin/, docs/gps-pin-patch.md): one hook in the face window + code and pixels in the free flash")
+    ap.add_argument("--whatsapp-notification", action="store_true", help="EXPERIMENTAL WhatsApp notification action; emulator only")
     a = ap.parse_args(); tk = a.toolkit.resolve()
     rev = subprocess.check_output(["git", "-C", str(tk), "rev-parse", "HEAD"], text=True).strip()
     if rev != PIN: sys.exit("Unsupported toolkit revision %s; expected %s" % (rev, PIN))
@@ -130,7 +131,7 @@ def main():
     Path(work, "project_hub.c").write_text(hub.replace(old_limit, "#define MAX_IMAGE 0x20000u"))
     # the same configuration as `build_firmware.py stock out.bin` (Hub, no built-in apps, installable apps, native transitions) with our source; the slots come from tile_config.h through #include
     gdir = gen.generate([], True, os.path.join(work, "gen"), True, True)
-    syms = build_loader.build(str(HERE / "tile_loader.c"), loader, quiet=True, defines=["WINDOW_ID=0x2b"] + (["TILE_ORIGINAL_SUPPORTED=1"] if a.original_tiles else []) + (["MUSIC_NATIVE=1"] if a.music_native else []), include_dirs=[gdir, work, str(HERE)])
+    syms = build_loader.build(str(HERE / "tile_loader.c"), loader, quiet=True, defines=["WINDOW_ID=0x2b"] + (["TILE_ORIGINAL_SUPPORTED=1"] if a.original_tiles else []) + (["MUSIC_NATIVE=1"] if a.music_native else []) + (["WA_NATIVE=1"] if a.whatsapp_notification else []), include_dirs=[gdir, work, str(HERE)])
     glues = {}
     for _n, _t, _i, sym, _s, _f in TILES:
         assert sym in syms, "%s was dropped from the loader" % sym
@@ -147,6 +148,10 @@ def main():
             assert sym in syms, "%s was dropped from the loader" % sym
             glues[sym] = syms[sym] & ~1
     else: assert not any(sym in syms for sym in music_syms), "Music hooks compiled without --music-native"
+    if a.whatsapp_notification:
+        assert "wa_native_hook" in syms
+        glues["wa_native_hook"] = syms["wa_native_hook"] & ~1
+        assert 0x2c3a052c <= glues["wa_native_hook"] < 0x2c3af900 and glues["wa_native_hook"] % 4 == 0, "WhatsApp hook outside viewer capability bounds"
     icon = mkicon.encode(*mkicon.draw("hub"))
     bp.build(str(a.stock), tmp, open(loader, "rb").read(), label="Application Hub", icon=icon, slot=0x2b, languages="en", validate=False, quiet=True,
              bluetooth_patches=not a.no_bluetooth_patches, takeover={"create": syms["world_create"] | 1, "event": syms["world_event"] | 1})
@@ -168,6 +173,8 @@ def main():
     cap_old = bytes.fromhex("7ff0a8fc")
     assert bp.encode_bl(cap_site, 0x2c142cdc) == cap_old, "unexpected capability hook original target"
     patches.append((cap_site, cap_old, bp.encode_bl(cap_site, glues["tile_cap_open"]), "061 export open -> tile capability dispatcher"))
+    if a.whatsapp_notification:
+        patches.append((0x2c1d17f2, bytes.fromhex("334b0026"), bp.encode_bl(0x2c1d17f2, glues["wa_native_hook"]), "notification menu -> WhatsApp action"))
     if a.music_native:
         assert bp.encode_bl(MUSIC_LINKED_SITES[0][0], MUSIC_LINKED) == bytes.fromhex("0df703ff"), "encode_bl does not reproduce the stock call at 0x2c1d90ea"
         patches += music_native_patches(glues, open(loader, "rb").read(), bp.encode_b, bp.encode_bl)
@@ -189,6 +196,15 @@ def main():
         pin = gps_pin.apply(raw, orig, changed_elsewhere=set(changed) | {i for lo, hi in ranges for i in range(lo, hi)})
         print(gps_pin.describe(pin[0], pin[1]))
     assert raw[MUSIC_SLOT_FLASH - BASE:MUSIC_SLOT_FLASH - BASE + 4] == bytes(4), "flash %#x (the Music player's slot word, watch/musicsvc.h) is not zero" % MUSIC_SLOT_FLASH
+    # The capability signature is embedded next to the hook in loader code;
+    # never initialize a separate stock-owned touch-buffer word at boot.
+    if a.whatsapp_notification:
+        cap = glues["wa_native_hook"] - BASE - 8
+        assert raw[cap:cap + 8] == bytes.fromhex("57414332a8bebccd"), "WhatsApp hook signature missing"
+    # Reset-zeroed native WhatsApp handoff mailbox (watch/wa_handoff.h).
+    assert raw[0x2c3af910 - BASE:0x2c3af920 - BASE] == bytes(16), "WhatsApp handoff initializer overlaps firmware data"
+    if a.whatsapp_notification:
+        assert raw[0x2c3af8fc - BASE:0x2c3af900 - BASE] == bytes(4), "WhatsApp arm initializer overlaps firmware data"
     pkg.set_raw(fwd.MAIN, fwd.fix_main_crc(bytes(raw))); pkg.save(str(a.out))
     r = subprocess.run([sys.executable, "-I", str(tk / "src/firmware/validate_fwd.py"), str(a.out)], capture_output=True, text=True)
     print(r.stdout.rstrip())

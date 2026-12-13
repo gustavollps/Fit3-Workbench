@@ -132,6 +132,20 @@ static int snr_db10(const Pcm *want, const Pcm *got, int *best_lag) {
 
 static OfRing mkring(uint8_t *base, volatile uint32_t *wr, volatile uint32_t *rd) { OfRing r; r.base = base; r.slot = OF_SLOT; r.count = RING; r.wr = wr; r.rd = rd; return r; }
 
+static void test_seek(const V2 *v) {
+    MemFile mf = {0}; Codec x; OfIo io; static OpusFeed f; uint32_t left = 250u; int n;
+    mf.d = v->file + SBF_HEADER_SIZE; mf.n = v->bytes - SBF_HEADER_SIZE; mf.chunk = 37; mf.fail_after = -1;
+    codec_open(&x, &mf); io = codec_io(&x);
+    CHECK(of_begin(&f, &io, v->in.frames, v->in.pkt_max, v->in.pre_skip, v->in.frame_len) == 0);
+    CHECK(of_seek_packets(&f, &io, &left, 100u) == 0 && left == 150u && x.dec_calls == 0);
+    CHECK(of_seek_packets(&f, &io, &left, 200u) == 0 && left == 0 && x.dec_calls == 4 && f.packets_done == 250u);
+    n = of_packet(&f, &io); CHECK(n > 0 && f.packets_done == 251u && f.out[0][0] == 0x9c);
+    codec_close(&x);
+    mf.pos = 0; mf.n = 5; codec_open(&x, &mf); io = codec_io(&x); left = 100u;
+    CHECK(of_begin(&f, &io, v->in.frames, v->in.pkt_max, v->in.pre_skip, v->in.frame_len) == 0);
+    CHECK(of_seek_packets(&f, &io, &left, 100u) == OF_FATAL); codec_close(&x);
+}
+
 static void test_end_to_end(const V2 *v) {
     MemFile mf; Codec x; OfIo io; static OpusFeed feed; static uint8_t ring[RING][OF_SLOT], out[4000][OF_SLOT]; volatile uint32_t wr = 0, rd = 0; OfRing r = mkring(&ring[0][0], &wr, &rd);
     uint32_t total = 0, expect; int st = 0; unsigned chunk;
@@ -371,7 +385,7 @@ static void test_heap_guard(void) {
         plug = hp_alloc(100); CHECK(or_state(&io, plug, real, HG_OPUS_BLOCKS, &rt) == OR_VERSION && g_heap.live == 0);   /* too big together: refused before the state block is allocated (the plugin block is released) */
     }
     /* the Map's side of the numbers */
-    CHECK(HG_MAP_BUDGET_OPUS == HG_SAFE_TOTAL - HG_MUSIC_RESIDENT - HG_OPUS_BLOCKS && HG_SAFE_TOTAL + 96u * 1024u == 1120u * 1024u);
+    CHECK(HG_MAP_BUDGET_OPUS == HG_SAFE_TOTAL - HG_MUSIC_RESIDENT - HG_OPUS_BLOCKS - HG_MAP_RESIDENT && HG_SAFE_TOTAL + 96u * 1024u == 1120u * 1024u);
 }
 static void test_engine_policy(void) {
     uint32_t w = 0, run = 0, i;
@@ -593,7 +607,7 @@ int main(int argc, char **argv) {
     CHECK(argc == 2);
     v = v2_open(argv[1]);
     test_silence(); test_header(&v); test_rate_math(); test_avdtp_48k(); test_loader(); test_state_failures(); test_heap_guard(); test_engine_policy();
-    test_end_to_end(&v); test_failures(&v); test_stalls(&v);
+    test_seek(&v); test_end_to_end(&v); test_failures(&v); test_stalls(&v);
     free(v.file);
     puts("opusengine_test ok"); return 0;
 }

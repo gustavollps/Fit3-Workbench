@@ -58,7 +58,7 @@ def shot(screen, name):
 # The unmodified Hub (rounded rows) is the first frame. Until fidelity step 4 the harness drew the rows square and rendered the unmodified Hub in a separate
 # process: without the boot-ROM models (memset, memcpy, heap) the renderer's rounded-mask state was garbage, corrupted rounded cards and erased later labels.
 # With them (the default) the rounded Hub renders cleanly and later frames are unaffected (2026-12-01: raw, then square rows, Home controls, back: the square
-# Hub captures use rounded rows with startup enabled; --no-startup uses square rows.
+# Hub frames are byte-identical to the old primary watch-hub.png; docs/watch-emulator.md). --no-startup keeps the old square-row workaround and has no unmodified shot.
 if s.startup:
     shot(hub, "watch-hub-unmodified.png")
     (output / "watch-hub.png").write_bytes((output / "watch-hub-unmodified.png").read_bytes())
@@ -82,7 +82,7 @@ texts = labels(app)
 assert all(name in texts for name in ("Kitchen", "Living room", "Pool", "Porch", "Climbing wall", "Bedroom", "Office")), texts
 def visible_controls():
     """the 8 round buttons: children of the scrolling grid, which is the app screen's only child (watch/home_controls.c)"""
-    (grid,) = children(e, app)
+    grid = children(e, app)[0]
     return [o for o in children(e, grid) if not Rig.hidden(s, o)]
 def visible_text():
     return [text for o in visible_controls() for text in labels(o)]
@@ -182,13 +182,13 @@ answer("Porch", 3); answer("Kitchen", 5); pump(500); assert line("Porch") == ["F
 shot(app, "watch-controls-failed.png")
 press("Pool"); pump(15_100); assert line("Pool") == ["No reply"], shown()
 sent_count = len(s.sent); pump(1000); assert len(s.sent) == sent_count, "no automatic retry"
-# 5. Unrelated companion notices cannot replace the current reply target.
-current_seq = s.notices[-1][1]
+# 5. The companion's notice carries no "(no results)" marker: the press still replies to that notice, then shows
+#    "Sent" at once and waits for nothing.
 seq += 100
-s.notices.append((70009, seq, "dev.fit3.home", "Unrelated status", "Control lights"))
-press("Bedroom"); assert s.sent[-1] == (current_seq, "BED"), s.sent[-1]
-assert line("Bedroom") == ["Sending"], shown()
-answer("Bedroom", 5); pump(500); assert line("Bedroom") == ["Accepted"], shown()
+s.notices.append((70009, seq, "dev.fit3.home", "Fit3 Home Control", "Control lights"))
+press("Bedroom"); assert s.sent[-1] == (seq, "BED"), s.sent[-1]; assert line("Bedroom") == ["Sent"], shown()
+fetches = s.fetches; pump(1000); assert s.fetches == fetches, "no polling while nothing waits"
+shot(app, "watch-controls-quiet.png")
 assert s.fetches < 64 * 200, s.fetches
 # Back uses our app's real handler and the Hub's native window contract.
 s.opens.clear()
@@ -203,6 +203,41 @@ e.w32(record + 0x10, 0)
 e.call(0x2c1ecd68, 0, 0, 0)
 assert ["Home controls"] in [labels(row) for row in children(e, children(e, hub)[1])]
 shot(hub, "watch-hub-return.png")
+# Open a named generic device from an HCL3 layout and verify each action uses
+# its own notification command and RFCOMM status entry.
+import zlib
+layout3 = bytearray(1904); layout3[:4] = b"HCL3"
+for i in range(24): layout3[4+2*i:6+2*i] = bytes((255,255))
+layout3[4:6] = bytes((9,14)); layout3[148] = 10
+for off, text in ((149,b"Garden pump"), (173,b"Start"), (197,b"Stop")):
+    layout3[off:off+len(text)] = text
+struct.pack_into("<I", layout3, 1900, zlib.crc32(layout3[:1900]))
+s.virtual["/user/home_layout.bin"] = bytes(layout3)
+row = next(r for r in children(e, children(e, hub)[1]) if labels(r)==["Home controls"])
+e.call(A["event_send"], row, 1, 0); e.call(A["event_send"], row, 7, 0)
+app = e.call(e.u32(record + 0x1c) & ~1, 0x100); e.w32(record+0x10, app)
+e.call(e.u32(record+0x24) & ~1, 0, 0, 0)
+grid, panel = children(e, app); tile = children(e, grid)[0]
+assert "Garden pump" in labels(tile), labels(tile)
+e.call(A["event_send"], tile, 7, 0)
+assert not Rig.hidden(s,panel)
+actions = children(e,panel); assert len(actions)==3, actions
+assert "Start" in labels(actions[1]) and "Stop" in labels(actions[2]), [labels(a) for a in actions]
+# Restore the title whose replies expect a status file result.
+s.notices = [(70009, 500, "dev.fit3.home", "Fit 3 Link", "")]
+for action, command, device, status in ((actions[1],"HOME 09",9,5),(actions[2],"HOME 10",10,3)):
+    e.call(A["event_send"], action, 7, 0)
+    assert s.sent[-1] == (500,command), s.sent[-1]
+    assert "Sending" in labels(action), labels(action)
+    raw=bytearray(s.virtual.get(RESULT_FILE,bytes(48)))
+    raw[2*(device-1)]=(raw[2*(device-1)]%255)+1; raw[2*(device-1)+1]=status
+    s.virtual[RESULT_FILE]=bytes(raw); pump(500)
+    assert ("Accepted" if status==5 else "Failed") in labels(action), labels(action)
+shot(app, "watch-controls-generic.png")
+# The first back leaves the device view; the next returns to the Hub.
+e.call(A["event_send"], app, 12, 0); assert Rig.hidden(s,panel)
+e.call(A["event_send"], app, 12, 0)
+e.call(0x2c275b16,hub); e.call(A["obj_del"],app); e.w32(record+0x10,0)
 metadata = {
     "toolkit_commit": PIN, "stock_sha256": STOCK_HASH,
     "package": str(package), "package_sha256": hashlib.sha256(package.read_bytes()).hexdigest(),
@@ -211,7 +246,7 @@ metadata = {
     "verified_flow": ["initial Hub contains Home controls", "real Hub loads installed f3x",
                       "seven toggles and All off on one screen in two columns, each label inside its button",
                       "link down and missing notice send nothing",
-                      "every control replies its exact companion label to the newest companion notice and reads the result file",
+                      "every control replies its exact companion label to the newest companion notice and reads the re-posted result",
                       "failure result and missing answer reported; no automatic retry",
                       "results off: reply sent, button shows Sent, no polling",
                       "one result line under the pressed button; names and the widest result word fit inside each button",

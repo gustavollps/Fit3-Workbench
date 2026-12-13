@@ -95,13 +95,22 @@ class FirmwarePackageTest {
         pkgs.forEach { assertTrue(it.name, FirmwarePackage.validate(it.readBytes()).components > 0) }
     }
 
-
+    /** docs/firmware-flashing.md "Flash ledger" owns the hashes; the companion's list must not drift from it. */
+    @Test fun catalogMatchesTheLedger() {
+        val doc = java.io.File("../../docs/firmware-flashing.md")
+        assumeTrue("no docs", doc.isFile)
+        val text = doc.readText()
+        FirmwareCatalog.ENTRIES.forEach { assertTrue("${it.file} ${it.sha256}", text.contains(it.sha256)) }
+        val ledger = text.substringAfter("## Flash ledger and rollback").substringBefore("**Rollback files**")
+        FirmwareCatalog.ENTRIES.filter { it.size > 0 }.forEach { assertTrue(it.file, ledger.contains("%,d B".format(java.util.Locale.US, it.size))) }
+    }
 }
 
 class FirmwareFlashTest {
     private val data = ByteArray(100_000) { (it * 31 + 7).toByte() }      // three blocks of 39,600 bytes
     private class Mock(val band: MockBand, val before: (String) -> Unit = {}) : FirmwareFlash.Sessions {
         val sessions = ArrayList<String>()
+        init { band.files[BandSpace.PATH] = "SP1 1\nuser 30000000 100000000\nnand -1 -1\n".toByteArray() }
         override fun <T> run(who: String, timeoutMs: Long, idleMs: Long, work: (BandFiles) -> T): T {
             sessions += who; before(who)
             return work(BandFiles(band.input, band.output) { })
@@ -117,7 +126,15 @@ class FirmwareFlashTest {
         assertEquals(listOf(FirmwareFlash.Stage.UPLOADING, FirmwareFlash.Stage.VERIFYING, FirmwareFlash.Stage.STARTING, FirmwareFlash.Stage.SENT), stages)
         assertArrayEquals(data, b.files[BandFiles.OTA_PATH])
         assertEquals("00AT^OTA_UPDATE", b.log.last()); assertEquals(1, b.log.count { it == "00AT^OTA_UPDATE" })
-        assertTrue(b.log.indexOf("34") < b.log.indexOfFirst { it.startsWith("061") })       // written, then read back, then the command
+        assertTrue(b.log.indexOf("34") < b.log.indexOfLast { it.startsWith("061") })       // written, then read back, then the command
+    }
+
+    @Test fun uploadRequiresValidSufficientBandReading() {
+        listOf<ByteArray?>(null, "bad".toByteArray(), "SP1 1\nuser 26214399 100000000\nnand -1 -1\n".toByteArray()).forEach { reading ->
+            val b = MockBand(); val m = Mock(b) { if (it == "Firmware upload") { if (reading == null) b.files.remove(BandSpace.PATH) else b.files[BandSpace.PATH] = reading } }
+            assertThrows(IllegalStateException::class.java) { FirmwareFlash.run(data, false, m, noPause) }
+            assertNull(b.files[BandFiles.OTA_PATH]); assertFalse(b.log.contains("00AT^OTA_UPDATE"))
+        }
     }
 
     @Test fun theSecondStepSendsOnlyTheCommand() {
@@ -198,47 +215,38 @@ class FirmwareFlashTest {
     }
 }
 
-class FirmwareVerifiedSelectionTest {
-    private val custom = FirmwareCatalog.ENTRIES.indexOfFirst { it.file == "out-music-native-3.bin" }
-    private val stock = FirmwareCatalog.ENTRIES.indexOfFirst { it.file == "stock-aza3.bin" }
-
-    @Test fun switchingFromUploadedCustomToStockCannotInstallTheOldCustomPackage() {
-        val uploaded = FirmwareCatalog.ENTRIES[custom].sha256
-        assertTrue(FirmwareCatalog.verifiedSelectionMatches(custom, uploaded, checking = false))
-        assertFalse(FirmwareCatalog.verifiedSelectionMatches(stock, uploaded, checking = false))
-    }
-
-    @Test fun aMatchingStockUploadCanProceedAfterCheckingCompletes() {
-        val uploaded = FirmwareCatalog.ENTRIES[stock].sha256
-        assertTrue(FirmwareCatalog.verifiedSelectionMatches(stock, uploaded, checking = false))
-        assertFalse(FirmwareCatalog.verifiedSelectionMatches(custom, uploaded, checking = false))
-    }
-
-    @Test fun evenAMatchingUploadCannotInstallDuringValidation() {
-        for (selected in listOf(custom, stock)) {
-            assertFalse(FirmwareCatalog.verifiedSelectionMatches(selected, FirmwareCatalog.ENTRIES[selected].sha256, checking = true))
-        }
-    }
-
-    @Test fun noVerifiedRecordOrNoValidSelectionCannotInstall() {
-        assertFalse(FirmwareCatalog.verifiedSelectionMatches(custom, null, checking = false))
-        assertFalse(FirmwareCatalog.verifiedSelectionMatches(stock, null, checking = false))
-        assertFalse(FirmwareCatalog.verifiedSelectionMatches(-1, FirmwareCatalog.ENTRIES[custom].sha256, checking = false))
-    }
-}
-
 class FirmwareRequirementsTest {
-    private val ok = FirmwareRequirements.Inputs(true, true, true, true, true, 80, false, true, true, true, true, "FLASH")
+    private val ok = FirmwareRequirements.Inputs(true, true, true, true, true, 80, true, true, true, true, true, "FLASH", FirmwareRequirements.MIN_BAND_FREE)
+    @Test fun uploadRequiresAUsableStorageReading() {
+        val minimum = FirmwareRequirements.MIN_BAND_FREE
+        assertTrue(FirmwareRequirements.uploadMissing(ok.copy(bandFreeBytes = minimum - 1)).isNotEmpty())
+        assertTrue(FirmwareRequirements.uploadMissing(ok.copy(bandFreeBytes = minimum)).isEmpty())
+        assertTrue(FirmwareRequirements.uploadMissing(ok.copy(bandFreeBytes = null)).isNotEmpty())
+        assertTrue(FirmwareRequirements.missing(ok.copy(bandFreeBytes = minimum - 1)).isEmpty())
+    }
+    @Test fun eachTransferPhaseReportsItsOwnPercentage() {
+        assertEquals(0, FirmwareRequirements.stagePercent(0, 100))
+        assertEquals(50, FirmwareRequirements.stagePercent(50, 100))
+        assertEquals(100, FirmwareRequirements.stagePercent(100, 100))
+        assertEquals(100, FirmwareRequirements.stagePercent(200, 100))
+    }
+    @Test fun verifiedPackageMustMatchAnActiveSelection() {
+        assertTrue(FirmwareRequirements.matchesVerifiedSelection(null, "old"))
+        assertTrue(FirmwareRequirements.matchesVerifiedSelection("old", "old"))
+        assertFalse(FirmwareRequirements.matchesVerifiedSelection("new", "old"))
+    }
     @Test fun readyWhenEverythingHolds() = assertTrue(FirmwareRequirements.missing(ok).isEmpty())
     @Test fun eachRequirementBlocks() {
         listOf(ok.copy(nearbyPermission = false), ok.copy(notificationPermission = false), ok.copy(batteryOptimizationRemoved = false), ok.copy(bandBonded = false),
-            ok.copy(linkFree = false), ok.copy(phoneBatteryPercent = 10), ok.copy(packageValid = false), ok.copy(confirmedVersion = false),
+            ok.copy(linkFree = false), ok.copy(phoneBatteryPercent = 10), ok.copy(phoneCharging = false), ok.copy(packageValid = false), ok.copy(confirmedVersion = false),
             ok.copy(confirmedCharger = false), ok.copy(confirmedRisk = false), ok.copy(typedFlash = "flash"), ok.copy(typedFlash = "")).forEach {
             assertEquals(it.toString(), 1, FirmwareRequirements.missing(it).size)
         }
     }
-    @Test fun lowBatteryIsFineOnAChargerAndTypedFlashIgnoresSpaces() {
-        assertTrue(FirmwareRequirements.missing(ok.copy(phoneBatteryPercent = 5, phoneCharging = true, typedFlash = " FLASH ")).isEmpty())
+    @Test fun chargingAndMinimumBatteryAreBothRequired() {
+        assertTrue(FirmwareRequirements.missing(ok.copy(phoneBatteryPercent = 5)).isNotEmpty())
+        assertTrue(FirmwareRequirements.missing(ok.copy(phoneCharging = false)).isNotEmpty())
+        assertTrue(FirmwareRequirements.missing(ok.copy(phoneBatteryPercent = 30, typedFlash = " FLASH ")).isEmpty())
     }
 }
 

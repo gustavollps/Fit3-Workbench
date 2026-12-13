@@ -32,6 +32,25 @@ object MusicTransfer {
         return (prefix + a.removePrefix("r:").removePrefix("R:").uppercase(Locale.ROOT)).toByteArray(Charsets.US_ASCII)
     }
 
+    /** Save the selected headphones independently of a song transfer. */
+    fun saveAddress(context: Context, address: String) {
+        val bytes = addressBytes(address)
+        BandLink.use(context.applicationContext, timeoutMs = 60_000L, who = "Save earphones", viaHolder = true) { files ->
+            saveAddressFiles(files, bytes, BandLink::activity)
+        }
+    }
+
+    internal fun saveAddressFiles(files: BandFiles, address: String, activity: () -> Unit = {}) =
+        saveAddressFiles(files, addressBytes(address), activity)
+
+    private fun saveAddressFiles(files: BandFiles, addr: ByteArray, activity: () -> Unit) {
+        val onBand = files.read(ADDRESS_PATH, ADDRESS_BYTES) { _, _ -> activity() }
+        if (onBand?.contentEquals(addr) == true) return
+        files.write(ADDRESS_PATH, addr) { _, _ -> activity() }
+        val got = files.read(ADDRESS_PATH, ADDRESS_BYTES) { _, _ -> activity() }
+        if (got?.contentEquals(addr) != true) throw BandFiles.BandException("Band read-back failed for $ADDRESS_PATH.")
+    }
+
     /** The companion writes two track kinds and the band loads only these: v1 SBC (44.1 kHz frames, bitpool 35) and v2 Opus (48 kHz CELT packets, TOC 0xFC). */
     fun validateTrack(data: ByteArray) = validateTrack(data.inputStream(), data.size)
 
@@ -127,13 +146,7 @@ object MusicTransfer {
             if (now.state != MusicBand.State.EMPTY) throw MusicBand.ListingChanged("Slot ${slot + 1} now holds a song; nothing was sent. Refresh the band list.")
         }
         before(files)
-        // The address file is rewritten only when the band holds other bytes (or none): equal bytes on the band are what the write plus its read-back would establish.
-        val onBand = try { files.read(ADDRESS_PATH, ADDRESS_BYTES) } catch (_: BandFiles.BandException) { null }
-        if (onBand?.contentEquals(addr) != true) {
-            files.write(ADDRESS_PATH, addr) { _, _ -> activity() }
-            val got = files.read(ADDRESS_PATH, ADDRESS_BYTES) { _, _ -> activity() }
-            if (got?.contentEquals(addr) != true) throw BandFiles.BandException("Band read-back failed for $ADDRESS_PATH.")
-        }
+        saveAddressFiles(files, addr, activity)
         source().use { input -> files.write(dest, input, size) { done, _ -> activity(); progress((done.toLong() * 50 / size).toInt()) } }
         source().use { input -> files.verifyStream(dest, input, size) { done, _ -> activity(); progress(50 + (done.toLong() * 50 / size).toInt()) } }
         progress(100)

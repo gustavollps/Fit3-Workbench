@@ -2,7 +2,7 @@
 @ entry point: pin_update (b.w-ed from the face update's single epilogue "pop.w {r4-r8,pc}" at 0x2c1da7b6): the only patched stock instruction.
 @ Arming flag: first of all pin_update reads one RAM word (ARM_FLAG_ADDR, reset-cleared: its boot value is the zero flash word ARM_FLAG_FLASH, copied by the image's reset entry, docs/arming-flag.md);
 @ unless it holds exactly ARM_MAGIC (written by a hub app) pin_update pops at once and runs no call at all. ARM_FLAG_ADDR / ARM_MAGIC come from watch/armflag.h via --defsym (gps_pin.py).
-@ Uptime gate: until the boot-relative ms clock reaches GATE_MINUTES (-defsym from gps_pin.py, the single constant) pin_update only reads the clock and pops. Afterwards it finds or lazily creates the pin (see pin_update).
+@ The arming flag remains the only activation gate; after opening Map the next face update can show the pin.
         .syntax unified
         .thumb
         .equ    LV_IMG_CREATE,   (0x2c2905ac | 1)
@@ -78,13 +78,13 @@ pin_update:                                   @ context: tail of FACE_UPDATE; sp
         ldr     r2, =ARM_MAGIC
         cmp     r3, r2
         bne.w   8f                            @ not armed: straight to the stock pop.w {r4-r8,pc}
-        @ --- UPTIME GATE: armed but before the gate opens, the only further code that runs (one call of the stock tick getter, one compare, the stock epilogue). No pin work, mutex or LVGL call.
+        @ Skip the obsolete clock gate without changing code and literal positions: installed Map apps recognize this exact pin signature.
         ldr     r3, =LV_TICK_GET
-        blx     r3                            @ r0 = milliseconds since boot (u32)
+        b.n     7f                            @ no clock call or uptime delay
         ldr     r1, =GATE_MS
         cmp     r0, r1
         blo.w   8f                            @ uptime < GATE_MINUTES (also after a counter wrap, which restarts the gate): stock behaviour, nothing else
-        @ --- gate open: find (or create) the pin among the children of the dot's parent, then show/hide it
+7:      @ armed: find (or create) the pin among the children of the dot's parent, then show/hide it
         ldr     r4, =FACE_PTR
         ldr     r4, [r4]
         CHKPTR  r4, r1, 8f                    @ face

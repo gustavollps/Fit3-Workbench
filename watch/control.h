@@ -10,11 +10,8 @@ enum { HC_SET=1, HC_GET=2, HC_TRIGGER=3, HC_OK=0, HC_INVALID=1, HC_UNAVAILABLE=2
 #define HC_SENT 6u
 #define HC_TIMEOUT_MS 15000u
 #define HC_DEVICE_COUNT 7u
-/* Logical ID 8: ALL OFF, TRIGGER only (protocol/README.md). The gateway reads every
-   light, turns off only those that are on, and has a 30 s deadline; the companion
-   waits 35 s, so the watch waits longer before reporting an unknown outcome. */
+/* Logical ID 8: ALL OFF, TRIGGER only (protocol/README.md). */
 #define HC_ALL_OFF 8u
-#define HC_ALL_OFF_TIMEOUT_MS 40000u
 typedef struct {
     hc_u8 state[HC_DEVICE_COUNT], pending, device, type, desired, status;
     hc_u16 next_id, request_id;
@@ -66,7 +63,7 @@ static __attribute__((unused)) void hc_sent(HcState *s) {
     s->pending=0; s->status=HC_SENT;
 }
 static __attribute__((unused)) int hc_tick(HcState *s, hc_u32 now) {
-    if (s->pending && now-s->started>=(s->device==HC_ALL_OFF ? HC_ALL_OFF_TIMEOUT_MS : HC_TIMEOUT_MS)) {
+    if (s->pending && now-s->started>=HC_TIMEOUT_MS) {
         hc_forget(s); s->pending=0; s->status=HC_TIMEOUT; return 1;
     }
     return 0;
@@ -80,9 +77,10 @@ static __attribute__((unused)) inline int hc_slot_begin(HcSlot *s, hc_u8 seq0, h
     return 1;
 }
 static __attribute__((unused)) inline void hc_slot_end(HcSlot *s, hc_u8 status) { s->pending=0; s->status=status; }
-/* 1 when the wait ran out (HC_TIMEOUT). `device` is the button's logical ID; ALL OFF waits longer. */
+/* 1 when the wait ran out (HC_TIMEOUT). */
 static __attribute__((unused)) inline int hc_slot_tick(HcSlot *s, hc_u8 device, hc_u32 now) {
-    if (s->pending && now-s->started>=(device==HC_ALL_OFF ? HC_ALL_OFF_TIMEOUT_MS : HC_TIMEOUT_MS)) { hc_slot_end(s, HC_TIMEOUT); return 1; }
+    (void)device;
+    if (s->pending && now-s->started>=HC_TIMEOUT_MS) { hc_slot_end(s, HC_TIMEOUT); return 1; }
     return 0;
 }
 #endif

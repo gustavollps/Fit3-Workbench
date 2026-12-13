@@ -5,7 +5,7 @@ A 31 x 31 green map pin appears on the watch face, just above the notification d
 ONE redirect in the stock face window (a single patched stock instruction) plus code and pixels in the free flash (details and evidence: docs/gps-pin-patch.md, "Design: uptime gate + single hook"):
 
   Hook    0x2c1da7b6  `pop.w {r4-r8,pc}` (bde8f081) -> `b.w pin_update`: the single epilogue of the face update. pin_update first reads the reset-cleared arming flag (RAM ARM_FLAG_ADDR, watch/armflag.h); unless it
-          holds exactly ARM_MAGIC it pops at once (no call at all). Armed, it reads the stock ms clock (lv_tick_get); below GATE_MINUTES of uptime it pops and does nothing else. Afterwards it finds the pin among the dot's parent's children (or creates it once, hidden, as the last child) and shows or hides it, then pops the same registers.
+          holds exactly ARM_MAGIC it pops at once (no call at all). Armed, it immediately finds the pin among the dot's parent's children (or creates it once, hidden, as the last child) and shows or hides it, then pops the same registers.
   Code    0x2c3aee00.. (free flash, zero in the stock image, checked): pin.S assembled with arm-none-eabi-as/ld, the indexed4 pixels from pin31.bin (mkpin.py).
 
 Use as a module (watch/build_tile_package.py --gps-pin) or stand-alone on an already built package (hub or tile package):
@@ -22,7 +22,7 @@ CODE_BASE = 0x2c3aee00            # inside the stock free flash 0x2c3a0524..0x2c
 FREE_START = 0x2c3a0524           # start of the stock free flash (as watch/../build_package.py FREE_START); the hub/tile loader + icon start here
 FREE_END = 0x2c3af920
 HOOK = (0x2c1da7b6, bytes.fromhex("bde8f081"), "pop.w {r4-r8,pc} (single epilogue of the face update 0x2c1da72c)")
-# UPTIME GATE. The one named constant: the pin code does nothing but read the clock until the boot-relative uptime reaches GATE_MINUTES (first version: 20 min; a tighter window can follow once the hook is proven on a band).
+# LEGACY BINARY LAYOUT. The unused clock gate remains assembled to preserve the Map app signature. Original purpose: the pin code does nothing but read the clock until the boot-relative uptime reaches GATE_MINUTES (first version: 20 min; a tighter window can follow once the hook is proven on a band).
 # Reason for a gate at all (assumption, unverified: the boot order of the GUI task and the Bluetooth stack was not checked): a fault in the pin code during the first face build could boot-loop a band that nothing but Samsung service can reflash.
 GATE_MINUTES = 20
 # Clock = the stock lv_tick_get (not patched, but pin.S depends on it): ms = counter * 1000 >> 14, where the counter comes from the veneer at 0x2c2be038 (a jump through a literal into code outside the main image).
@@ -79,7 +79,7 @@ def patches(orig, code, sym, base=CODE_BASE):
     assert orig[at(HOOK[0]):at(HOOK[0]) + 4] == HOOK[1], "hook site %#x does not hold %s (another version, or already patched)" % (HOOK[0], HOOK[1].hex())
     assert orig[at(0x2c288ef4):at(0x2c288ef4) + len(TICK_GET_BYTES)] == TICK_GET_BYTES, "lv_tick_get (the uptime gate's clock) is not the stock code at 0x2c288ef4"
     assert orig[at(TICK_VENEER[0]):at(TICK_VENEER[0]) + len(TICK_VENEER[1])] == TICK_VENEER[1], "the tick veneer at %#x is not the stock one" % TICK_VENEER[0]
-    assert 0 < GATE_MINUTES * 60 * 1000 < 1 << 31, "gate constant out of range"
+    assert 0 < GATE_MINUTES * 60 * 1000 < 1 << 31, "legacy layout constant out of range"
     out.append((HOOK[0], HOOK[1], enc_b(HOOK[0], sym["pin_update"] & ~1), "Hook: " + HOOK[2] + " -> b.w pin_update"))
     return out
 

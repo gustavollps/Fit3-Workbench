@@ -403,11 +403,12 @@ int main(int argc, char **argv) {
       mf_area_project(&ov, 0, 200000, 240, 240, &sx, &sy); assert(sy < 0); }
     assert(mu_hit(0, 402, 32, 38) == MU_GEAR && mu_hit(0, 402, 224, 38) == MU_EXIT && mu_hit(0, 402, 128, 38) == MU_RING && mu_hit(0, 402, 84, 38) == MU_GEAR && mu_hit(0, 402, 85, 38) == MU_RING && mu_hit(0, 402, 170, 38) == MU_EXIT);
     assert(mu_hit(0, 402, 32, 100) == MU_NONE && mu_hit(0, 402, 100, 150) == MU_NONE);
-    assert(mu_hit(0, 402, 20, 320) == MU_ZIN && mu_hit(0, 402, 20, 380) == MU_ZOUT && mu_hit(0, 402, 70, 300) == MU_NONE && mu_hit(0, 402, 20, 200) == MU_NONE);
-    assert(mu_hit(0, 256, 20, 170) == MU_ZIN && mu_hit(0, 256, 20, 240) == MU_ZOUT);        /* a shorter picture keeps the zoom column at its bottom */
+    assert(mu_hit_offline(0, 0, 402, 20, 320) == MU_ZIN && mu_hit_offline(0, 0, 402, 20, 380) == MU_ZOUT && mu_hit_offline(0, 0, 402, 70, 300) == MU_NONE && mu_hit(0, 402, 20, 200) == MU_NONE);
+    assert(mu_hit_offline(0, 0, 256, 20, 170) == MU_ZIN && mu_hit_offline(0, 0, 256, 20, 240) == MU_ZOUT);        /* a shorter picture keeps the zoom column at its bottom */
     assert(mu_hit(1, 402, 25, 30) == MU_CLOSE && mu_hit(1, 402, 128, 30) == MU_CLOSE && mu_hit(1, 402, 255, 0) == MU_SETTINGS && mu_hit(1, 402, 255, 61) == MU_SETTINGS);
     assert(mu_hit(4,402,128,100)==MU_SET_TIMEOUT && mu_hit(4,402,128,220)==MU_SET_MUSIC);
     assert(mu_hit(5,402,128,80)==MU_SET_ROW0 && mu_hit(5,402,128,390)==MU_SET_MORE && mu_hit(5,402,128,30)==MU_CLOSE);
+    assert(mu_hit(1, 402, 35, 149) == MU_TAB_VIEW && mu_hit(2, 402, 120, 149) == MU_TAB_TRACK && mu_hit(1, 402, 35, 150) == MU_NONE && mu_hit(3, 402, 210, 109) == MU_TAB_PACE && mu_hit(3, 402, 128, 110) == MU_MODE);
     assert(mu_hit(1, 402, 35, 82) == MU_TAB_VIEW && mu_hit(1, 402, 120, 82) == MU_TAB_TRACK && mu_hit(1, 402, 210, 82) == MU_TAB_PACE);
     assert(mu_hit(1, 402, 35, 358) == MU_ROTL && mu_hit(1, 402, 97, 358) == MU_FIT && mu_hit(1, 402, 159, 358) == MU_NORTH && mu_hit(1, 402, 221, 358) == MU_ROTR);
     assert(mu_hit_offline(2, 1, 402, 35, 358) == MU_REVERSE && mu_hit_offline(2, 1, 402, 97, 358) == MU_PLAY && mu_hit_offline(2, 1, 402, 159, 358) == MU_STOP && mu_hit_offline(2, 1, 402, 221, 358) == MU_FORWARD);
@@ -454,15 +455,15 @@ int main(int argc, char **argv) {
     { static Guarded other; int menu, x, y;
       for (menu = 0; menu < 4; menu++) {
         gopen(&g); gopen(&other); mu_draw(&g.c, menu, 0, 0, 0, 0, 0); mu_draw(&other.c, menu, 0, 75, 1, 0, 0);
-        for (y = 0; y < 4; y++) for (x = 0; x < W; x++) {
+        for (y = 0; y < MU_BAR_H; y++) for (x = 0; x < W; x++) {
           unsigned col = other.c.pix[(y * W + x) * 2] | (other.c.pix[(y * W + x) * 2 + 1] << 8);
           assert(col == (x < W * 3 / 4 ? MU_GREEN : MU_TRACK));
         }
-        assert(memcmp(g.c.pix + 4 * W * 2, other.c.pix + 4 * W * 2, (H - 4) * W * 2) == 0);
+        assert(memcmp(g.c.pix + MU_BAR_H * W * 2, other.c.pix + MU_BAR_H * W * 2, (H - MU_BAR_H) * W * 2) == 0);
         gcheck(&g); gcheck(&other);
       } }
     /* The disabled Track row retains all four legible icons on dark tiles. */
-    { int x, y = MU_BOTTOM(H) + 30; const int centers[] = { 35, 97, 159, 221 };
+    { int x, y = MU_BOTTOM(H) + 38; const int centers[] = { 35, 97, 159, 221 };
       gopen(&g); mu_draw(&g.c, 2, 0, 0, 0, 0, 0); mu_track_disabled(&g.c);
       for (x = 0; x < 4; x++) {
           int p = (y * W + centers[x]) * 2;
@@ -562,7 +563,7 @@ int main(int argc, char **argv) {
       assert(!c.pix[(190 * 256 + 128) * 2] && !c.pix[(190 * 256 + 128) * 2 + 1]);
     }
     /* Approximate location: true radius scales with zoom; huge radii fill only the
-       viewport, with guard bytes intact. Unknown accuracy changes nothing. */
+       viewport, with guard bytes intact. Unknown legacy accuracy changes nothing. */
     { md_u8 pixels[2 * 32 * 32 + 16]; MdCanvas c; unsigned k;
       memset(pixels, 0xa5, sizeof pixels); md_canvas(&c, pixels + 8, 32, 32, 16);
       memset(c.pix, 0, 32 * 32 * 2); mu_accuracy(&c, 16, 16, 0, 256);

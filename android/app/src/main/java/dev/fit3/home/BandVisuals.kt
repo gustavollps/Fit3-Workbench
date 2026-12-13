@@ -18,7 +18,10 @@ object BandVisuals {
         "map" to "map_app", "map_app" to "map_app", "to-do" to "todo", "todo" to "todo",
         "shortcuts" to "shortcuts", "sets timer" to "sets_timer", "sets_timer" to "sets_timer",
         "level" to "level", "counter" to "counter", "dice" to "dice",
-        "tennis score" to "tennis", "tennis" to "tennis", "mars production" to "mars", "mars" to "mars"
+        "tennis score" to "tennis", "tennis" to "tennis", "mars production" to "mars", "mars" to "mars",
+        "photo" to "photo_app", "photo_app" to "photo_app", "music" to "music_app", "music_app" to "music_app",
+        "space probe" to "space_probe", "space_probe" to "space_probe",
+        "whatsapp viewer" to "whatsapp_viewer", "whatsapp_viewer" to "whatsapp_viewer"
     )
     private val tiles = setOf("home_controls", "todo", "shortcuts", "sets_timer", "level")
     private val cache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
@@ -37,7 +40,7 @@ object BandVisuals {
     fun tilePreview(view: ImageView, name: String?): Boolean = show(view, key(name)?.let { if (it in tiles) "tile_$it" else "detail_$it" })
     fun detailPreview(view: ImageView, name: String?): Boolean = show(view, key(name)?.let { "detail_$it" })
     fun bandFrame(view: ImageView): Boolean = show(view, "band_frame")
-    fun sceneIcon(view: ImageView, index: Int): Boolean = show(view, if (index in 0..13) "scene_$index" else null)
+    fun sceneIcon(view: ImageView, index: Int): Boolean = show(view, if (index in 0..14) "scene_$index" else null)
 
     private fun show(view: ImageView, name: String?): Boolean {
         val request = Any()

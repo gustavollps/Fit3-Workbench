@@ -39,6 +39,8 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
     private lateinit var photoState: TextView
     private lateinit var photoStatus: TextView
     private lateinit var photoAllow: Button
+    private lateinit var photoNotificationState: TextView
+    private lateinit var photoNotificationAllow: Button
     private lateinit var column: android.widget.LinearLayout
     private lateinit var scrollView: android.widget.ScrollView
     private val listener: () -> Unit = { act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing) render() } }
@@ -63,11 +65,41 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
         // Band photo: the media permission the Photo app's request needs, and a send without the band's button.
         val photoSize = ui.selector(act.getString(R.string.photo_size_title), listOf(act.getString(R.string.photo_size_small), act.getString(R.string.photo_size_normal), act.getString(R.string.photo_size_large)),
             { PhotoRequests.size(act) }) { PhotoRequests.setSize(act, it) }
+        val qualityValue = ui.text("", 15f, ui.accentText, bold = true)
+        val qualitySlider = SeekBar(act).apply {
+            max = PhotoQuality.MAX - PhotoQuality.MIN
+            progress = PhotoQuality.get(act) - PhotoQuality.MIN
+        }
+        fun showQuality(quality: Int) {
+            qualityValue.text = act.getString(R.string.photo_quality_value, quality)
+            qualitySlider.contentDescription = act.getString(R.string.photo_quality_accessibility, quality)
+        }
+        showQuality(PhotoQuality.get(act))
+        qualitySlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                val quality = value + PhotoQuality.MIN
+                showQuality(quality)
+                if (fromUser) PhotoQuality.set(act, quality)
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        })
+        val photoQuality = ui.column().apply {
+            setPadding(0, ui.dp(12), 0, 0)
+            addView(ui.titleRow(ui.text(act.getString(R.string.photo_quality_title), 15f), null, qualityValue))
+            addView(qualitySlider)
+            addView(ui.muted(act.getString(R.string.photo_quality_hint)))
+        }
+        photoNotificationState = ui.body("")
+        photoNotificationAllow = ui.secondary(act.getString(R.string.photo_notification_access)) {
+            runCatching { act.startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                .onFailure { ui.setStatus(photoStatus, act.getString(R.string.photo_notification_settings_error), true) }
+        }
         photoState = ui.body(""); photoStatus = ui.status()
         photoAllow = ui.secondary(act.getString(R.string.photo_allow)) { act.requestPermissions(arrayOf(PhotoRequests.permission()), 4) }
         val photoSend = ui.secondary(act.getString(R.string.photo_send)) { PhotoRequests.handle(act); ui.setStatus(photoStatus, act.getString(R.string.photo_sending)) }
-        val photoMore = ui.collapsible(act.getString(R.string.photo_more), ui.muted(act.getString(R.string.photo_hint)), ui.muted(act.getString(R.string.photo_size_hint)).apply { setPadding(0, ui.dp(6), 0, 0) })
-        col.addView(ui.card(ui.heading(act.getString(R.string.photo_title)), photoState, photoSize.apply { (layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = ui.dp(8) }, ui.row(photoAllow, photoSend), photoStatus, photoMore.view))
+        val photoMore = ui.collapsible(act.getString(R.string.photo_more), ui.muted(act.getString(R.string.photo_size_hint)).apply { setPadding(0, ui.dp(6), 0, 0) })
+        col.addView(ui.card(ui.heading(act.getString(R.string.photo_title)), photoState, photoNotificationState, photoNotificationAllow, photoSize.apply { (layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = ui.dp(8) }, photoQuality, ui.row(photoAllow, photoSend), photoStatus, photoMore.view))
         // Band storage: a read-only check of the files this project keeps on the band, run only on the button.
         col.addView(storage.build())
         // Check band data: a read-only resync of everything the app remembers about the band.
@@ -143,6 +175,16 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
         scrollView.post { scrollView.scrollTo(0, 0) }
         renderPc()
     }
+    fun showFirmware() {
+        debug.expand()
+        val target = firmware.open()
+        scrollView.post {
+            val rect = android.graphics.Rect()
+            target.getDrawingRect(rect)
+            scrollView.offsetDescendantRectToMyCoords(target, rect)
+            scrollView.smoothScrollTo(0, rect.top)
+        }
+    }
     fun start() { PosProbeJob.listeners.add(listener); BandLink.listeners.add(listener); firmware.start(); render() }
     fun stop() { PosProbeJob.listeners.remove(listener); BandLink.listeners.remove(listener); firmware.stop() }
     /** Once a second while the app is resumed. */
@@ -152,6 +194,9 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
         val ok = PhotoRequests.allowed(act)
         photoState.text = act.getString(if (ok) R.string.photo_allowed else R.string.photo_denied)
         photoAllow.visibility = if (ok) View.GONE else View.VISIBLE
+        val enabled = WhatsAppPhotos.enabled(act)
+        photoNotificationState.text = act.getString(if (enabled) R.string.photo_notification_enabled else R.string.photo_notification_disabled)
+        photoNotificationAllow.visibility = if (!enabled) View.VISIBLE else View.GONE
         val last = PhotoRequests.lastResult
         if (!PhotoRequests.running.get() && last.isNotEmpty()) ui.setStatus(photoStatus, act.getString(R.string.photo_last, last), !last.startsWith("OK"))
     }

@@ -19,7 +19,7 @@ android {
     sourceSets.getByName("main").assets.srcDir(file("build-f3x/assets"))
     if (publicRelease) {
         require(file("build-firmware/assets/firmware").isDirectory) { "Run scripts/build-public-apk to stage the release firmware" }
-        sourceSets.getByName("main").assets.srcDir(file("build-firmware/assets"))
+        sourceSets.getByName("release").assets.srcDir(file("build-firmware/assets"))
         sourceSets.getByName("main").assets.srcDir(file("build-public-info/assets"))
     }
     ndkVersion = "27.2.12479018"

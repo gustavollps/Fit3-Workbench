@@ -23,6 +23,21 @@ object Notifications {
     const val PHOTO_CLOSE = "PHOTO CLOSE"
     const val PHOTO_NEW = "PHOTO NEW"
     fun isPhotoNew(text: String?): Boolean = text == PHOTO_NEW || (text?.length == PHOTO_NEW.length + 2 && text.startsWith("$PHOTO_NEW ") && photoSize(text) != null)
+    /** Viewer requests require an exact positive decimal message time, not a newest-image fallback. */
+    const val WA_PHOTO = "WA PHOTO "
+    data class WhatsAppPhotoRequest(val time: Long, val titleHash: Long? = null, val textHash: Long? = null)
+    fun whatsAppPhotoRequest(text: String?): WhatsAppPhotoRequest? {
+        if (text == null || !text.startsWith(WA_PHOTO)) return null
+        val parts = text.substring(WA_PHOTO.length).split(' ')
+        if (parts.size != 1 && parts.size != 3) return null
+        val value = parts[0]
+        if (value.isEmpty() || value.length > 19 || value.any { it !in '0'..'9' }) return null
+        val time = value.toLongOrNull()?.takeIf { it > 0L } ?: return null
+        if (parts.size == 1) return WhatsAppPhotoRequest(time)
+        fun hash(s: String): Long? = s.takeIf { it.length == 8 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }?.toLongOrNull(16)
+        return WhatsAppPhotoRequest(time, hash(parts[1]) ?: return null, hash(parts[2]) ?: return null)
+    }
+    fun whatsAppPhotoTime(text: String?): Long? = whatsAppPhotoRequest(text)?.time
     /** Either request may end in " 0", " 1" or " 2": the picture size the band chose (small, normal, large; PhotoFrame.SIZE_*). Null: no size, the companion's setting applies. */
     fun photoSize(text: String?): Int? = text?.takeIf { it.length >= 2 && it[it.length - 2] == ' ' && (it.startsWith(PHOTO) || it.startsWith(PHOTO_NEW)) }?.last()?.digitToIntOrNull()?.takeIf { it in 0..2 }
     private const val PREFS = "band"
@@ -98,6 +113,10 @@ class ReplyReceiver : BroadcastReceiver() {
         if (RouteRequest.claims(text)) { RouteRequests.handle(context, text); return }
         if (text == Notifications.PHOTO_OPEN) { PhotoWarm.open(context); return }
         if (text == Notifications.PHOTO_CLOSE) { PhotoWarm.close(context); return }
+        if (text.startsWith(Notifications.WA_PHOTO)) {
+            Notifications.whatsAppPhotoRequest(text)?.let { PhotoRequests.handle(context, whatsAppTime = it.time, whatsAppTitleHash = it.titleHash, whatsAppTextHash = it.textHash) }
+            return
+        }
         if (Notifications.isPhoto(text)) { PhotoRequests.handle(context, size = Notifications.photoSize(text)); return }
         if (Notifications.isPhotoNew(text)) { PhotoRequests.handle(context, newOnly = true, size = Notifications.photoSize(text)); return }
         val settings = SettingsStore(context).load() ?: return

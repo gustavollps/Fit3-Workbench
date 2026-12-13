@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The firmware flash uploads, verifies and then starts the update:
+ * The firmware flash, step for step the PC's `f3_flash.py --upload --verify --start-update` (docs/firmware-flashing.md, section 3 step 6):
  * each stage in a session of its own with a pause between, the upload of 39,600-byte CRC-checked blocks to /user/ota/R390_WEB_FOTA.bin,
  * the size check, the byte-for-byte read-back, and only then the OTA command. A flash that is interrupted before the command installs nothing.
  * The band link is reached through [Sessions] so tests can run it on a mock band; the package is validated by [FirmwarePackage] before this runs.
@@ -46,6 +46,13 @@ object FirmwareFlash {
         trace("upload ${data.size} bytes to ${BandFiles.OTA_PATH}")
         stage(Stage.UPLOADING, 0, data.size)
         sessions.run("Firmware upload", UPLOAD_TIMEOUT_MS, IDLE_MS) { f ->
+            // Read the probe file in the same session immediately before the first write.
+            // The file contains no timestamp: the user must open Space probe first.
+            val free = BandSpace.parse(f.read(BandSpace.PATH, BandSpace.MAX))?.user?.free
+                ?: throw IllegalStateException("No valid band storage reading. Open Space probe on the band and try again.")
+            if (free < FirmwareRequirements.MIN_BAND_FREE)
+                throw IllegalStateException("Band reports ${BandSpace.size(free)} free. Free at least 25 MiB and open Space probe again.")
+            check()
             f.write(BandFiles.OTA_PATH, data) { sent, total -> check(); touch(); stage(Stage.UPLOADING, sent, total) }
         }
         trace("uploaded; the band acknowledged every block")
@@ -87,12 +94,24 @@ object FirmwareFlash {
 /** What the user and the phone must have in place before a flash starts. Pure, so the same rule gates the screen, the service and the tests. */
 object FirmwareRequirements {
     const val MIN_PHONE_BATTERY = 30
+    const val MIN_BAND_FREE = 25L * 1024 * 1024
+
+    fun matchesVerifiedSelection(selectedSha: String?, verifiedSha: String): Boolean = selectedSha == null || selectedSha == verifiedSha
 
     data class Inputs(
         val nearbyPermission: Boolean, val notificationPermission: Boolean, val batteryOptimizationRemoved: Boolean,
         val bandBonded: Boolean, val linkFree: Boolean, val phoneBatteryPercent: Int, val phoneCharging: Boolean,
         val packageValid: Boolean, val confirmedVersion: Boolean, val confirmedCharger: Boolean, val confirmedRisk: Boolean, val typedFlash: String,
+        val bandFreeBytes: Long? = null,
     )
+
+    fun uploadMissing(i: Inputs): List<String> = missing(i) + when {
+        i.bandFreeBytes == null -> listOf("Read band storage with Space probe before uploading.")
+        i.bandFreeBytes < MIN_BAND_FREE -> listOf("Free at least 25 MiB on the band and read Space probe again.")
+        else -> emptyList()
+    }
+
+    fun stagePercent(done: Int, total: Int): Int = if (total > 0) (done.toLong().coerceIn(0, total.toLong()) * 100 / total).toInt() else 0
 
     /** Everything still missing, in the order the screen shows it; empty = ready. */
     fun missing(i: Inputs): List<String> = buildList {
@@ -101,7 +120,7 @@ object FirmwareRequirements {
         if (!i.batteryOptimizationRemoved) add("Remove the companion's battery optimization (Android may otherwise stop the transfer midway).")
         if (!i.bandBonded) add("Pair the band with this phone first.")
         if (!i.linkFree) add("The band link is in use by another companion feature; stop it first.")
-        if (!i.phoneCharging && i.phoneBatteryPercent < MIN_PHONE_BATTERY) add("Charge the phone: at least $MIN_PHONE_BATTERY % or on a charger (the flash takes about 20 to 40 minutes).")
+        if (!i.phoneCharging || i.phoneBatteryPercent < MIN_PHONE_BATTERY) add("Charge the phone: it must be charging and at least $MIN_PHONE_BATTERY %.")
         if (!i.packageValid) add("Choose a firmware package that passes the checks.")
         if (!i.confirmedVersion) add("Confirm the band runs exactly ${FirmwarePackage.VERSION}.")
         if (!i.confirmedCharger) add("Confirm the band is on its charger, at 50 % or more, next to the phone.")
@@ -136,7 +155,7 @@ class FlashLog(private val load: () -> String?, private val save: (String) -> Un
         if (r.outcome != FlashOutcome.RUNNING || r.task in runningHere) return r
         val started = r.stage == FirmwareFlash.Stage.STARTING.name || r.stage == FirmwareFlash.Stage.SENT.name
         return r.copy(outcome = FlashOutcome.INTERRUPTED, detail = if (started)
-            "The companion stopped while sending the update command. The band may be installing: leave it alone on its charger for at least 10 minutes."
+            "The companion stopped while sending the update command. The band may be installing: leave it alone on its charger for at least 10 minutes, then see docs/firmware-flashing.md section 3 step 7."
         else "The companion stopped before the update started (phone restart or force stop). Nothing was installed. Restart the band if later writes fail, then flash again.")
     }
 }

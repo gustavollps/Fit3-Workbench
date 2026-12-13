@@ -71,6 +71,7 @@ class MapTab(private val act: Activity, private val ui: Ui) {
 
     fun build(): View {
         val (scroll, col) = ui.screen(act.getString(R.string.map_title), act.getString(R.string.map_subtitle))
+        runCatching { library.migrate() }.onFailure { routeError = "Could not migrate your existing map: ${it.message}" }
         libraryInfo = ui.body("")
         libraryButton = ui.secondary("Open library") { openLibrary() }
         col.addView(DesyncChip(act, ui, setOf(BandSection.MAPS)).view)
@@ -213,13 +214,13 @@ class MapTab(private val act: Activity, private val ui: Ui) {
     }
 
     private fun refreshPins() {
-        if (decodedMap == null) return
-        val pins = pinStore.get()
+        val map = decodedMap ?: return
+        val pins = pinStore.get(map)
         preview.pins = pins; expandedPreview?.pins = pins
     }
 
-    private fun savePins(pins: List<MapPin>) {
-        pinStore.put(pins)
+    private fun savePins(map: DecodedMap, pins: List<MapPin>) {
+        pinStore.put(map, pins)
         runCatching { library.updatePins(pins) }.onFailure { routeError = "Could not save pins: ${it.message}" }
         refreshPins()
     }
@@ -228,7 +229,7 @@ class MapTab(private val act: Activity, private val ui: Ui) {
         view.onPinPress = { x, y ->
             val map = decodedMap
             if (map != null) {
-                if (pinStore.get().size >= MapPins.MAX) {
+                if (pinStore.get(map).size >= MapPins.MAX) {
                     android.app.AlertDialog.Builder(act).setMessage("You can add up to ${MapPins.MAX} pins. Remove one first.").setPositiveButton("OK", null).show()
                 } else {
                     val input = ui.input("Pin label (up to 20 characters)").apply {
@@ -243,7 +244,7 @@ class MapTab(private val act: Activity, private val ui: Ui) {
                             if (label.isEmpty() || label.any { it !in ' '..'~' }) {
                                 input.error = "Use 1–20 basic Latin characters"
                             } else {
-                                savePins(pinStore.get() + MapPin(x, y, label)); dialog.dismiss()
+                                savePins(map, pinStore.get(map) + MapPin(x, y, label)); dialog.dismiss()
                             }
                         }
                     }
@@ -256,13 +257,13 @@ class MapTab(private val act: Activity, private val ui: Ui) {
     private fun managePins() {
         val map = decodedMap
         if (map == null) { android.app.AlertDialog.Builder(act).setMessage("Download a band map first, then long-press it to add pins.").setPositiveButton("OK", null).show(); return }
-        val pins = pinStore.get()
+        val pins = pinStore.get(map)
         if (pins.isEmpty()) { android.app.AlertDialog.Builder(act).setMessage("Long-press the map to add a reference pin.").setPositiveButton("OK", null).show(); return }
         android.app.AlertDialog.Builder(act).setTitle("Remove a reference pin")
             .setItems(pins.map { it.label }.toTypedArray()) { _, index ->
                 android.app.AlertDialog.Builder(act).setMessage("Remove ${pins[index].label}?")
                     .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
-                        savePins(pins.filterIndexed { i, _ -> i != index })
+                        savePins(map, pins.filterIndexed { i, _ -> i != index })
                     }.show()
             }.setNegativeButton("Done", null).show()
     }

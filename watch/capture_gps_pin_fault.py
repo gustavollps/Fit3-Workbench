@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Fault-injection test of the GPS pin patch (watch/gps_pin/, docs/gps-pin-patch.md): hostile notice-store states and hostile face state, run through the real per-tick hook (0x2c1dc2fc ->
 face update 0x2c1da72c -> the single hook, pin_update) and through the face builder 0x2c1dab24. pin_update first checks the reset-cleared arming flag (RAM word gps_pin.ARM_FLAG_ADDR must hold exactly ARM_MAGIC,
-watch/armflag.h; the flag section proves that a disarmed band runs nothing but two loads, a compare and the stock pop, with a mutant check), then it is gated by uptime (stock lv_tick_get, faked here; GATE_MINUTES from gps_pin.py), then finds or creates the pin among the dot's parent's children;
-the gate section proves that below the gate nothing but the clock read runs (with a mutant check). Boot-loop signature, as far as a function-level emulator can see one: EmuFault, EmuTimeout (hang), a hit on the reset entry stubs
+watch/armflag.h; the flag section proves that a disarmed band runs nothing but two loads, a compare and the stock pop, with a mutant check), then immediately finds or creates the pin among the dot's parent's children. The disarmed-path checks include a flag-branch mutant. Boot-loop signature, as far as a function-level emulator can see one: EmuFault, EmuTimeout (hang), a hit on the reset entry stubs
 0x2c080010/14, a read or write at 0..0xfff, the poison 0xa5a5a5a5, and (strict mode, stricter than the firmware's silent lazy page mapping) any DATA READ by the pin's own code that is not inside the
 stack, flash, the notice list head, an LVGL block or one of the records the test built (a wild pointer), any write by the pin's code outside the stack, and an unbalanced notice mutex.
 Every hostile case must end with the pin HIDDEN ("no pin"), except the cases that say visible. Exit status 1 on any FAIL.
@@ -36,7 +35,7 @@ GATE_MS = gps_pin.GATE_MINUTES * 60 * 1000             # lv_tick_get is in milli
 TICK_GET = 0x2c288ef4
 ARM_FLAG_ADDR, ARM_MAGIC = gps_pin.ARM_FLAG_ADDR, gps_pin.ARM_MAGIC   # the emulator runs no reset copy, so the word starts 0 (the flash value = disarmed); armed below for every case that needs the pin
 PK = "dev.fit3.home"
-HOME = (PK, "Fit 3 Link", "")
+HOME = (PK, "Fit 3 Companion", "Band link ready (no results)")
 GPS = (PK, "GPS transmitting", "GPS transmitting")
 NODE = 0x568                                          # the list node of a record lives inside it at +0x568 (next +8, record +0x10), as in the stock layout the patch reads
 results = []
@@ -415,10 +414,7 @@ def at_end(kind, end):
 for rn, end in (("SRAM", 0x20140000), ("PSRAM span", PS_END)):
     lazy("dot object in the last 0x80 bytes of %s: accepted, one pin" % rn, False, True, setup=at_end("dot", end))
     lazy("children array in the last word of %s: accepted, one pin" % rn, False, True, setup=at_end("arr", end))
-# --- UPTIME GATE (the boot-loop protection): below the gate NOTHING of the pin runs. pin_update's first five instructions are `ldr r3,=lv_tick_get; blx r3; ldr r1,=GATE_MS; cmp r0,r1; blo.w <pop>`.
-# Closed gate: the only executed addresses are those five + the pop; the only other code reached is lv_tick_get (the fake clock, called exactly once); no store except the trampoline's own frame push; no mutex; every
-# byte of SRAM and of the PSRAM arena identical; r4-r8, sp and the return address exactly as the stock `pop.w {r4-r8,pc}` leaves them. (r0-r3/r12/lr are dead at the hook for both callers: they reload FACE_PTR and the flags.)
-# ARMING FLAG first: `ldr r3,=ARM_FLAG_ADDR; ldr r3,[r3]; ldr r2,=ARM_MAGIC; cmp r3,r2; bne.w <pop>` (12 bytes), then the gate (12 bytes) at GATE_AT.
+# --- Arming flag: preserve the original first instructions and prove disarmed execution exits without side effects.
 def lit(at, h): return struct.unpack("<I", e.read(((at + 4) & ~3) + (h & 0xff) * 4, 4))[0]               # literal of a 16-bit `ldr rX,[pc,#imm8*4]` at `at`
 def bcond_w(at):                                                                                      # (cond, target) of a B<cond>.W (T3) at `at`
     h1, h2 = struct.unpack("<HH", e.read(at, 4)); assert (h1 & 0xf800) == 0xf000 and (h2 & 0xd000) == 0x8000, "no B<cond>.W at %#x" % at
@@ -431,21 +427,20 @@ assert lit(PIN_UPDATE, fh[0]) == ARM_FLAG_ADDR and lit(PIN_UPDATE + 4, fh[2]) ==
 assert bcond_w(PIN_UPDATE + 8) == (1, POP_AT), "flag branch is not bne.w to the stock pop.w at %#x: %s" % (POP_AT, bcond_w(PIN_UPDATE + 8))
 FLAG_BR = PIN_UPDATE + 8
 GATE_AT = PIN_UPDATE + 12
-GATE_CODE = e.read(GATE_AT, 12); gh = struct.unpack("<6H", GATE_CODE)
-assert (gh[0] & 0xf800) == 0x4800 and (gh[0] >> 8) & 7 == 3 and gh[1] == 0x4798 and (gh[2] & 0xf800) == 0x4800 and (gh[2] >> 8) & 7 == 1 and gh[3] == 0x4288, "gate prologue is not ldr r3 / blx r3 / ldr r1 / cmp r0,r1: %s" % GATE_CODE.hex()
-assert bcond_w(GATE_AT + 8) == (3, POP_AT), "gate branch is not blo.w to the stock pop.w: %s" % GATE_CODE.hex()      # B<cond>.W T3, cond 3 = lo (unsigned <)
-ldr_r3, ldr_r1 = lit(GATE_AT, gh[0]), lit(GATE_AT + 4, gh[2])
-assert ldr_r3 == TICK_GET | 1 and ldr_r1 == GATE_MS, "gate literals: tick getter %#x (want %#x), limit %d (want %d ms = %d min)" % (ldr_r3, TICK_GET | 1, ldr_r1, GATE_MS, gps_pin.GATE_MINUTES)
-FLAG_PCS = {PIN_UPDATE + o for o in (0, 2, 4, 6, 8)} | {POP_AT}                                         # all a disarmed band may execute of the pin
-GATE_PCS = FLAG_PCS | {GATE_AT + o for o in (0, 2, 4, 6, 8)}                                            # all an armed band below the gate may execute
-print("INFO  flag: word %#x, magic %#x, bne.w at %#x; gate: lv_tick_get %#x, limit %d ms (%d min), blo.w at %#x, stock pop.w at %#x" % (ARM_FLAG_ADDR, ARM_MAGIC, FLAG_BR, ldr_r3 & ~1, ldr_r1, gps_pin.GATE_MINUTES, GATE_AT + 8, POP_AT))
+# The old gate is bypassed by a 16-bit unconditional branch; decode its destination.
+branch = struct.unpack("<H", e.read(GATE_AT + 2, 2))[0]
+assert branch & 0xf800 == 0xe000, "obsolete uptime gate is not bypassed"
+off = (branch & 0x7ff) << 1
+off = off - 0x1000 if off & 0x800 else off
+assert GATE_AT + 6 + off == GATE_AT + 12, "uptime bypass target is incorrect"
+FLAG_PCS = {PIN_UPDATE + o for o in (0, 2, 4, 6, 8)} | {POP_AT}
+print("INFO  flag: word %#x, magic %#x, bne.w at %#x, stock pop.w at %#x; uptime gate bypassed" % (ARM_FLAG_ADDR, ARM_MAGIC, FLAG_BR, POP_AT))
 FRAME = (STACK_TOP - 24, STACK_TOP)
 SENT = {UC_ARM_REG_R4 + i: 0x44444444 + 0x01010101 * i for i in range(5)}             # r4..r8
 SNAP = ((0x20000000, 0x800000, "SRAM"), (0x3cd30000, 0x1f4000, "PSRAM arena"), (LV_HEAP[0], LV_HEAP[1] - LV_HEAP[0], "LVGL heap"))
 def snap(): return [e.read(a, n) for a, n, _ in SNAP]
 def gate_run(clock, gps=True, flag=ARM_MAGIC):
-    """one pin_update through the trampoline at `clock` with the arming word = `flag`, everything observed. Returns (list of problems, whether pin_update did more than allowed:
-    the flag check if disarmed, the flag check + gate if armed below the gate)"""
+    """Run pin_update through the trampoline; observe all disarmed-path side effects."""
     armed = flag == ARM_MAGIC; e.w32(ARM_FLAG_ADDR, flag)
     groups([(GPS, [GPS])] if gps else []); refresh_lv_ranges(); st.update(L=0, U=0, wild=[], unm=[], resets=0, writes=[], clock=clock, clock_calls=0)
     pcs, allw = [], []
@@ -458,13 +453,13 @@ def gate_run(clock, gps=True, flag=ARM_MAGIC):
     if stop: bad.append(stop)
     reg = lambda r: e.reg(r)
     if any(reg(r) != v for r, v in SENT.items()) or reg(UC_ARM_REG_SP) != STACK_TOP: bad.append("r4-r8/sp not as the stock epilogue leaves them")
-    allowed = GATE_PCS if armed else FLAG_PCS
+    allowed = FLAG_PCS
     inpin_pcs = {a for a in pcs if inpin(a)}; ran_more = not inpin_pcs <= allowed
-    if clock < GATE_MS or not armed:
-        outside = {a for a in pcs if not inpin(a) and not (TRAMP <= a < TRAMP + 16) and not (armed and a == TICK_GET)}
+    if not armed:
+        outside = {a for a in pcs if not inpin(a) and not (TRAMP <= a < TRAMP + 16) }
         if outside: bad.append("code outside the %s ran: %s" % ("gate" if armed else "flag check (no call allowed)", [hex(a) for a in sorted(outside)[:4]]))
         if ran_more: bad.append("pin code beyond the %s ran: %s" % ("gate" if armed else "flag check", [hex(a) for a in sorted(inpin_pcs - allowed)[:4]]))
-        if st["clock_calls"] != (1 if armed else 0): bad.append("clock read %d times" % st["clock_calls"])
+        if st["clock_calls"] != 0: bad.append("clock read %d times" % st["clock_calls"])
         if st["L"] or st["U"]: bad.append("mutex used (%d/%d)" % (st["L"], st["U"]))
         if [a for a in allw if not FRAME[0] <= a < FRAME[1]]: bad.append("store outside the trampoline's own frame at %#x" % [a for a in allw if not FRAME[0] <= a < FRAME[1]][0])
         for (base, _, nm), b, a_ in zip(SNAP, before, after):
@@ -475,17 +470,6 @@ def gate_run(clock, gps=True, flag=ARM_MAGIC):
         if st["wild"] or st["unm"] or st["resets"]: bad.append("wild/unmapped/reset")
     groups([])
     return bad, ran_more
-def gate_checks(tag, expect_clean=True):
-    nbad = 0
-    for clock in (0, 1, 999, 1000, 60000, 5 * 60000, GATE_MS - 60000, GATE_MS - 1001, GATE_MS - 1):
-        if tag == "mutant" and clock == 0: pass
-        for gps in (True, False):
-            e.w32(pin + 0x24, e.u32(pin + 0x24) | 1)
-            bad, ran_more = gate_run(clock, gps)
-            nbad += bool(bad) or ran_more
-            if expect_clean: results.append(not bad and not ran_more); print("%s  gate closed at %-9d ms (%s, GPS %s): nothing but the gate runs, state identical to the stock epilogue  %s" % ("ok  " if not bad and not ran_more else "FAIL", clock, "%d:%02d" % divmod(clock // 1000, 60), "present" if gps else "absent", "; ".join(bad) if bad else ("pin code ran past the gate" if ran_more else "")))
-    return nbad
-gate_checks("real")
 # DISARMED (flag 0 = the boot value after any reset, erased-flash value, near misses of the magic): whatever the clock, nothing but the flag check runs (no lv_tick_get, no mutex, no LVGL, no store), state identical
 FLAG_VALUES = ((0, "0 (boot)"), (0xffffffff, "ffffffff"), (ARM_MAGIC ^ 1, "magic^1"), (ARM_MAGIC ^ 0x80000000, "magic^bit31"), (int.from_bytes(ARM_MAGIC.to_bytes(4, "little"), "big"), "magic byte-swapped"))
 FLAG_CLOCKS = (0, GATE_MS - 1, GATE_MS, GATE_MS + 60000, 0xffffffff)
@@ -501,20 +485,11 @@ def flag_checks(tag, expect_clean=True):
     return nbad
 N_FLAG = len(FLAG_VALUES) * len(FLAG_CLOCKS) * 2
 flag_checks("real")
-# open gate, odd clock values: the first call at/after the limit works, whatever the value (no wrap logic); the pin is created once and shown with GPS
-for clock in (GATE_MS, GATE_MS + 1, GATE_MS + 60000, 0x7fffffff, 0x80000000, 0xfffffff0, 0xffffffff):
-    def sc_(c=clock): st["clock"] = c
-    case("gate open at clock %#x (%s): pin visible with GPS, one pin" % (clock, "%d min" % (clock // 60000) if clock < 1 << 24 else "odd value"), lambda c=clock: (groups([(GPS, [GPS])]), st.__setitem__("clock", c)), visible=True, after=lambda: [] if sum(is_pin(k) for k in kids_of(scr)) == 1 else ["duplicate"])
+# Armed operation must work immediately and at arbitrary clock values without reading uptime.
+for clock in (0, 1, GATE_MS - 1, GATE_MS, 0xffffffff):
+    case("armed at clock %#x: pin visible with GPS, one pin" % clock, lambda c=clock: (groups([(GPS, [GPS])]), st.__setitem__("clock", c), st.__setitem__("clock_calls", 0)), visible=True, after=lambda: ([] if sum(is_pin(k) for k in kids_of(scr)) == 1 else ["duplicate"]) + ([] if st["clock_calls"] == 0 else ["uptime read"]))
 st["clock"] = GATE_MS + 60000
-# counter wrap after the gate opened: the clock restarts below the limit, the gate closes again, the pin is frozen as it was (GPS gone, still shown) and nothing runs; opens again later
-def wrap_case():
-    tk = lambda: (st.__setitem__("tick", st["tick"] + 1000), e.call(0x2c1dc2fc))
-    st["clock"] = GATE_MS + 5; groups([(GPS, [GPS])]); tk(); shown = not hid(); groups([]); st["clock"] = 7; k0 = kids_of(scr); st["L"] = st["U"] = 0
-    tk(); tk(); frozen = not hid() and kids_of(scr) == k0 and st["L"] == st["U"] == 2     # the 2 locks are the stock stub's (one per update); the pin adds none
-    st["clock"] = GATE_MS; tk(); hidden_again = hid() == 1
-    ok = shown and frozen and hidden_again; results.append(ok); print("%s  clock wrap (open -> 7 ms -> open): shown %s, frozen while closed %s, updated when open again %s" % ("ok  " if ok else "FAIL", shown, frozen, hidden_again))
-wrap_case(); st["clock"] = GATE_MS + 60000
-# disarmed through the real tick path (gate open): the pin is frozen in whatever state it had, only the flag check of the pin runs (pc trace of the pin blob), the only mutex use is the stock stub's; re-arming updates it
+# disarmed through the real tick path: the pin is frozen in whatever state it had, only the flag check of the pin runs (pc trace of the pin blob), the only mutex use is the stock stub's; re-arming updates it
 def disarmed_ticks(name, flag, was_visible):
     tk = lambda: (st.__setitem__("tick", st["tick"] + 1000), e.call(0x2c1dc2fc))
     why = []; pcs = []
@@ -537,25 +512,27 @@ def disarmed_ticks(name, flag, was_visible):
     except (EmuTimeout, EmuFault) as ex: why.append("%s: %s" % (type(ex).__name__, ex))
     finally: e.w32(ARM_FLAG_ADDR, ARM_MAGIC); groups([])
     results.append(not why); print("%s  %-62s %s" % ("ok  " if not why else "FAIL", name, "; ".join(why)))
-disarmed_ticks("tick path, flag 0, gate open: hidden pin stays hidden with GPS", 0, False)
-disarmed_ticks("tick path, flag 0, gate open: visible pin frozen when GPS goes", 0, True)
-disarmed_ticks("tick path, flag magic^1, gate open: hidden pin stays hidden", ARM_MAGIC ^ 1, False)
-# a face built while the gate is closed has no pin (identical child list to the unpatched build); the first update after the gate opens appends exactly one; 40 times over with clean + rebuild
+disarmed_ticks("tick path, flag 0: hidden pin stays hidden with GPS", 0, False)
+disarmed_ticks("tick path, flag 0: visible pin frozen when GPS goes", 0, True)
+disarmed_ticks("tick path, flag magic^1: hidden pin stays hidden", ARM_MAGIC ^ 1, False)
+# Rebuild while disarmed, then arm at zero uptime: exactly one pin appears.
 def build_closed(n, sc):
     e.w32(0x20116530, sc); e.w32(STRUCT + 0x2c, 2); bad = []; groups([(GPS, [GPS])])
     for i in range(n):
-        st.update(L=0, U=0, wild=[], unm=[], resets=0, writes=[], clock=(i * 37) % (GATE_MS - 1))                # gate closed during the build and the ticks
+        st.update(L=0, U=0, wild=[], unm=[], resets=0, writes=[], clock=0)
         try:
-            e.call(0x2c27b1e8, sc)
-            e.call(0x2c1dab24, sc, STRUCT, 0); refresh_lv_ranges(); st["tick"] += 1000; e.call(0x2c1dc2fc); st["tick"] += 1000; e.call(0x2c1dc2fc)
+            e.w32(ARM_FLAG_ADDR, 0)
+            e.call(0x2c27b1e8, sc); e.call(0x2c1dab24, sc, STRUCT, 0); refresh_lv_ranges()
+            st["tick"] += 1000; e.call(0x2c1dc2fc)
             closed_pins = sum(is_pin(k) for k in kids_of(sc))
-            st["clock"] = GATE_MS + i; st["tick"] += 1000; e.call(0x2c1dc2fc); st["tick"] += 1000; e.call(0x2c1dc2fc)
+            e.w32(ARM_FLAG_ADDR, ARM_MAGIC)
+            st["tick"] += 1000; e.call(0x2c1dc2fc)
         except (EmuTimeout, EmuFault) as ex: bad.append("rebuild %d: %s: %s" % (i, type(ex).__name__, ex)); break
         ks = kids_of(sc); pins = [k for k in ks if is_pin(k)]
-        if closed_pins: bad.append("rebuild %d: a pin existed while the gate was closed" % i)
-        if len(pins) != 1 or pins[0] != ks[-1] or e.u32(pins[0] + 0x24) & 1: bad.append("rebuild %d: %d pins, last child %s, hidden %s" % (i, len(pins), pins and pins[0] == ks[-1], e.u32(pins[0] + 0x24) & 1 if pins else None))
+        if closed_pins or len(pins) != 1 or e.u32(pins[0] + 0x24) & 1: bad.append("rebuild %d: disarmed pins %d; armed pins %d" % (i, closed_pins, len(pins)))
         if st["wild"] or st["unm"] or st["writes"] or st["L"] != st["U"]: bad.append("rebuild %d: wild/unmapped/write/mutex" % i)
-    groups([]); results.append(not bad); print("%s  %d rebuilds built and ticked with the gate closed, then opened: no pin while closed, exactly one (last child, visible) after  %s" % ("ok  " if not bad else "FAIL", n, bad[0] if bad else ""))
+    e.w32(ARM_FLAG_ADDR, ARM_MAGIC); groups([]); results.append(not bad)
+    print("%s  %d rebuilds disarmed then armed at zero uptime: no pin until armed, exactly one visible after  %s" % ("ok  " if not bad else "FAIL", n, bad[0] if bad else ""))
     return sc
 fl = e.u32(pin + 0x24)
 results.append(not fl & 0x12); print("%s  pin object flags %#x: clickable (0x2) and scrollable (0x10) clear" % ("ok  " if not fl & 0x12 else "FAIL", fl))
@@ -610,18 +587,12 @@ try: call_fu(1, False); call_fu(1, True); stale_ok = nkids(sc) == 0 and len(e.al
 except (EmuTimeout, EmuFault) as ex: stale_ok = False
 results.append(stale_ok); print("%s  after the clean (stale FACE_PTR and dot): pin_update creates nothing, reads nothing wild" % ("ok  " if stale_ok else "FAIL"))
 # --- last, because they run the pin code unguarded, which leaves the emulated LVGL in a state that breaks later lv_obj_create(NULL) (cause not pinned down)
-# the same checks against a mutant whose gate branch is removed (the blo.w becomes two nops): they MUST fail, else the checks prove nothing
-orig_branch = e.read(GATE_AT + 8, 4)
-e.write_code(GATE_AT + 8, b"\x00\xbf\x00\xbf")
-try: mut_fail = gate_checks("mutant", expect_clean=False)
-finally: e.write_code(GATE_AT + 8, orig_branch)
-results.append(mut_fail >= 9 * 2); print("%s  mutant (gate branch removed): %d of %d closed-gate checks fail (all must)" % ("ok  " if mut_fail >= 18 else "FAIL", mut_fail, 18))
-# the disarmed checks against a mutant whose FLAG branch is removed (the bne.w becomes two nops): every one of them must fail (below the gate the tick getter runs, above it the pin code)
+# Removing the flag branch must make every disarmed check fail.
 orig_fbr = e.read(FLAG_BR, 4)
 e.write_code(FLAG_BR, b"\x00\xbf\x00\xbf")
 try: mut_ffail = flag_checks("mutant", expect_clean=False)
 finally: e.write_code(FLAG_BR, orig_fbr)
 results.append(mut_ffail == N_FLAG); print("%s  mutant (flag branch removed): %d of %d disarmed checks fail (all must)" % ("ok  " if mut_ffail == N_FLAG else "FAIL", mut_ffail, N_FLAG))
-gate_checks("real again"); flag_checks("real again")                                        # the restores worked
+flag_checks("real again")                                        # the restores worked
 print("(pin_update at %#x)" % PIN_UPDATE); print("%d/%d checks passed" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)

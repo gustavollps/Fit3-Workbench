@@ -322,6 +322,7 @@ small = decoded_pic(256, 341, small_pal)
 v = View(small); same(v, "small picture at 1x (centred, black around it)")
 check(bubble(), "at 1x the picture passes swipes on (right swipe leaves the app)")
 tap(); check(has("Get photo") and has("Shoot"), "a second tap shows them again")
+snap("photo-controls.png")  # current visible controls for the companion preview
 
 # ---- touch areas and button positions (photo_app.c HIT_* macros are the one source; docs/photo-app.md "Layout and touch areas") ----
 import re

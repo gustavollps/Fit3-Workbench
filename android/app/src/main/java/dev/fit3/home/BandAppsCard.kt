@@ -13,6 +13,7 @@ import android.widget.*
  * session labelled "Band apps" and ends by re-reading the 16 slots. With no free slot the user picks which installed app to replace.
  */
 class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.Listener {
+    companion object { const val PICK_CUSTOM = 46 }
     private var catalog = BandAppUpdates.load(act)
     private val index get() = catalog.index
     private var table: List<BandInstall.Slot?>? = null
@@ -116,16 +117,17 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     fun render() {
         if (!::read.isInitialized) return
         catalog = BandAppUpdates.load(act)
-        selected = selected?.let { old -> index.entries.firstOrNull { it.file == old.file } }
+        val entries = BandApps.visibleEntries(index, table)
+        selected = selected?.let { old -> entries.firstOrNull { if (old.discoveredSlot != null) it.discoveredSlot == old.discoveredSlot && it.name == old.name else it.discoveredSlot == null && it.file == old.file } }
         if (index.problem != null) return
         val dataExpanded = selected?.name == dataSectionApp && dataSection?.expanded == true
         dataSection = null; dataSectionApp = null
         buttons.clear(); rowButtons.clear(); mainButton = null; uninstallButton = null; uninstallSlot = -1; content.removeAllViews(); (read.parent as? android.view.ViewGroup)?.removeView(read)
         val e = selected
-        onDetail(e?.name)
+        onDetail(e?.displayName)
         if (e == null) {
-            val shown = BandApps.ordered(index.entries, order)
-            content.addView(section(shown.filter { it.kind == BandApps.Kind.APP }))
+            val shown = BandApps.ordered(entries, order)
+            content.addView(section(shown.filter { it.kind == BandApps.Kind.APP }, true))
             orderNote.text = act.getString(if (orderDirty) R.string.bandapps_order_unsaved else R.string.bandapps_order_hint)
             content.addView(orderNote.also { (it.parent as? android.view.ViewGroup)?.removeView(it) })
             content.addView(ui.row(read, saveOrder.also { (it.parent as? android.view.ViewGroup)?.removeView(it) }).apply { setPadding(0, ui.dp(10), 0, 0) })
@@ -143,12 +145,12 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
             val icon = ImageView(act).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = e.name }
             val head = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
             if (showIcon(icon, e)) head.addView(icon, LinearLayout.LayoutParams(ui.dp(64), ui.dp(64)))
-            head.addView(View(act), LinearLayout.LayoutParams(0, 1, 1f)); head.addView(ui.chip(statusLabel(st)))
+            head.addView(View(act), LinearLayout.LayoutParams(0, 1, 1f)); head.addView(ui.chip(if (e.discoveredSlot != null) "Slot ${e.discoveredSlot}" else statusLabel(st)))
             content.addView(head)
             val image = ImageView(act).apply { layoutParams = LinearLayout.LayoutParams(-1, ui.dp(235)).apply { topMargin = ui.dp(12); bottomMargin = ui.dp(12) }; scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "${e.name} app screen preview" }
-            if (BandVisuals.detailPreview(image, e.name)) content.addView(image)
+            if (e.discoveredSlot == null && BandVisuals.detailPreview(image, e.name)) content.addView(image)
             else content.addView(ui.card(ui.muted("No screen preview included for this app.")).apply { (layoutParams as LinearLayout.LayoutParams).bottomMargin = ui.dp(14) })
-            content.addView(ui.body(act.getString(R.string.bandapps_detail_body)))
+            content.addView(ui.body(if (e.discoveredSlot != null) "This installed copy is managed by its band slot; no installable copy is available here." else act.getString(R.string.bandapps_detail_body)))
             content.addView(facts(e, st))
             if (BandStorage.appDataPaths(e.name).isNotEmpty()) {
                 content.addView(ui.secondary(act.getString(R.string.bandapps_measure_storage)) { measureStorage(e) }.also { buttons += it })
@@ -157,8 +159,8 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
                 dataSection = section; dataSectionApp = e.name
                 content.addView(ui.sectionCard(section))
             }
-            val unavailable = !catalog.hasBytes(e)
-            if (unavailable) content.addView(ui.muted(act.getString(R.string.bandapps_not_bundled)))
+            val unavailable = e.discoveredSlot != null || !catalog.hasBytes(e)
+            if (unavailable && e.discoveredSlot == null) content.addView(ui.muted(act.getString(R.string.bandapps_not_bundled)))
             val main = if (unavailable && st.state != BandApps.State.NOT_READ) null else when (st.state) {
                 BandApps.State.NOT_READ -> read
                 BandApps.State.CURRENT -> ui.primary(act.getString(R.string.bandapps_reinstall)) { install(e, null, false) }
@@ -192,21 +194,22 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     private fun isInstalled(e: BandApps.Entry) = BandApps.status(e, table).state.let { it == BandApps.State.CURRENT || it == BandApps.State.DIFFERENT }
 
     /** [shown] is in the user's order. Before the band is read: one group. After: the installed apps (draggable, the band's order) and, 3x further down, the others in catalog order. */
-    private fun section(shown: List<BandApps.Entry>): View {
+    private fun section(shown: List<BandApps.Entry>, addCustom: Boolean = false): View {
         val box = ui.column()
-        if (table == null) { box.addView(grid(shown, true, ui.dp(13))); return box }
+        if (table == null) { box.addView(grid(shown, true, ui.dp(13))); if (addCustom) box.addView(grid(emptyList(), false, ui.dp(30), true)); return box }
         val installed = shown.filter { isInstalled(it) }
         val rest = index.entries.filter { e -> e.kind == shown.firstOrNull()?.kind && shown.any { it === e } && !isInstalled(e) }
         if (installed.isNotEmpty()) box.addView(grid(installed, true, ui.dp(13)))
-        if (rest.isNotEmpty()) box.addView(grid(rest, false, if (installed.isEmpty()) ui.dp(13) else ui.dp(30)))
+        if (rest.isNotEmpty() || addCustom) box.addView(grid(rest, false, if (installed.isEmpty()) ui.dp(13) else ui.dp(30), addCustom))
         return box
     }
 
     /** Rows of three. [reorder]: hold an app and drag it; the others slide aside live (see [ReorderGroup]); the new order waits for Save order. [gap]: space above the first row. */
-    private fun grid(entries: List<BandApps.Entry>, reorder: Boolean, gap: Int): View {
+    private fun grid(entries: List<BandApps.Entry>, reorder: Boolean, gap: Int, addCustom: Boolean = false): View {
         val grid = ui.column().apply { setPadding(0, 0, 0, 0) }
         val views = entries.map { catalogItem(it) }
-        views.chunked(3).forEachIndexed { r, group ->
+        val displayed = if (addCustom) views + addCustomCard() else views
+        displayed.chunked(3).forEachIndexed { r, group ->
             val line = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
             group.forEachIndexed { i, v -> line.addView(v, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = ui.dp(10); topMargin = if (r == 0) gap else ui.dp(10) }) }
             repeat(3 - group.size) { line.addView(View(act), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = ui.dp(10) }) }
@@ -214,7 +217,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         }
         if (reorder) ReorderGroup(views, { !working }, { true }, { i -> selected = entries[i]; render() }, { perm ->
             val names = entries.map { it.name }
-            order = BandApps.reorderGroup(BandApps.ordered(index.entries, order).map { it.name }, names, perm.map { names[it] }); orderDirty = true
+            order = BandApps.reorderGroup(BandApps.ordered(BandApps.visibleEntries(index, table), order).map { it.name }, names, perm.map { names[it] }); orderDirty = true
             prefs.edit().putString("order", org.json.JSONArray(order).toString()).putBoolean("orderDirty", true).apply()
             render()
         }, ui::dp).install()
@@ -225,17 +228,83 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     private fun catalogItem(e: BandApps.Entry): View {
         val item = ui.column().apply { gravity = android.view.Gravity.CENTER_HORIZONTAL; setPadding(ui.dp(6), ui.dp(14), ui.dp(6), ui.dp(14)); setBackgroundResource(R.drawable.bg_app); minimumHeight = ui.dp(115) }
         val icon = ImageView(act).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = e.name }
-        if (showIcon(icon, e)) item.addView(icon, LinearLayout.LayoutParams(ui.dp(49), ui.dp(49)).apply { bottomMargin = ui.dp(8) }) else item.addView(ui.text(e.name.take(1), 30f, bold = true))
-        item.addView(ui.text(e.name, 12f).apply { gravity = android.view.Gravity.CENTER; maxLines = 2 })
+        if (showIcon(icon, e)) item.addView(icon, LinearLayout.LayoutParams(ui.dp(49), ui.dp(49)).apply { bottomMargin = ui.dp(8) }) else if (e.discoveredSlot == null) item.addView(ui.text(e.name.take(1), 30f, bold = true))
+        item.addView(ui.text(e.displayName, 12f).apply { gravity = android.view.Gravity.CENTER; maxLines = 2 })
         val st = BandApps.status(e, table)
-        item.addView(ui.text(statusLabel(st), 11f, ui.color(R.color.text_secondary)).apply { gravity = android.view.Gravity.CENTER; maxLines = 2; setPadding(0, ui.dp(4), 0, 0) })
+        item.addView(ui.text(if (e.discoveredSlot != null) "Installed · slot ${e.discoveredSlot}" else statusLabel(st), 11f, ui.color(R.color.text_secondary)).apply { gravity = android.view.Gravity.CENTER; maxLines = 2; setPadding(0, ui.dp(4), 0, 0) })
         versionLine(e, st)?.let { v -> item.addView(ui.text(v, 10f, ui.color(R.color.text_secondary)).apply { gravity = android.view.Gravity.CENTER; maxLines = 1; setPadding(0, ui.dp(2), 0, 0) }) }
         item.isEnabled = !working; item.alpha = if (working) .5f else 1f
         return item
     }
 
+    private fun addCustomCard(): View = ui.column().apply {
+        gravity = android.view.Gravity.CENTER_HORIZONTAL
+        setPadding(ui.dp(6), ui.dp(14), ui.dp(6), ui.dp(14)); setBackgroundResource(R.drawable.bg_app); minimumHeight = ui.dp(115)
+        addView(ui.text("+", 36f).apply { gravity = android.view.Gravity.CENTER })
+        addView(ui.text("Add custom app from a .f3x", 12f).apply { gravity = android.view.Gravity.CENTER })
+        isEnabled = !working; alpha = if (working) .5f else 1f
+        setOnClickListener {
+            if (!working) try {
+                act.startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(android.content.Intent.CATEGORY_OPENABLE); type = "*/*"
+                }, PICK_CUSTOM)
+            } catch (_: android.content.ActivityNotFoundException) { setStatus("No file picker available", true) }
+        }
+    }
+
+    fun onCustomAppPicked(uri: android.net.Uri) {
+        if (working) return
+        val result = runCatching {
+            val data = act.contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArray(BandAppUpdates.MAX_APP + 1); var used = 0
+                while (used < buffer.size) { val n = input.read(buffer, used, buffer.size - used); if (n <= 0) break; used += n }
+                buffer.copyOf(used)
+            }
+                ?: error("Could not open the file")
+            require(data.size in 1..BandAppUpdates.MAX_APP) { "App must be at most 64 KiB" }
+            data to F3x.parse(data)
+        }
+        val (data, app) = result.getOrElse { setStatus("Could not import app: ${it.message}", true); return }
+        val fields = ui.column().apply { setPadding(ui.dp(24), 0, ui.dp(24), 0) }
+        val label = EditText(act).apply { hint = "Name"; setText(app.name); setSingleLine() }
+        val version = EditText(act).apply { hint = "Version"; setSingleLine() }
+        fields.addView(label); fields.addView(version)
+        fields.addView(ui.muted("Band app identity: ${app.name}"))
+        val dialog = AlertDialog.Builder(act).setTitle("Add custom app").setView(fields)
+            .setPositiveButton("Add and install", null).setNegativeButton(R.string.cancel, null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                fun save() {
+                    val saved = runCatching { BandAppUpdates.serialized {
+                        CustomBandApps.publish(java.io.File(act.filesDir, CustomBandApps.DIR), BandAppUpdates.load(act).index,
+                            data, label.text.toString(), version.text.toString())
+                    } }
+                    saved.onSuccess { entry -> dialog.dismiss(); catalog = BandAppUpdates.load(act); selected = entry; render(); install(entry, null, false) }
+                        .onFailure { android.widget.Toast.makeText(act, it.message ?: "Could not save app", android.widget.Toast.LENGTH_LONG).show() }
+                }
+                val current = BandAppUpdates.load(act).index.entries.firstOrNull { it.name == app.name }
+                if (current != null && current.customLabel == null) {
+                    val detail = if (current.version.isEmpty()) "" else if (current.version == version.text.toString().trim()) " The version matches (${current.version})." else " The existing version is ${current.version}."
+                    AlertDialog.Builder(act).setTitle("App already in companion")
+                        .setMessage("${current.displayName} is already in the companion.$detail Use its existing card to install or update it.")
+                        .setPositiveButton("OK", null).show()
+                } else if (current != null) {
+                    val sameVersion = current.version == version.text.toString().trim()
+                    val sameFile = current.sha256 == BandInstall.sha256(data)
+                    val detail = if (sameVersion) "The version matches (${current.version})." else "The existing version is ${current.version}."
+                    val bytes = if (sameFile) "The selected file is identical." else "The selected file has different contents."
+                    AlertDialog.Builder(act).setTitle("App already in companion")
+                        .setMessage("${current.displayName} is already in the companion. $detail $bytes Replacing it will update its saved copy and install it on the band.")
+                        .setPositiveButton("Replace") { _, _ -> save() }.setNegativeButton(R.string.cancel, null).show()
+                } else save()
+            }
+        }
+        dialog.show()
+    }
+
     /** The packaged illustration of a known app, else the icon inside the bundled .f3x (every app has one, so test apps get theirs too). */
     private fun showIcon(icon: ImageView, e: BandApps.Entry): Boolean {
+        if (e.discoveredSlot != null || e.customLabel != null) return false
         if (BandVisuals.appIcon(icon, e.name)) return true
         val bmp = BandIcons.bitmap(act, e, catalog) ?: return false
         icon.setImageBitmap(bmp); return true
@@ -256,7 +325,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         val onBand = when (st.state) {
             BandApps.State.NOT_READ -> act.getString(R.string.bandapps_state_unknown)
             BandApps.State.NOT_INSTALLED -> act.getString(R.string.bandapps_state_none)
-            else -> index.versionOf(e.name, installed?.sha256)?.let { "v$it" } ?: act.getString(R.string.bandapps_other_build)
+            else -> index.versionOf(e.name, installed?.sha256)?.let { "v$it" } ?: if (e.discoveredSlot != null) act.getString(R.string.bandapps_state_unknown) else act.getString(R.string.bandapps_other_build)
         }
         val saved = listOfNotNull(BandStorageStore.load(act), BandStorageStore.loadApp(act, e.name)).maxByOrNull { it.second }
         val data = saved?.first?.appDataBytes(e.name)

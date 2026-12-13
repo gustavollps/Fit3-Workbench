@@ -17,9 +17,9 @@ PREVIEWS = {
     'detail_home_controls': 'docs/ui-prototype/captures/home-detail-source.png',
     'detail_todo': 'docs/ui-prototype/captures/todo-detail-source.png',
     'detail_shortcuts': 'docs/ui-prototype/captures/shortcuts-hub-source.png',
-    'detail_map_app': 'build/screenshots/mapapp-1-fit.png',
+    'detail_map_app': 'docs/catalog/img/band/map/01-overview.png',
     'detail_sets_timer': 'docs/catalog/img/band/sets-timer/01-setup.png',
-    'detail_level': 'build/screenshots/level/level-1-live.png',
+    'detail_level': 'docs/catalog/img/band/level/01-live.png',
     # Photo, Music and Space probe use their catalog screens; a hosted tile uses the same full-screen picture.
     'detail_photo_app': 'docs/catalog/img/band/photo/04-shown.png',
     'detail_music_app': 'docs/catalog/img/band/music/01-now-playing.png',

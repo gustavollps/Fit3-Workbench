@@ -231,7 +231,7 @@ static void handoff(Viewer *v) {
 static void next(lv_event_t *e) { Viewer *v=(Viewer *)lv_event_get_user_data(e); if (lv_event_get_code(e)==EV_CLICKED) { ++v->page; show(v); } }
 static void refresh(lv_event_t *e) { Viewer *v=(Viewer *)lv_event_get_user_data(e); if (lv_event_get_code(e)==EV_CLICKED) scan(v); }
 /* Only arm the known hook after checking its signature and boot-copy mapping. */
-static int arm_button(void) {
+static int arm_notification(void) {
     volatile u32 *flag=(volatile u32 *)WA_ARM_ADDR;
     if (!wa_handoff_capable() || *(volatile u32 *)WA_ARM_FLASH!=0 ||
         *(volatile u32 *)0x2c08005cu!=0x2c3a03a4u ||
@@ -241,11 +241,6 @@ static int arm_button(void) {
     }
     *flag=WA_ARM_MAGIC;
     return 1;
-}
-static void arm_action(lv_event_t *e) {
-    Viewer *v=(Viewer *)lv_event_get_user_data(e);
-    if (lv_event_get_code(e)==EV_CLICKED)
-        set_txt(v->detail,v->detail_text,arm_button() ? "Enabled (v1.0 waits 20 min)" : "Firmware unsupported");
 }
 static void *create(lv_obj_t *root) {
     Viewer *v=(Viewer *)app_malloc(sizeof(Viewer)); unsigned i;
@@ -259,9 +254,6 @@ static void *create(lv_obj_t *root) {
     for (i=0;i<WA_PAGE;++i) v->row[i]=sq_btn(root,8,68+(i32)i*56,240,&v->ic_wide,"",&v->label[i],selected,v);
     sq_btn(root,8,310,116,&v->ic_mid,"Scan",0,refresh,v);
     sq_btn(root,132,310,116,&v->ic_mid,"Next",0,next,v);
-    { lv_obj_t *arm=mk_box(root,8,370,240,30,0,C_BLACK);
-      mk_text(arm,0,3,240,FT_SMALL,C_WHITE,ALIGN_CENTER,"Enable notification button");
-      lv_obj_add_event_cb(arm,arm_action,0,v); }
     v->picture=mk_box(root,0,0,SCREEN_W,SCREEN_H,0,C_BLACK);
     v->image=lv_img_create(v->picture); lv_obj_set_pos(v->image,0,0);
     lv_obj_add_flag(v->image,FL_CLICKABLE|FL_GESTURE_BUBBLE); lv_obj_clear_flag(v->image,FL_SCROLLABLE);
@@ -275,7 +267,7 @@ static void *create(lv_obj_t *root) {
     zoom_dim(v);
     lv_obj_add_flag(v->picture,FL_HIDDEN);
     v->timer=lv_timer_create(tick,250u,v);
-    arm_button(); scan(v); handoff(v); return v;
+    arm_notification(); scan(v); handoff(v); return v;
 }
 static int back(void *state) { Viewer *v=(Viewer *)state; if (v && v->mode) { picture_back(v); return 1; } return 0; }
 static void destroy(void *state) { Viewer *v=(Viewer *)state; if (v) { if (v->timer) lv_timer_del(v->timer); if (v->src) app_free(v->src); if (v->pixels) app_free(v->pixels); transport_close(&v->tr); app_free(v); } }

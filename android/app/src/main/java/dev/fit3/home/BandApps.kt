@@ -14,7 +14,11 @@ object BandApps {
     /** [version] is the bundled build's version ("1.3", from watch/app-versions.json via the index), "" for an index without versions. */
     data class Entry(val file: String, val name: String, val size: Int, val sha256: String, val kind: Kind, val version: String = "",
                       /** false: the catalog lists the app but its bytes are not in the APK assets; only a private update ([BandAppUpdates]) can supply them. */
-                      val bundled: Boolean = true)
+                      val bundled: Boolean = true,
+                      /** A discovered app has no installable catalog bytes; its identity is its band slot. */
+                      val discoveredSlot: Int? = null, val customLabel: String? = null) {
+        val displayName: String get() = customLabel ?: name
+    }
     enum class Problem { MISSING, MALFORMED }
     /** [problem] is null when the index is usable; entries are empty otherwise. */
     data class Index(val entries: List<Entry>, val problem: Problem? = null, val history: Map<String, Map<String, String>> = emptyMap()) {
@@ -52,11 +56,22 @@ object BandApps {
     fun apps(i: Index) = i.entries.filter { it.kind == Kind.APP }
     fun tests(i: Index) = i.entries.filter { it.kind == Kind.TEST }
 
+    /** Include installed apps that have no catalog entry, without claiming the companion has their bytes. */
+    fun visibleEntries(index: Index, table: List<BandInstall.Slot?>?): List<Entry> {
+        val names = index.entries.map { it.name }.toSet()
+        val represented = mutableSetOf<String>()
+        val extra = table.orEmpty().mapIndexedNotNull { slot, app ->
+            val name = app?.name ?: return@mapIndexedNotNull null
+            if (name in names && represented.add(name)) null else Entry("", name, app.size, app.sha256 ?: "", Kind.APP, bundled = false, discoveredSlot = slot)
+        }
+        return index.entries + extra
+    }
+
     /** [entries] in the user's [saved] name order; names it does not know follow in index order, saved names no longer bundled are dropped. */
     fun ordered(entries: List<Entry>, saved: List<String>): List<Entry> {
-        val byName = entries.associateBy { it.name }
-        val first = saved.mapNotNull { byName[it] }.distinct()
-        return first + entries.filter { it !in first }
+        val remaining = entries.toMutableList()
+        val first = saved.mapNotNull { name -> remaining.indexOfFirst { it.name == name }.takeIf { it >= 0 }?.let { remaining.removeAt(it) } }
+        return first + remaining
     }
 
     /** Moves [from] to where [to] is (the others shift); unknown names change nothing. */
@@ -80,8 +95,8 @@ object BandApps {
 
     /** The slots for hub.ord: the apps in [order], then any other installed slot (not in the catalog) by slot number. */
     fun hubSlots(index: Index, order: List<String>, table: List<BandInstall.Slot?>): List<Int> {
-        val all = ordered(index.entries, order)
-        val named = all.mapNotNull { e -> table.indexOfFirst { it?.name == e.name }.takeIf { it >= 0 } }
+        val all = ordered(visibleEntries(index, table), order)
+        val named = all.mapNotNull { e -> e.discoveredSlot ?: table.indexOfFirst { it?.name == e.name }.takeIf { it >= 0 } }
         return (named + table.indices.filter { table[it]?.name != null && it !in named }).distinct().take(BandInstall.HUB_ORDER_MAX)
     }
 
@@ -92,6 +107,9 @@ object BandApps {
     /** [table] is the last read of the 16 slots, or null before the first read. The first slot with the app's name decides. */
     fun status(e: Entry, table: List<BandInstall.Slot?>?): Status {
         if (table == null) return Status(State.NOT_READ)
+        e.discoveredSlot?.let { slot ->
+            return if (table.getOrNull(slot)?.name == e.name) Status(State.CURRENT, slot) else Status(State.NOT_INSTALLED)
+        }
         val slot = table.indexOfFirst { it?.name == e.name }
         if (slot < 0) return Status(State.NOT_INSTALLED)
         return Status(if (table[slot]!!.sha256 == e.sha256) State.CURRENT else State.DIFFERENT, slot)

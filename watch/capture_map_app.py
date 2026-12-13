@@ -28,6 +28,7 @@ parser.add_argument("--stock", type=Path, default=ROOT / ".research/fit3-flasher
 parser.add_argument("--toolkit", type=Path, default=Path("/opt/fit3-toolkit"))
 parser.add_argument("--out", type=Path, default=ROOT / "build/screenshots")
 parser.add_argument("--reuse-build", action="store_true", help="reuse already built app and emulator firmware")
+parser.add_argument("--preview-only", action="store_true", help="capture and check the initial map screen only")
 parser.add_argument("--hud-only", action="store_true", help="run the HUD, recenter, GPS hold and pin-arming checks")
 parser.add_argument("--alerts-only", action="store_true", help="check the combined alert setting and alert output")
 parser.add_argument("--speed-only", action="store_true", help="run only the 120 km/h time-tracking scenario")
@@ -718,8 +719,12 @@ snap("mapapp-1-fit.png"); fb_fit = mapfb()
 assert len(set(fb_fit[i:i + 2] for i in range(0, len(fb_fit), 2))) >= 4, "the map shows fewer than 4 colours"
 assert struct.pack("<H", 0xfd20) in fb_fit, "no route colour on screen"
 assert struct.pack("<H", 0x4dff) in fb_fit, "no waterway colour on screen"
-assert all(s.fb[((IMG_Y + 372) * W + x) * 2:((IMG_Y + 372) * W + x) * 2 + 2] == b"\xff\xff" for x in range(186, 230)), "no scale bar (200 m = 50 px at the bottom right of the picture)"
+assert all(s.fb[((IMG_Y + 302) * W + x) * 2:((IMG_Y + 302) * W + x) * 2 + 2] == b"\xff\xff" for x in range(186, 230)), "no scale bar (200 m = 50 px above the open dock; mapui.h MU_SCALE_Y_DOCK)"
 assert "1.2km" in vtext(), vtext()          # the route length inside the ring
+if args.preview_only:
+    close_app()
+    print("Map preview checks passed", flush=True)
+    sys.exit(0)
 # ---- buttons: each changes the view once; nothing is redrawn while idle ----
 tap("Z+"); st = state(); assert (st["zoom"], st["made"]) == (91, 1), st     # the state is saved at the tap, before the redraw
 run(300); fb = mapfb(); assert fb != fb_fit, "zoom did not change the picture"

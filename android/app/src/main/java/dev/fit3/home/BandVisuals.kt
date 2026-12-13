@@ -35,7 +35,18 @@ object BandVisuals {
     private fun key(name: String?) = names[name?.trim()?.lowercase(Locale.ROOT)]
 
     /** True when a known packaged asset is available; false clears the view for a caller fallback. */
-    fun appIcon(view: ImageView, name: String?): Boolean = show(view, key(name)?.let { "icon_$it" })
+    fun appIcon(view: ImageView, name: String?): Boolean {
+        val asset = key(name)?.let { "icon_$it" }
+        if (asset != null) return show(view, asset)
+        // The shortcuts and tile pickers can also contain catalogued test apps.
+        // Their icons are available in the catalog even without a packaged preview.
+        show(view, null)
+        val ctx = view.context.applicationContext
+        val entry = BandAppUpdates.load(ctx).index.entries.firstOrNull { it.name.equals(name?.trim(), ignoreCase = true) } ?: return false
+        val bitmap = BandIcons.bitmap(ctx, entry) ?: return false
+        view.setImageBitmap(bitmap)
+        return true
+    }
     // Apps without a distinct tile layout keep their full-screen layout when hosted.
     fun tilePreview(view: ImageView, name: String?): Boolean = show(view, key(name)?.let { if (it in tiles) "tile_$it" else "detail_$it" })
     fun detailPreview(view: ImageView, name: String?): Boolean = show(view, key(name)?.let { "detail_$it" })

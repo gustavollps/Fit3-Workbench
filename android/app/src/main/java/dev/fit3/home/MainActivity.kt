@@ -333,6 +333,7 @@ class MainActivity : Activity() {
         if (requestCode == MusicTab.PICK && resultCode == RESULT_OK) data?.let { d -> musicTab.onPicked(d.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(d.data)) }
         if (requestCode == MusicTab.PICK_FOLDER && resultCode == RESULT_OK) data?.data?.let { musicTab.onFolderPicked(it) }
         if (requestCode == FirmwareCard.PICK && resultCode == RESULT_OK) data?.data?.let { settings.onFirmwarePicked(it) }
+        if (requestCode == BandAppsCard.PICK_CUSTOM && resultCode == RESULT_OK) data?.data?.let { bandHub.onCustomAppPicked(it) }
     }
     override fun onResume() {
         super.onResume()

@@ -22,7 +22,7 @@ FW_ID = zlib.crc32(b"R390XXU0AZA3")
 VERSIONS = root / "watch/app-versions.json"
 
 # (file in stage, kind). The names come from the .f3x headers.
-REPO_APPS = [("home_controls", "app"), ("map_app", "app"), ("todo", "app"), ("shortcuts", "app"), ("sets_timer", "app"), ("level", "app"), ("photo_app", "app"), ("music_app", "app"), ("whatsapp_viewer", "test"),
+REPO_APPS = [("home_controls", "app"), ("map_app", "app"), ("todo", "app"), ("shortcuts", "app"), ("sets_timer", "app"), ("level", "app"), ("photo_app", "app"), ("music_app", "app"), ("whatsapp_viewer", "app"),
              ("sensor_probe", "test"), ("step_probe", "test"), ("map_probe", "test"), ("notice_probe", "test"), ("notice_dump", "test"),
              ("gps_pin_test", "test"), ("tick_test", "test"), ("tick_fault", "test"), ("flag_probe", "test"), ("flag_arm", "test"), ("list_probe", "test"), ("space_probe", "app"), ("gps_pin_check", "test"), ("opus_bench", "test")]
 TOOLKIT_APPS = ["counter", "dice", "tennis", "mars"]

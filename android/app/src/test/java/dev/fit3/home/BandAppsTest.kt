@@ -11,6 +11,22 @@ class BandAppsTest {
     private fun entryOf(name: String, data: ByteArray, kind: String = "app", file: String = "a.f3x") =
         """{"file":"$file","name":"$name","size":${data.size},"sha256":"${BandInstall.sha256(data)}","kind":"$kind"}"""
 
+    @Test fun customImportKeepsLabelsAndValidatesBytes() {
+        val dir = java.nio.file.Files.createTempDirectory("custom-app-test").toFile()
+        try {
+            val data = f3xFile("External")
+            val base = BandApps.Index(listOf(BandApps.Entry("a.f3x", "Built in", 1, "", BandApps.Kind.APP)))
+            val entry = CustomBandApps.publish(dir, base, data, "My app", "2.1")
+            assertEquals("External", entry.name); assertEquals("My app", entry.displayName)
+            val loaded = CustomBandApps.load(dir, base).single()
+            assertEquals("2.1", loaded.entry.version); assertArrayEquals(data, loaded.bytes)
+            assertThrows(IllegalArgumentException::class.java) { CustomBandApps.publish(dir, base, data, "", "1") }
+            assertThrows(IllegalArgumentException::class.java) { CustomBandApps.publish(dir, base, f3xFile("Built in"), "X", "1") }
+            dir.listFiles()!!.single().writeText("corrupt")
+            assertTrue(CustomBandApps.load(dir, base).isEmpty())
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun slotChoice() {
         val t = MutableList<BandInstall.Slot?>(16) { slotOf("A$it") }
         assertEquals(5, BandInstall.chooseSlot(t, "A5"))                       // same name: update
@@ -51,6 +67,37 @@ class BandAppsTest {
         assertNull(BandInstall.decodeHubOrder(null))
         // a group's new sequence goes into the places the group held
         assertEquals(listOf("C", "x", "A", "y", "B"), BandApps.reorderGroup(listOf("A", "x", "B", "y", "C"), listOf("A", "B", "C"), listOf("C", "A", "B")))
+    }
+
+    @Test fun discoveredAppsAppearAndKeepTheirBandOrder() {
+        val d = f3xFile("A")
+        val index = BandApps.parseIndex("""{"apps":[${entryOf("A", d)}]}""")
+        val table = MutableList<BandInstall.Slot?>(16) { null }
+        table[0] = slotOf("A"); table[4] = slotOf("External", 123, "other")
+        val visible = BandApps.visibleEntries(index, table)
+        assertEquals(listOf("A", "External"), visible.map { it.name })
+        val external = visible.last()
+        assertEquals(4, external.discoveredSlot)
+        assertFalse(external.bundled)
+        assertEquals(BandApps.Status(BandApps.State.CURRENT, 4), BandApps.status(external, table))
+        assertEquals(listOf(4, 0), BandApps.hubSlots(index, listOf("External", "A"), table))
+        assertEquals(listOf(4), ShortcutsModel.options(table.map { it?.name }, ShortcutsModel.EMPTY, 0).filter { it == 4 })
+        assertTrue(TilesModel.options(table.map { it?.name }).contains(4))
+        table[4] = null
+        assertEquals(BandApps.State.NOT_INSTALLED, BandApps.status(external, table).state)
+        assertEquals(listOf("A"), BandApps.visibleEntries(index, table).map { it.name })
+    }
+
+    @Test fun duplicateNamesKeepEveryInstalledSlotVisible() {
+        val d = f3xFile("A")
+        val index = BandApps.parseIndex("""{"apps":[${entryOf("A", d)}]}""")
+        val table = MutableList<BandInstall.Slot?>(16) { null }
+        table[0] = slotOf("A"); table[1] = slotOf("A")
+        table[4] = slotOf("External"); table[5] = slotOf("External")
+        val visible = BandApps.ordered(BandApps.visibleEntries(index, table), listOf("External", "A", "External", "A"))
+        assertEquals(listOf("External", "A", "External", "A"), visible.map { it.name })
+        assertEquals(listOf(4, 0, 5, 1), visible.map { BandApps.status(it, table).slot })
+        assertEquals(listOf(4, 0, 5, 1), BandApps.hubSlots(index, listOf("External", "A", "External", "A"), table))
     }
 
     @Test fun liveReorderMath() {

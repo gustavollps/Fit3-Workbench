@@ -127,8 +127,11 @@ class MapTab(private val act: Activity, private val ui: Ui) {
         layersButton = ui.secondary("Choose layers & preview") {
             if (store.hasLayerSource()) MapLayerEditor.show(act, ui, store) { render() }
             else android.app.AlertDialog.Builder(act).setMessage("Download the map again to choose from all available layers. Saved maps contain only the layers selected when they were saved.").setPositiveButton("OK", null).show()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).gravity = android.view.Gravity.CENTER_HORIZONTAL }
+        val managePinsButton = ui.secondary("Manage reference pins") { managePins() }.apply {
+            (layoutParams as LinearLayout.LayoutParams).gravity = android.view.Gravity.CENTER_HORIZONTAL
         }
-        col.addView(ui.card(ui.titleRow(routeTitle, routeInfo, chip), viewport, layersButton, ui.muted("Long-press the map to add a reference pin."), ui.secondary("Manage reference pins") { managePins() }, ui.row(saveButton, send), status, warn, sendStatus,
+        col.addView(ui.card(ui.titleRow(routeTitle, routeInfo, chip), viewport, layersButton, ui.muted("Long-press the map to add a reference pin."), managePinsButton, ui.row(saveButton, send), status, warn, sendStatus,
             ui.text(act.getString(R.string.map_source), 11f, ui.color(R.color.text_secondary)).apply { setPadding(0, ui.dp(8), 0, 0) }))
         // 3. Live position: one line and one Start/Stop button.
         feedText = ui.body("")

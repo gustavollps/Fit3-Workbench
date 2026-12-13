@@ -16,7 +16,7 @@ object BandAppUpdates {
     fun <T> serialized(work: () -> T): T = synchronized(publicationLock) { work() }
 
     data class Update(val entry: BandApps.Entry, val bytes: ByteArray)
-    data class Snapshot(val index: BandApps.Index, private val updates: Map<String, Update>, private val invalid: Set<String>) {
+    data class Snapshot(val index: BandApps.Index, internal val updates: Map<String, Update>, internal val invalid: Set<String>) {
         /** Snapshot bytes and metadata always belong together. A broken override never silently installs an older APK copy. */
         fun privateBytes(file: String, sha256: String): ByteArray {
             if (file in invalid) throw BandInstall.InstallException("Invalid private update for $file")
@@ -102,5 +102,13 @@ object BandAppUpdates {
         return Snapshot(BandApps.Index(entries, history = history), updates, invalid)
     }
 
-    fun load(ctx: Context): Snapshot = snapshot(BandApps.load(ctx.assets), File(ctx.filesDir, DIR))
+    /** Custom files are keyed by the embedded band identity, and always validated again when loaded. */
+    fun load(ctx: Context): Snapshot = serialized {
+        val base = snapshot(BandApps.load(ctx.assets), File(ctx.filesDir, DIR))
+        val extra = CustomBandApps.load(File(ctx.filesDir, CustomBandApps.DIR), base.index)
+        val history = base.index.history.mapValues { it.value.toMutableMap() }.toMutableMap()
+        extra.forEach { history.getOrPut(it.entry.name) { mutableMapOf() }[it.entry.sha256] = it.entry.version }
+        Snapshot(base.index.copy(entries = base.index.entries + extra.map { it.entry }, history = history),
+            base.updates + extra.associateBy { it.entry.file }, base.invalid)
+    }
 }

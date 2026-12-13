@@ -67,6 +67,7 @@ e.call(A["event_send"], row, 1, 0); e.call(A["event_send"], row, 7, 0)
 argument = s.opens[-1][2]; record = 0x200fb4e4 + 0x10 * 0x30
 mailbox=0x200f6bf4; site=0x2c1d17f2; hook=0x2c3a1000
 e.write(mailbox, struct.pack("<IIII", 0x31484157, 1, 11, s.tick))
+e.w32(0x200f6be0, 0)
 app = e.call(e.u32(record + 0x1c) & ~1, argument, max_insns=400_000_000)
 assert e.u32(mailbox) == 0x31484157 and not s.sent, "stock firmware must not consume a mailbox"
 e.w32(record + 0x10, app); e.call(e.u32(record + 0x24) & ~1, 0, 0, 0)
@@ -83,10 +84,9 @@ def find(text):
                 if found: return found
     result = walk(app); assert result, (text, labels(app)); return result
 
-# Stock firmware must not be armed, even on a deliberate tap.
-e.w32(0x200f6be0,0)
-click(find("Enable notification button"))
+# Opening on stock firmware must not arm the unsupported hook.
 assert e.u32(0x200f6be0)==0
+assert "Enable notification button" not in labels(app)
 
 def fingerprint(value):
     h = 2166136261
@@ -127,8 +127,6 @@ e.write(mailbox, struct.pack("<IIII", 0x31484157, 2, 12, s.tick))
 app = e.call(e.u32(record + 0x1c) & ~1, argument, max_insns=400_000_000)
 assert e.u32(mailbox)==0, "fresh handoff must be consumed"
 assert e.u32(0x200f6be0)==0x57414732, "opening the viewer must arm recognized firmware"
-click(find("Enable notification button"))
-assert e.u32(0x200f6be0)==0x57414732, "explicit tap must keep recognized firmware armed"
 assert s.sent[-1] == (50, command(1700000001456, "Second")), s.sent
 assert "Requesting photo..." in labels(app)
 e.call(0x2c27b164, app, max_insns=400_000_000)

@@ -69,4 +69,27 @@ class BandLibsTest {
         assertEquals(setOf("opuscodec", "opusclip"), s.all().keys)
         assertEquals(11, s.all()["opuscodec"]!!.size)
     }
+
+    @Test fun bundledIndexAndStateCheck() {
+        val sha = "a".repeat(64)
+        val parsed = BandLibs.parseBundledIndex("""{"libs":[{"id":"opuscodec","file":"opuscodec.f3lb","size":1234,"sha256":"$sha"}]}""")
+        val entry = parsed["opuscodec"]!!
+        assertEquals("opuscodec.f3lb", entry.file)
+        assertEquals(1234, entry.size)
+        assertEquals(BandLibs.BundleState.MISSING, BandLibs.bundleState(null, entry))
+        assertEquals(BandLibs.BundleState.INSTALLED, BandLibs.bundleState(BandLibs.Record("opuscodec", sha, 1234, 1L), entry))
+        assertEquals(BandLibs.BundleState.UPDATE, BandLibs.bundleState(BandLibs.Record("opuscodec", "b".repeat(64), 1234, 1L), entry))
+        assertTrue(BandLibs.parseBundledIndex("""{"libs":[{"id":"opuscodec","file":"../bad.f3lb","size":10,"sha256":"$sha"}]}""").isEmpty())
+    }
+
+    @Test fun bundledOpusCodecAssetMatchesIndex() {
+        val dir = java.io.File("build-f3x/assets/libs")
+        val index = BandLibs.parseBundledIndex(java.io.File(dir, "index.json").readText())
+        val entry = index["opuscodec"]!!
+        val bytes = java.io.File(dir, entry.file).readBytes()
+        assertEquals(entry.size, bytes.size)
+        assertEquals(entry.sha256, BandInstall.sha256(bytes))
+        assertEquals("F3LB", String(bytes, 0, 4, Charsets.US_ASCII))
+        BandLibs.check("opuscodec", bytes)
+    }
 }

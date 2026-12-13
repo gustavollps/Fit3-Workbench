@@ -90,8 +90,11 @@ def inputs_digest():
 
 def up_to_date(digest):
     """The stage and the bundle exist and were built from exactly these inputs (a changed .c, header or toolkit file forces the rebuild)."""
+    libs = out.parent / "libs"
     try:
-        return STAMP.read_text().strip() == digest and (out / "index.json").exists() and all((stage / f"{n}.f3x").exists() for n, _ in REPO_APPS)
+        return (STAMP.read_text().strip() == digest and (out / "index.json").exists()
+                and (libs / "index.json").exists() and (libs / "opuscodec.f3lb").exists()
+                and all((stage / f"{n}.f3x").exists() for n, _ in REPO_APPS))
     except OSError:
         return False
 
@@ -113,7 +116,14 @@ def main():
         dest = stage / f"{a}.f3x"
         run("python3", "-I", builder, toolkit / f"src/watch/apps/{a}.c", dest)
         sources.append((a, "app", dest))
+    opuscodec_stage = stage / "opuscodec.f3lb"
+    run("python3", "watch/opuscodec_build.py", "--out", opuscodec_stage)
+    run("python3", "watch/opuscodec_build.py", "--check", opuscodec_stage)
     shutil.rmtree(out.parent.parent, ignore_errors=True); out.mkdir(parents=True)
+    libs_out = out.parent / "libs"; libs_out.mkdir(parents=True)
+    lib_data = opuscodec_stage.read_bytes()
+    (libs_out / "opuscodec.f3lb").write_bytes(lib_data)
+    (libs_out / "index.json").write_text(json.dumps({"libs": [{"id": "opuscodec", "file": "opuscodec.f3lb", "size": len(lib_data), "sha256": hashlib.sha256(lib_data).hexdigest()}]}, indent=1) + "\n")
     index = []
     registry = json.loads(VERSIONS.read_text()) if VERSIONS.exists() else {}
     for stem, kind, path in sources:

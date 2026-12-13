@@ -13,6 +13,49 @@ object BandLibs {
     class Lib(val id: String, val label: String, val purpose: String, val path: String, val maxBytes: Int, val testData: Boolean = false)
 
     const val KIB = 1024
+    const val BUNDLE_DIR = "libs"
+    const val BUNDLE_INDEX = "$BUNDLE_DIR/index.json"
+    private val BUNDLE_FILE = Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,59}\\.f3lb")
+    private val BUNDLE_SHA = Regex("[0-9a-f]{64}")
+
+    data class Bundled(val id: String, val file: String, val size: Int, val sha256: String)
+    enum class BundleState { MISSING, INSTALLED, UPDATE }
+
+    fun parseBundledIndex(text: String?): Map<String, Bundled> {
+        if (text == null) return emptyMap()
+        return runCatching {
+            val a = JSONObject(text).getJSONArray("libs")
+            val out = LinkedHashMap<String, Bundled>()
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                val id = o.getString("id")
+                val lib = find(id) ?: continue
+                val file = o.getString("file").also { require(BUNDLE_FILE.matches(it)) }
+                val size = o.getInt("size").also { require(it in 1..lib.maxBytes) }
+                val sha = o.getString("sha256").lowercase().also { require(BUNDLE_SHA.matches(it)) }
+                out[id] = Bundled(id, file, size, sha)
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    fun loadBundled(assets: android.content.res.AssetManager): Map<String, Bundled> =
+        parseBundledIndex(runCatching { assets.open(BUNDLE_INDEX).use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull())
+
+    fun readBundledBytes(assets: android.content.res.AssetManager, entry: Bundled): ByteArray {
+        val lib = find(entry.id) ?: throw IllegalArgumentException("unknown library \"${entry.id}\"")
+        val bytes = assets.open("$BUNDLE_DIR/${entry.file}").use { it.readNBytes(lib.maxBytes + 1) }
+        check(entry.id, bytes)
+        require(bytes.size == entry.size && BandInstall.sha256(bytes) == entry.sha256) { "${entry.file} does not match bundle index" }
+        return bytes
+    }
+
+    fun bundleState(record: Record?, bundled: Bundled): BundleState = when {
+        record == null -> BundleState.MISSING
+        record.sha256 == bundled.sha256 && record.size == bundled.size -> BundleState.INSTALLED
+        else -> BundleState.UPDATE
+    }
+
     val CATALOG: List<Lib> = listOf(
         Lib("opuscodec", "Opus codec plugin", "Opus decoder and SBC encoder for the Music app (benchmark build)", "/user/opuscodec.f3x", 256 * KIB),
         Lib("opusclip", "Opus test clip", "Packed Opus clip the codec benchmark decodes", "/user/opusclip.f3oc", 256 * KIB, testData = true),

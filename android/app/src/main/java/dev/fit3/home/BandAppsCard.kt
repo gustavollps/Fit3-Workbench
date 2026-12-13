@@ -69,6 +69,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     private var seenRevision = BandUiJobs.revision
     private var actionKey: String? = null
     private var mainButton: Button? = null
+    private var opusCodecButton: Button? = null
     private var uninstallButton: Button? = null
     private var uninstallSlot = -1
     private val rowButtons = HashMap<Int, Button>()
@@ -76,6 +77,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     /** The button that started the last install / update / reinstall / remove, if it is on screen now. */
     private fun actionButton(): Button? = when (val k = actionKey) {
         "main" -> mainButton
+        "opuscodec" -> opusCodecButton
         "order" -> if (::saveOrder.isInitialized) saveOrder else null
         null -> null
         else -> { val n = k.removePrefix("rm").toInt(); rowButtons[n] ?: uninstallButton.takeIf { uninstallSlot == n } }
@@ -122,7 +124,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         if (index.problem != null) return
         val dataExpanded = selected?.name == dataSectionApp && dataSection?.expanded == true
         dataSection = null; dataSectionApp = null
-        buttons.clear(); rowButtons.clear(); mainButton = null; uninstallButton = null; uninstallSlot = -1; content.removeAllViews(); (read.parent as? android.view.ViewGroup)?.removeView(read)
+        buttons.clear(); rowButtons.clear(); mainButton = null; opusCodecButton = null; uninstallButton = null; uninstallSlot = -1; content.removeAllViews(); (read.parent as? android.view.ViewGroup)?.removeView(read)
         val e = selected
         onDetail(e?.displayName)
         if (e == null) {
@@ -173,6 +175,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
             val buttonsRow = listOfNotNull(main, uninstall)
             if (buttonsRow.isNotEmpty()) content.addView(ui.row(*buttonsRow.toTypedArray()))
             confirm?.let { content.addView(it) }
+            if (e.discoveredSlot == null && e.file == "music_app.f3x") addOpusCodecSection()
         }
         if (e == null) { read.setBackgroundResource(R.drawable.bg_button_secondary); read.setTextColor(ui.color(R.color.text)) }
         (buttons + read).forEach { ui.enable(it, !working) }
@@ -477,6 +480,64 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     }
 
     /** One band session on the worker; [done] is the success text (null: built from the install result). */
+    private fun addOpusCodecSection() {
+        val entry = BandLibs.loadBundled(act.assets)["opuscodec"]
+        val box = ui.column()
+        box.addView(ui.heading("Opus codec"))
+        if (entry == null) {
+            box.addView(ui.muted("Opus codec is not bundled in this APK."))
+            content.addView(ui.card(box))
+            return
+        }
+        val record = BandLibs.store(act.applicationContext).all()["opuscodec"]
+        val state = BandLibs.bundleState(record, entry)
+        val (note, label, primary) = when (state) {
+            BandLibs.BundleState.MISSING -> Triple("Opus decoder: not installed from this phone (${entry.size / 1024} KiB).", "Install Opus codec", true)
+            BandLibs.BundleState.UPDATE -> Triple("Opus decoder: update available in this APK (${entry.size / 1024} KiB).", "Update Opus codec", true)
+            BandLibs.BundleState.INSTALLED -> Triple("Opus decoder: installed (${record!!.size / 1024} KiB).", "Reinstall Opus codec", false)
+        }
+        box.addView(ui.muted(note))
+        val btn = if (primary) ui.primary(label) { installOpusCodec(entry) } else ui.secondary(label) { installOpusCodec(entry) }
+        buttons += btn
+        opusCodecButton = btn
+        box.addView(btn, LinearLayout.LayoutParams(-1, ui.dp(44)).apply { topMargin = ui.dp(8) })
+        content.addView(ui.card(box))
+    }
+
+    private fun installOpusCodec(entry: BandLibs.Bundled) {
+        if (working) return
+        if (android.os.Build.VERSION.SDK_INT >= 31 && act.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            act.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2); setStatus(act.getString(R.string.tiles_allow_nearby), false); return
+        }
+        if (busyElsewhere()) { setStatus(BandLink.busyText(act.getString(R.string.map_send_busy)), true); return }
+        if (!BandUiJobs.begin("Band apps", "Installing Opus codec…")) return
+        actionKey = "opuscodec"
+        try {
+            Execution.worker.execute {
+                val result = runCatching {
+                    val data = BandLibs.readBundledBytes(act.assets, entry)
+                    BandLink.use(act.applicationContext, timeoutMs = 150_000, who = "Band apps") { files ->
+                        BandLibs.push(
+                            files,
+                            "opuscodec",
+                            data,
+                            progress = { p -> act.runOnUiThread { BandUiJobs.reportProgress(p, "Installing Opus codec… $p%") } },
+                            onVerified = { BandLibs.store(act.applicationContext).put(it) }
+                        )
+                    }
+                    data.size
+                }
+                act.runOnUiThread {
+                    result.onSuccess { size ->
+                        BandUiJobs.finish("Opus codec installed ($size bytes). Restart the band if Music is running.", false, true)
+                    }.onFailure { e ->
+                        BandUiJobs.finish(errorText(e), true, true)
+                    }
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) { BandUiJobs.finish(act.getString(R.string.busy), true) }
+    }
+
     private fun start(busyText: String, done: String?, entry: BandApps.Entry? = null, key: String? = null, refreshTable: Boolean = true, work: (BandFiles) -> BandApps.Outcome) {
         if (working) return
         if (android.os.Build.VERSION.SDK_INT >= 31 && act.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {

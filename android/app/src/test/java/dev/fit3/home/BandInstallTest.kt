@@ -157,14 +157,11 @@ class BandInstallTest {
         assertThrows(BandInstall.InstallException::class.java) { BandInstall.decodeTilesCfg(cfg.copyOf(12)) }
     }
 
-    @Test fun tilesWriteRejectsAmbiguousFileOpenFailure() {
+    @Test fun tilesWriteCreatesFileWhenAbsent() {
         val b = MockBand()
-        val error = assertThrows(BandInstall.InstallException::class.java) {
-            BandInstall.writeTilesCfg(client(b), tilesCfgFile(0, 6, 1, 255, 255))
-        }
-        assertTrue(error.message!!.contains("nothing was written"))
-        assertTrue(b.log.none { it == "300" })
-        assertFalse(b.files.containsKey(BandInstall.TILES_CFG))
+        val cfg = tilesCfgFile(0, 6, 1, 255, 255)
+        assertEquals(listOf(0, 6, 1, 255, 255), BandInstall.writeTilesCfg(client(b), cfg))
+        assertArrayEquals(cfg, b.files[BandInstall.TILES_CFG])
     }
 
     @Test fun tilesWritePreservesUnknownOrCorruptExistingFile() {

@@ -22,6 +22,21 @@ object TilesModel {
         return BandInstall.decodeTilesCfg(file) to false
     }
 
+    /**
+     * Read /user/tiles.cfg from the band. If no tile settings file is found, write [fallback]
+     * from the companion to /user/tiles.cfg and return it with `true`.
+     */
+    fun readOrInitialize(
+        files: BandFiles,
+        fallback: List<Int>,
+        readProgress: (Int, Int) -> Unit = { _, _ -> },
+        writeProgress: (InstallProgress.Step) -> Unit = {},
+    ): Pair<List<Int>, Boolean> {
+        val raw = files.read(BandInstall.TILES_CFG, 64 * 1024, readProgress)
+        if (raw != null) return BandInstall.decodeTilesCfg(raw) to false
+        return BandInstall.writeTilesCfg(files, BandInstall.encodeTilesCfg(fallback), writeProgress) to true
+    }
+
     fun encodeSaved(selection: List<Int>) = selection.joinToString(",")
     fun decodeSaved(text: String?): List<Int>? {
         val v = text?.split(',')?.map { it.trim().toIntOrNull() ?: return null } ?: return null

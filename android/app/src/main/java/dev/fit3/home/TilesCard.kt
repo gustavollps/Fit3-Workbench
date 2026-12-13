@@ -242,9 +242,13 @@ class TilesCard(private val act: Activity, private val ui: Ui) : BandUiJobs.List
                     BandLink.use(act.applicationContext, who = "Tiles") { files ->
                         if (write) { BandInstall.writeTilesCfg(files, BandInstall.encodeTilesCfg(toWrite)) { BandLink.reportProgress(InstallProgress.cfgPercent(it)) }; null }
                         else {
-                            val table = BandInstall.list(files) { done -> BandLink.reportProgress(done * 90 / BandInstall.SLOTS) }
-                            val cfg = files.read(BandInstall.TILES_CFG, 64 * 1024, BandLink.rangeCallback(90, 100))
-                            ReadResult(table, TilesModel.fromBand(cfg))
+                            val table = BandInstall.list(files) { done -> BandLink.reportProgress(done * 85 / BandInstall.SLOTS) }
+                            val cfg = TilesModel.readOrInitialize(
+                                files,
+                                toWrite,
+                                BandLink.rangeCallback(85, 92),
+                            ) { BandLink.reportProgress(92 + InstallProgress.cfgPercent(it) * 8 / 100) }
+                            ReadResult(table, cfg)
                         }
                     }
                 }
@@ -262,7 +266,7 @@ class TilesCard(private val act: Activity, private val ui: Ui) : BandUiJobs.List
                         }
                     }.onFailure {
                         // A write that stopped after it started leaves the file on the band in an unknown state (the read-back is the check).
-                        if (write && it is BandInstall.WriteFailed) DesyncStore.flag(act.applicationContext, BandSection.TILES, "saving to the band stopped part-way: ${it.message}")
+                        if (it is BandInstall.WriteFailed) DesyncStore.flag(act.applicationContext, BandSection.TILES, "saving to the band stopped part-way: ${it.message}")
                         BandUiJobs.finish(errorText(it), true, write)
                     }
                 }

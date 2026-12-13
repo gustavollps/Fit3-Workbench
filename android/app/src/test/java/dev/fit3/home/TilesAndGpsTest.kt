@@ -98,6 +98,26 @@ class TilesAndGpsTest {
         assertEquals(listOf(1, 2, 3, 4, 5) to false, TilesModel.fromBand(tilesCfgFile(1, 2, 3, 4, 5)))
     }
 
+    @Test fun readOrInitializeWritesCompanionSelectionWhenMissing() {
+        val companion = listOf(0, 6, 3, 255, 255)
+        val absent = MockBand()
+        assertEquals(companion to true, TilesModel.readOrInitialize(BandFiles(absent.input, absent.output) { }, companion))
+        assertArrayEquals(BandInstall.encodeTilesCfg(companion), absent.files[BandInstall.TILES_CFG])
+
+        val existing = listOf(1, 2, 3, 4, 5)
+        val present = MockBand(mutableMapOf(BandInstall.TILES_CFG to tilesCfgFile(1, 2, 3, 4, 5)))
+        assertEquals(existing to false, TilesModel.readOrInitialize(BandFiles(present.input, present.output) { }, companion))
+        assertArrayEquals(tilesCfgFile(1, 2, 3, 4, 5), present.files[BandInstall.TILES_CFG])
+        assertTrue(present.log.none { it == "300" })
+
+        val corrupt = MockBand(mutableMapOf(BandInstall.TILES_CFG to ByteArray(13)))
+        assertThrows(BandInstall.InstallException::class.java) {
+            TilesModel.readOrInitialize(BandFiles(corrupt.input, corrupt.output) { }, companion)
+        }
+        assertArrayEquals(ByteArray(13), corrupt.files[BandInstall.TILES_CFG])
+        assertTrue(corrupt.log.none { it == "300" })
+    }
+
     @Test fun originalChoicesAreDistinctAndOnlySupportedForFourPositions() {
         val choices = listOf(0, 254, 254, 254, 254)
         val encoded = BandInstall.encodeTilesCfg(choices)

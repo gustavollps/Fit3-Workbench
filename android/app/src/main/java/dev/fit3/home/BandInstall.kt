@@ -152,12 +152,11 @@ object BandInstall {
 
     fun writeTilesCfg(files: BandFiles, data: ByteArray, progress: (InstallProgress.Step) -> Unit = {}): List<Int> {
         val slots = decodeTilesCfg(data)
-        // The band's AT^FI open failure does not distinguish an absent file from another
-        // open error. Fail closed: otherwise a transient failure could overwrite unknown data.
         val existing = files.read(TILES_CFG, READ_LIMIT) { done, total -> progress(InstallProgress.Step(InstallProgress.Phase.CHECK, done, total)) }
-            ?: throw InstallException("Could not read existing tile settings (the file may be absent); nothing was written.")
-        try { decodeTilesCfg(existing) }
-        catch (_: InstallException) { throw InstallException("Existing tile settings are invalid or unsupported; nothing was written.") }
+        if (existing != null) {
+            try { decodeTilesCfg(existing) }
+            catch (_: InstallException) { throw InstallException("Existing tile settings are invalid or unsupported; nothing was written.") }
+        }
         BandTileCapability.requireFor(files, slots)
         writeChecked(files, TILES_CFG, data, progress)
         return slots

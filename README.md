@@ -59,26 +59,15 @@ with the Docker build image available. This copies the existing pinned firmware
 files without compiling them, embeds both, and builds
 and tests a non-debuggable release APK, excludes private provisioning and the
 local Routes key, signs it and checks its bundled apps. Back up both ignored
-`.cache/signing/public-release.keystore` and `.cache/signing/public-release.pass`
+`.cache/signing/v01-release.keystore` and `.cache/signing/v01-release.pass`
 privately: subsequent public updates must use this same key. Never upload them.
 
-Package the verified APK and the exact catalogued firmware files:
-
-```sh
-python3 scripts/package-release.py \
-  --apk build/public-release/Fit3-Workbench-0.1.0.apk \
-  --stock /path/to/stock-aza3.bin \
-  --custom /path/to/out-music-native-3.bin \
-  --guide docs/release-start-here.md \
-  --notes docs/release-notes-0.1.0.md \
-  --output build/github-release-0.1.0
-```
-
-Upload the resulting APK and `SHA256SUMS`, with the ZIP as an optional separate-file
-bundle, to a GitHub release tagged
-`v0.1.0`, and paste the generated release notes. Mark this initial release as a
-pre-release pending fresh device validation. GitHub's automatic source archives
-do not include the APK or firmware. Packaging does not publish or push anything.
+For v0.2, publish the verified `build/public-release/Fit3-Workbench-0.2.0.apk`
+and its checksum. The previously released `fit3-firmware-v1.1.bin` stays on the
+v0.1 release; the bundled custom image is a different file. Review release
+notes and device validation before publishing. Building does not push or
+publish anything. The older `scripts/package-release.py` targets the earlier
+0.1.0 bundle layout and must be updated before using it for a new release.
 
 ## License
 

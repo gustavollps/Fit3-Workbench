@@ -517,6 +517,10 @@
   {
    "sha256": "73ab055442ce6fc799840fac52c80ab54e7fe40df4b25c7edd86d597c1c9d5f4",
    "version": "1.2"
+  },
+  {
+   "sha256": "512c123f39c2d402574058c4afd4075ad53765c3885f9edd9a9800d9e77a2e60",
+   "version": "1.3"
   }
  ],
  "Space probe": [

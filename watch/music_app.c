@@ -43,8 +43,15 @@ static void *m_memmove(void *d, const void *s, unsigned n) { u8 *a = (u8 *)d; co
 #include "enginepolicy.h"
 #include "musicsilence.h"
 #include "musicpage.h"
+#include "musicrefresh.h"
+#include "musicdiscovery.h"
 #include "musiclog.h"
 #include "musiclists.h"
+#include "musicindex.h"
+#include "musichash.h"      /* the batch hash worker (eng_poll, eng_hash): request MRF2, result /user/musichash.bin */
+#ifndef MUSIC_HASH_PROBE
+#define MUSIC_HASH_PROBE 0
+#endif
 #include "spaceprobe.h"
 #include "spacefile.h"      /* the background storage refresh (eng_space): guarded measurement + /user/space.txt, shared with the Space probe */
 
@@ -59,7 +66,7 @@ static void *m_memmove(void *d, const void *s, unsigned n) { u8 *a = (u8 *)d; co
 #define SELF_MAX_IMAGE 0x20000u
 #define SELF_MAX_RELOC 0x2000u
 /* why the engine will not or cannot play a track, shown on the Music screen (published in MsvShared.av_error while the stream is idle or failed; AE_* use the values below 32) */
-enum { NOTE_NONE = 0, NOTE_NO_PLUGIN = 32, NOTE_BAD_PLUGIN, NOTE_PLUGIN_VER, NOTE_NO_MEM, NOTE_DECODE, NOTE_BAD_FILE, NOTE_NO48, NOTE_FG, NOTE_MAP, NOTE_STACK, NOTE_EMPTY, NOTE_PLAYLIST };
+enum { NOTE_NONE = 0, NOTE_NO_PLUGIN = 32, NOTE_BAD_PLUGIN, NOTE_PLUGIN_VER, NOTE_NO_MEM, NOTE_DECODE, NOTE_BAD_FILE, NOTE_NO48, NOTE_FG, NOTE_MAP, NOTE_STACK, NOTE_EMPTY, NOTE_PLAYLIST, NOTE_NO_LINK };
 
 /* ---- RTOS calls: ROM veneers (16 bytes each: push r0; ldr r0,[pc]; mov r12,r0; pop r0; bx r12; nop; ROM target). Static analysis only. ---- */
 #define OS_THREAD_NEW 0x2c2bde08u   /* osThreadNew(func, arg, attr): stock thread_gui_init 0x2c14b534 calls it with the 9-word attr at 0x2c2ef714 */
@@ -101,7 +108,7 @@ struct Engine {
     u8 gen, wpage, pub_vol;         /* wpage: the page of the list shown in sh.title[1..]; pub_vol: the stock-scale volume last given to the stock window (0xff: none) */
     /* Opus and the 48 kHz stream (engine only; MsvShared and the firmware hooks do not see them): grp_bp = the bitpool of each stream group (0 = 44.1 kHz SBC of a v1 file, 1 = 48 kHz from Opus),
        0 = no track; grp = group of the current track, cur_grp = group the connection was set up for; hold: the ring waits for a reconnect to the other group */
-    u8 grp_bp[2], grp, cur_grp, no48, plug_fail, note, hold, reconn, resident, rc_try; u32 rate_hz, rc_t0;
+    u8 grp_bp[2], grp, cur_grp, no48, plug_fail, note, hold, reconn, resident, rc_try; u32 rate_hz, rc_t0, note_at;
     OpusRt *op; OfIo oio;
     EqState eq; volatile int8_t eq_gain[EQ_BANDS]; volatile uint8_t eq_on;
     u32 close_pending, last_step, pub_ms, pub_track, pub_st; int pub_force;
@@ -127,10 +134,30 @@ struct Engine {
     /* background storage refresh (eng_space; resident thread only): the figures last written, the tick of the thread start or last measurement, measured once, guard failed (never retry) */
     SpReport sp_last; u32 sp_armed; u8 sp_n, sp_off; char sp_buf[SP_FILE_MAX], sp_tmp[SP_FILE_MAX];
     u8 ring[RING_FRAMES][RING_SLOT]; u8 fr[16 * RING_SLOT]; u8 pkt[RTP_HDR + RTP_SBC_HDR + 16 * RING_SLOT];
+    u8 rescan_pending; /* UI requests survive a busy player; private, not part of MsvShared */
+    volatile u8 library_updating;
+    MusicDiscovery discovery;
+    u32 refresh_polled;
+    u8 refresh_seen[MRF_BYTES];
+    /* batch hash worker (eng_poll, eng_hash; resident thread only): while mh_live the result image lives in lg_buf (eng_log waits), reads go through fr (idle-only, see eng_hash) */
+    MusicFileVerify hash_job; i32 hash_fd; u32 mh_t0, mh_fast_t;
+    u8 mh_live, mh_fast, mh_idx, mh_dirty, mh_primed, mh_seen[MH_TOKEN_BYTES];
+    u8 *index_scan; /* temporary, guarded by the existing unused Opus allocation budget */
+    u32 index_crc, index_pending_crc, index_write_at;
+    i32 index_write_fd;
+    u8 index_published;
+#if MUSIC_HASH_PROBE
+    /* Diagnostic build only. The GUI sends local commands; the resident worker owns the file and buffer (hash_job and hash_fd are shared with the batch worker, never both at once). */
+    u8 *hash_buf;
+    u32 hash_started;
+    volatile u32 hash_ms, hash_size, hash_bytes;
+    volatile u8 hash_slot, hash_seq, hash_status;
+#endif
 };
 
 /* The resident player's footprint that the Map's budget (heapguard.h HG_MUSIC_RESIDENT) subtracts: the Engine struct, the biggest engine thread stack, and room for the image copy (enforced by watch/build.py). The compile-time assertion includes the bounded playlist identity arrays. */
-#define RESIDENT_IMAGE_ALLOW 0xa000u
+#define RESIDENT_IMAGE_ALLOW 0xb400u
+typedef char mh_scratch_fits[MH_RES_BYTES <= 16u * RING_SLOT && MH_RES_BYTES <= MLG_FILE_MAX ? 1 : -1];   /* eng_hash: the result image in lg_buf, a carried copy built in fr */
 typedef char hg_resident_check[sizeof(Engine) + THREAD_STACK_OPUS + THREAD_STACK_PACER + RESIDENT_IMAGE_ALLOW + ML_MAX_BYTES <= HG_MUSIC_RESIDENT ? 1 : -1];
 
 /* The stack callbacks carry no user pointer, so the engine pointer lives in one word inside the loaded image (an app_malloc block in RAM).
@@ -338,30 +365,158 @@ static const SbfInfo *track_info(Engine *s, unsigned t) {
     if (!read_header(s, t, &s->cur)) return 0;
     s->cur_t = t; return &s->cur;
 }
-static void scan(Engine *s) {
-    unsigned i, miss = 0, k; char path[24]; u8 hdr[SBF_HEADER_SIZE]; SbfInfo in; u32 h = 0x811c9dc5u;
-    s->ntracks = 0; s->grp_bp[0] = s->grp_bp[1] = 0; fill8(s->grp_of, 0, sizeof s->grp_of);
-    for (i = 0; i < MP_SLOTS; i++) {
-        i32 fd = f_open(mp_slot_path(path, i), "r"); int ok = 0; i32 r;
-        if (!mp_scan_step(&miss, fd >= 0)) break;                   /* MP_MISS_STOP missing files in a row: the end of the list (a clear marker is a file, it does not count) */
-        if (fd < 0) continue;
-        r = f_read(fd, hdr, SBF_HEADER_SIZE); f_close(fd);
-        if (r != SBF_HEADER_SIZE || sbf_parse_header(hdr, 1u << 30, &in)) continue;      /* the size check against the real file is the end-of-file read */
-        if (in.frame_len > RING_SLOT) continue;
-        { unsigned g = sbf_group(&in);                                  /* v1: 44.1 kHz SBC (0xBD), v2 Opus: 48 kHz SBC (0xFD); the tracks of a group share one bitpool, the first one sets it */
-          if (in.sbc_hdr1 != (g ? SBF_OPUS_B1 : 0xBD)) continue;
-          if (!s->grp_bp[g]) { s->grp_bp[g] = in.bitpool; ok = 1; } else ok = in.bitpool == s->grp_bp[g];
-          if (ok) { s->slot_of[s->ntracks] = (u8)i; if (g) s->grp_of[s->ntracks >> 3] |= (u8)(1u << (s->ntracks & 7u)); } }
-        if (ok) {                                                       /* a fingerprint of the list (the fields that matter), to tell a rescan that found the same files */
-            u32 w[4]; w[0] = i; w[1] = in.sbc_hdr1 | (u32)in.bitpool << 8 | (u32)in.frame_len << 16; w[2] = in.frames; w[3] = in.codec | (u32)in.pkt_max << 8;
-            for (k = 0; k < 4; k++) h = (h ^ w[k]) * 0x01000193u;
-            for (k = 0; in.title[k]; k++) h = (h ^ (u8)in.title[k]) * 0x01000193u;
-            for (k = 0; in.artist[k]; k++) h = (h ^ (u8)in.artist[k]) * 0x01000193u;
-            h = (h ^ 0xffu) * 0x01000193u;
-            s->ntracks++;
-        }
+/* One fixed slot, one open/read/close. No file handle survives a step. Returns whether it opened. */
+static int scan_slot(MusicDiscovery *out) {
+    char path[24]; u8 hdr[SBF_HEADER_SIZE]; i32 fd, r;
+    fd = f_open(mp_slot_path(path, out->next), "r");
+    if (fd < 0) { md_step(out, 0, RING_SLOT); return 0; }
+    r = f_read(fd, hdr, SBF_HEADER_SIZE); f_close(fd);
+    md_step(out, r == SBF_HEADER_SIZE ? hdr : 0, RING_SLOT);
+    return 1;
+}
+/* The index uses only the existing local read API. A failed open is unknown, not absent.
+   A read error or close failure cannot produce a valid header/fingerprint record. */
+static int index_read(void *ctx, u8 *buf, unsigned n) { return f_read(*(i32 *)ctx, buf, n); }
+/* Experimental AZA3 file-size candidate. Guard checked against the supplied stock image;
+   matching bytes do not establish runtime semantics (one band run matched, docs/band-data-paths.md). Only call on a successful local open. */
+static int local_size_ok(void) {
+    const volatile u32 *code = (const volatile u32 *)0x2c143144u;
+    return code[0] == 0xb53723b4u && code[1] == 0xf4f3fb90u && code[2] == 0x0414fb03u && code[3] == 0x46052c0eu;
+}
+static u32 local_size_candidate(i32 fd) {
+    uint64_t n;
+    if (fd < 0 || !local_size_ok()) return MI_UNKNOWN_SIZE;
+    n = F(0x2c143144u, uint64_t, (i32))(fd);
+    return n <= SBF_SLOT_BYTES ? (u32)n : MI_UNKNOWN_SIZE;
+}
+static u32 index_size(i32 fd) {
+#if MI_EXPERIMENTAL_LOCAL_SIZE
+    return local_size_candidate(fd);
+#else
+    (void)fd; return MI_UNKNOWN_SIZE;
+#endif
+}
+static void index_slot(Engine *s) {
+    unsigned slot = s->discovery.next; char path[24]; u8 hdr[SBF_HEADER_SIZE];
+    u8 *r = mi_record(s->index_scan, slot); i32 fd = f_open(mp_slot_path(path, slot), "r");
+    int ok = 0, bad = fd < 0;
+    if (!bad) {
+        u32 size = index_size(fd);
+        ok = mi_inspect(r, index_read, &fd, hdr, size);
+        bad = size != MI_UNKNOWN_SIZE && index_size(fd) != size;   /* the size moved during the read */
+        bad |= f_close(fd) != 0;
     }
-    s->lib_sum = h ^ s->ntracks;
+    if (bad) { mi_set(r, MI_UNKNOWN, MI_UNKNOWN_SIZE, 0, 0, 0, 0); ok = 0; }
+    md_step(&s->discovery, ok ? hdr : 0, RING_SLOT);
+}
+static void index_discard(Engine *s) {
+    if (!s->index_scan) return;
+    if (s->index_write_fd >= 0) { f_close(s->index_write_fd); s->index_write_fd = -1; s->index_published = 0; }
+    app_free(s->index_scan); s->index_scan = 0; hg_opus_release(&s->sh.pad[HG_OPUS_LIVE]);
+}
+/* library work (rescan, index, hashing) only while the player and the audio link are idle */
+static int lib_idle(const Engine *s) {
+    return ep_library_idle(s->pl.state == PL_IDLE || s->pl.state == PL_ERROR,
+        s->av.state == AS_IDLE || s->av.state == AS_FAILED, s->close_pending || s->reconn || s->reap_any || s->seek_active);
+}
+/* the stored-file adapter of musicfileverify.h for hash_fd (batch worker and probe) */
+static int hash_size_cb(void *ctx, uint32_t *size) {
+    Engine *s = (Engine *)ctx; *size = local_size_candidate(s->hash_fd); return *size != MI_UNKNOWN_SIZE;
+}
+static int hash_read_cb(void *ctx, uint8_t *buf, unsigned n) { return f_read(((Engine *)ctx)->hash_fd, buf, n); }
+static int hash_close_cb(void *ctx) {
+    Engine *s = (Engine *)ctx; i32 fd = s->hash_fd; s->hash_fd = -1; return (int)f_close(fd);
+}
+#if MUSIC_HASH_PROBE
+/* The probe never consumes an RFCOMM request or publishes a remote checksum. It is started
+   by a physical tap in a special build, on the current Music slot only. A successful result
+   is diagnostic: compare all bytes/size against an independently known local source. */
+#define HASH_PROBE_LAYOUT 0x04u
+#define HASH_PROBE_MS 12u
+#define HASH_PROBE_STEPS 8u
+#define HASH_PROBE_TIMEOUT_MS 120000u
+static int hash_idle(Engine *s) { return s->resident && !s->mh_live && lib_idle(s); }   /* never alongside the batch worker */
+static void hash_release(Engine *s) {
+    if (!s->hash_buf) return;
+    app_free(s->hash_buf); s->hash_buf = 0; hg_opus_release(&s->sh.pad[HG_OPUS_LIVE]);
+}
+static void hash_finish(Engine *s) {
+    s->hash_ms = lv_tick_get() - s->hash_started;
+    s->hash_bytes = s->hash_job.sha.bytes;
+    hash_release(s);
+    s->hash_status = (u8)s->hash_job.state; /* publish terminal state after the digest and counters */
+}
+static void hash_cancel(Engine *s) {
+    if (!s->hash_buf) return;
+    mv_cancel(&s->hash_job); hash_finish(s);
+}
+static void hash_begin(Engine *s, unsigned seq) {
+    MusicVerifyIo io = {s, hash_size_cb, hash_read_cb, hash_close_cb}; char path[24]; u32 size;
+    hash_cancel(s);
+    s->hash_status = MV_IDLE; s->hash_seq = (u8)seq; s->hash_size = s->hash_bytes = s->hash_ms = 0;
+    s->hash_slot = 255u;
+    if (!hash_idle(s) || s->pl.track >= s->ntracks) { s->hash_status = MV_FAILED; return; }
+    s->hash_slot = s->slot_of[s->pl.track];
+    /* Release index storage before reserving scratch. Do not disturb an Opus decoder's reservation. */
+    index_discard(s); md_begin(&s->discovery);
+    if (s->op || s->sh.pad[HG_OPUS_LIVE] || !hg_opus_acquire(&s->sh.pad[HG_MAP_LIVE], &s->sh.pad[HG_OPUS_LIVE])) { s->hash_status = MV_FAILED; return; }
+    s->hash_buf = app_malloc(MV_CHUNK);
+    if (!s->hash_buf) { hg_opus_release(&s->sh.pad[HG_OPUS_LIVE]); s->hash_status = MV_FAILED; return; }
+    s->hash_fd = f_open(mp_slot_path(path, s->hash_slot), "r"); s->hash_started = lv_tick_get();
+    if (s->hash_fd < 0) { hash_release(s); s->hash_status = MV_FAILED; return; }
+    size = local_size_candidate(s->hash_fd);
+    if (size == MI_UNKNOWN_SIZE || size < SBF_HEADER_SIZE) { hash_close_cb(s); hash_release(s); s->hash_status = MV_FAILED; return; }
+    s->hash_size = size;
+    if (!mv_begin(&s->hash_job, &io, size)) { hash_finish(s); return; }
+    s->hash_status = MV_READING;
+}
+static void hash_step(Engine *s) {
+    unsigned i; u32 now = lv_tick_get();
+    if (!s->hash_buf) return;
+    if (!hash_idle(s) || now - s->hash_started >= HASH_PROBE_TIMEOUT_MS) { hash_cancel(s); return; }
+    for (i = 0; i < HASH_PROBE_STEPS && s->hash_job.state == MV_READING; i++) {
+        mv_step(&s->hash_job, s->hash_buf, MV_CHUNK);
+        if (lv_tick_get() - now >= HASH_PROBE_MS) break;
+    }
+    s->hash_bytes = s->hash_job.sha.bytes;
+    if (s->hash_job.state != MV_READING) hash_finish(s);
+}
+#endif
+static void index_begin(Engine *s) {
+    /* Never compete with a live decoder or a Map that already took its unrestricted budget.
+       Holding HG_OPUS_LIVE reserves the existing 88 KiB allowance, of which we use <24 KiB.
+       A command discards this temporary allocation before it can start the decoder. */
+    if (s->op || s->sh.pad[HG_OPUS_LIVE] || !hg_opus_acquire(&s->sh.pad[HG_MAP_LIVE], &s->sh.pad[HG_OPUS_LIVE])) return;
+    s->index_scan = app_malloc(MI_BYTES);
+    if (!s->index_scan) { hg_opus_release(&s->sh.pad[HG_OPUS_LIVE]); return; }
+    s->index_write_fd = -1; s->index_write_at = 0; mi_begin(s->index_scan);
+    if (mrf_valid(s->refresh_seen, MRF_BYTES)) mi_token(s->index_scan, s->refresh_seen + 4);
+}
+/* Only complete scans publish. An interrupted write has no valid trailing CRC. No per-slot
+   publication; unchanged snapshots do not rewrite NAND during this resident lifetime. */
+static int index_publish_step(Engine *s) {
+    u32 now = lv_tick_get(); unsigned i;
+    if (s->index_write_fd < 0) {
+        s->index_pending_crc = mi_finish(s->index_scan);
+        if (s->index_published && s->index_crc == s->index_pending_crc) return 1;
+        s->index_write_fd = f_open(MI_PATH, "w"); if (s->index_write_fd < 0) return 1;
+        s->index_published = 0;
+    }
+    for (i = 0; i < 4u && s->index_write_at < MI_BYTES; ++i) {
+        unsigned n = MI_BYTES - s->index_write_at; if (n > 1024u) n = 1024u;
+        if (f_write(s->index_write_fd, s->index_scan + s->index_write_at, n) != (i32)n) return 1;
+        s->index_write_at += n;
+        if (lv_tick_get() - now >= MRF_SCAN_MS) break;
+    }
+    if (s->index_write_at < MI_BYTES) return 0;
+    s->index_published = (u8)(f_close(s->index_write_fd) == 0); s->index_write_fd = -1;
+    if (s->index_published) s->index_crc = s->index_pending_crc;
+    return 1;
+}
+/* Initial fast scan (also the foreground fallback). The resident worker follows with a complete bounded scan. */
+static void scan_initial(MusicDiscovery *out) {
+    md_begin(out);
+    while (out->next < MP_SLOTS) if (!mp_scan_step(&out->miss, scan_slot(out))) break;
 }
 /* ---------- Opus (v2 files): plugin, feed and per-track stream group (docs/music-opus.md "Opus playback") ---------- */
 static int32_t or_f_open(const char *path) { return f_open(path, "r"); }
@@ -433,24 +588,33 @@ static void fill_page(Engine *s, unsigned page) {
 }
 /* track list, address and stream parameters; only while nothing is connected. An unchanged track list keeps the player's place (track,
    position, open file), so Play after a link loss resumes where it stopped (the UI asks for a rescan on every open). */
-static void eng_load_library(Engine *s) {
+static void eng_apply_library(Engine *s, const MusicDiscovery *found) {
     PlMode mode = s->pl.mode; u32 before = s->lib_sum; int loaded = s->sh.magic == MSV_MAGIC;   /* eng_init sets magic after the first load */
     s->no48 = 0; s->plug_fail = 0; s->note = 0;                  /* a new look at the library: try the plugin and 48 kHz again */
-    s->has_addr = read_addr(s->bd); scan(s); s->cur_t = ~0u; s->playlist_active = 0; player_set_order(&s->pl, 0, 0);
-    if (loaded && s->ntracks && s->lib_sum == before) return;  /* same files: the player, its open file and the shared titles stay */
+    unsigned old_slot = s->pl.track < s->ntracks ? s->slot_of[s->pl.track] : MP_SLOTS;
+    unsigned selected = md_find_slot(found, old_slot);
+    u32 sum = md_sum(found);
+    s->has_addr = read_addr(s->bd);
+    if (loaded && sum == before && s->ntracks == found->count && !memcmp(s->slot_of, found->slots, found->count)) return;
+    s->library_updating = 1;
+    s->ntracks = found->count; s->lib_sum = sum; s->cur_t = ~0u;
+    memcpy(s->slot_of, found->slots, sizeof s->slot_of);
+    memcpy(s->grp_of, found->groups, sizeof s->grp_of);
+    memcpy(s->grp_bp, found->bitpool, sizeof s->grp_bp);
+    s->playlist_active = 0; player_set_order(&s->pl, 0, 0);
     if (s->fd >= 0) { f_close(s->fd); s->fd = -1; }
     opus_unload(s);
+    player_init(&s->pl, s->ntracks); s->grp = 0;
     if (s->ntracks) {
-        const SbfInfo *in = track_info(s, 0);
-        s->fl = group_fl(s, track_group(s, 0)); player_init(&s->pl, s->ntracks); s->pl.duration_ms = in ? sbf_duration_ms(in) : 0;
+        const SbfInfo *in = track_info(s, selected);
+        s->grp = (u8)track_group(s, selected); s->fl = group_fl(s, s->grp); s->pl.track = selected; s->pl.duration_ms = in ? sbf_duration_ms(in) : 0;
     }
-    else player_init(&s->pl, 0);
     s->pl.mode = mode;
-    s->grp = s->ntracks ? (u8)track_group(s, 0) : 0; s->hold = s->reconn = 0; s->rate_hz = 44100u;
+    s->hold = s->reconn = 0; s->rate_hz = 44100u;
     avs_init(&s->av, &s->io, s, s->ntracks ? s->grp_bp[s->grp] : 35);
     session_setup(s);
     s->wpage = (u8)mp_page_of(s->pl.track); fill_page(s, s->wpage); pub_playing(s);
-    s->sh.ntracks = (u8)s->ntracks; s->gen++; s->sh.gen = s->gen;
+    s->sh.ntracks = (u8)s->ntracks; s->pub_force = 1; s->gen++; s->sh.gen = s->gen; s->library_updating = 0;
 }
 
 /* runs in the image copy that will own the engine (the resident copy, or the UI's own image in foreground mode) */
@@ -462,8 +626,14 @@ static void eng_init(Engine *s, u32 resident) {
     s->io.open_signalling = io_open_sig; s->io.open_media = io_open_media; s->io.send_sig = io_send; s->io.close_channels = io_close;
     s->rio.open = rc_open; s->rio.send = rc_send; s->rio.close = rc_close; s->rio.key = rc_key; avr_init(&s->rc, &s->rio, s);
     s->sh.vol_pct = MSV_VOL_UNKNOWN;
-    eng_load_library(s);
-    s->sh.native_ok = (u8)(0xf0u | (resident && s->fw_ok && native_present()));
+    scan_initial(&s->discovery); eng_apply_library(s, &s->discovery);
+    md_begin(&s->discovery);
+    s->rescan_pending = s->resident; /* discover sparse files after the first fast screen, not in the GUI callback */
+    s->refresh_polled = lv_tick_get(); s->hash_fd = -1;
+    s->sh.native_ok = (u8)(0xf8u | (resident && s->fw_ok && native_present()));
+#if MUSIC_HASH_PROBE
+    s->sh.native_ok |= HASH_PROBE_LAYOUT;
+#endif
     eq_init(&s->eq); s->eq_on = 1;
     s->sh.flags = (u8)(MF_PAGED | (resident ? MF_RESIDENT : 0) | (s->fw_ok ? MF_FW_OK : 0));   /* FW_OK from the start: the UI must not say "unsupported firmware" until the first step */
     s->sh.abi = MSV_ABI; s->sh.size = (u16)sizeof(MsvShared);
@@ -559,26 +729,41 @@ static unsigned eng_seek_step(Engine *s) {
     return 0;
 }
 static int eng_busy(const Engine *s) { return !s->ntracks || !s->fw_ok || s->close_pending || s->av.state == AS_CLOSING; }
+/* No headphone link (the player is idle or its last connect failed; the band owns the only link, so this is known without connecting):
+   Play and choosing a track say so for a few seconds instead of connecting. Returns whether there is no link. */
+static int no_link(Engine *s) {
+    if (s->pl.state != PL_IDLE && s->pl.state != PL_ERROR) return 0;
+    if (s->pl.tracks) { s->note = NOTE_NO_LINK; s->note_at = lv_tick_get(); }
+    return 1;
+}
 static void eng_cmd(Engine *s, unsigned op, unsigned arg) {
+#if MUSIC_HASH_PROBE
+    if (op == MO_HASH_PROBE) { hash_begin(s, arg); return; }
+    if (op == MO_HASH_CANCEL) { if (s->hash_seq == arg) hash_cancel(s); return; }
+    if (op != MO_RESCAN && op != MO_PAGE) hash_cancel(s); /* user playback/control wins */
+#endif
+    if (s->index_scan && op != MO_RESCAN) { index_discard(s); md_begin(&s->discovery); }
     if (op == MO_PLAY_PAUSE || op == MO_NEXT || op == MO_PREV || op == MO_SELECT || op == MO_CONNECT) s->empty_run = 0;   /* the user's own command starts a new count */
     switch (op) {
     case MO_SEEK_FORWARD: case MO_SEEK_BACK: eng_seek(s, op == MO_SEEK_FORWARD, arg * 100u); return;
     case MO_PLAY_PAUSE:
         if (eng_busy(s) || (s->playlist_active && !s->pl.order_count)) return;
         if (s->pl.state == PL_CONNECTING) { s->pl.want_play = !s->pl.want_play; return; }
+        if (no_link(s)) return;                                    /* Play never connects the headphones; Connect does */
         eng_act(s, player_cmd(&s->pl, PC_PLAY_PAUSE)); return;
     case MO_NEXT: case MO_PREV:
         if (s->ntracks && s->fw_ok && !(s->playlist_active && !s->pl.order_count)) { unsigned a = player_cmd(&s->pl, op == MO_NEXT ? PC_NEXT : PC_PREV); eng_act(s, op == MO_NEXT ? eng_skip(s, a) : a); }
         return;
     case MO_CONNECT:
         if (!s->fw_ok || s->close_pending || s->av.state == AS_CLOSING) return;
+        if (s->note == NOTE_NO_LINK) s->note = 0;
         eng_act(s, player_cmd(&s->pl, (s->pl.state == PL_IDLE || s->pl.state == PL_ERROR) ? PC_CONNECT : PC_STOP)); return;
     case MO_SELECT: {
         unsigned a, i;
         if (eng_busy(s) || arg >= s->ntracks || (s->playlist_active && !s->pl.order_count)) return;
         if (s->pl.order_count) { for (i=0; i<s->pl.order_count && s->pl.order[i]!=arg; i++) {} if (i==s->pl.order_count) return; }
         a = player_select(&s->pl, arg);
-        if (s->pl.state == PL_IDLE || s->pl.state == PL_ERROR) eng_act(s, player_cmd(&s->pl, PC_PLAY_PAUSE));
+        if (s->pl.state == PL_IDLE || s->pl.state == PL_ERROR) { eng_act(s, a & (unsigned)(PA_PUSH_META | PA_PUSH_STATE)); no_link(s); }   /* the track is chosen (Connect loads it); playing it needs the headphones connected first */
         else {
             eng_act(s, a);
             if (s->pl.state == PL_PAUSED) eng_act(s, player_cmd(&s->pl, PC_PLAY_PAUSE));
@@ -625,7 +810,7 @@ static void eng_cmd(Engine *s, unsigned op, unsigned arg) {
         if (s->fw_ok && s->rc.state == AR_READY) post(s, bt_vol_set, arg > 100u ? 100u : arg);
         return;
     case MO_RESCAN:
-        if ((s->pl.state == PL_IDLE || s->pl.state == PL_ERROR) && (s->av.state == AS_IDLE || s->av.state == AS_FAILED) && !s->close_pending) eng_load_library(s);
+        s->rescan_pending = 1;
         return;
     }
 }
@@ -713,10 +898,119 @@ static void eng_status(Engine *s) {
     if (s->ntracks && s->title_t != s->pl.track) pub_playing(s);
     s->sh.track = (u8)s->pl.track; s->sh.pos_ms = s->pl.pos_ms; s->sh.dur_ms = s->pl.duration_ms; s->sh.flags = fl; s->sh.steps++;
 }
+/* ---------- batch hash worker (docs/music-app.md "Batch hash worker"; formats docs/band-data-paths.md "Batch hash request and result") ----------
+   The result image lives in lg_buf while mh_live (eng_log waits); file reads go through fr, the BT thread's send buffer, which only a stream uses (lib_idle holds whenever this runs).
+   No allocation, no heap guard: a kept Opus decoder does not stop hashing, a stream does (BUSY). Not in the --music-hash-probe build (image allowance): it only notes MRF2 tokens. */
+#if !MUSIC_HASH_PROBE
+static void hash_publish(Engine *s) {
+    i32 fd = f_open(MH_RES_PATH, "w");
+    s->mh_dirty = 0;
+    if (fd < 0) return;
+    f_write(fd, s->lg_buf, MH_RES_BYTES); f_close(fd);                /* a failed write: the phone times out and reads back */
+}
+static void hash_stop(Engine *s) { if (s->hash_job.state == MV_READING) mv_cancel(&s->hash_job); }
+/* the band is needed (player, link, seek) or a command took it: say BUSY for everything left, then give lg_buf back */
+static void hash_abort(Engine *s) {
+    u8 *r = (u8 *)s->lg_buf;
+    if (!s->mh_live) return;
+    if (s->hash_job.state == MV_READING) { mv_cancel(&s->hash_job); mh_hash_record(r, s->mh_idx, &s->hash_job); }
+    mh_busy_all(r); hash_publish(s); s->mh_live = 0;
+}
+/* a new request (token never seen): a fresh image, DONE entries carried within the same batch, the running slot kept if still named; published at once as the acknowledgement */
+static void hash_accept(Engine *s, const MhRequest *q) {
+    u8 *r = (u8 *)s->lg_buf; int keep = -1;
+    if (s->mh_live) {
+        mh_res_init(s->fr, q); mh_res_carry(s->fr, r);                /* fr is free: polling runs only while lib_idle */
+        if (s->hash_job.state == MV_READING) keep = mh_find(s->fr, mh_slot(r, s->mh_idx));
+        mcopy(r, s->fr, MH_RES_BYTES);
+    } else mh_res_init(r, q);
+    if (keep < 0) hash_stop(s); else s->mh_idx = (u8)keep;
+    s->mh_live = 1;
+    if (!local_size_ok()) { hash_stop(s); mh_busy_all(r); }          /* no size routine on this firmware: never hash, answer BUSY (the phone reads back) */
+    hash_publish(s);
+}
+#endif
+/* Requests and the MRF1 hint share MRF_PATH; read it at mh_poll_ms (MRF_POLL_MS idle, faster only for MH_FAST_WINDOW_MS after a new MRF2 token). The first read of
+   a resident lifetime only notes an MRF2 token (a request from before the engine ran is not answered). Advisory: never authorization, a path or a mutation. */
+static void eng_poll(Engine *s, u32 now) {
+    u8 buf[MH_REQ_MAX_BYTES + 1u]; i32 fd, n; MhRequest q; unsigned kind; int primed = s->mh_primed;
+    if (!s->resident || !mh_poll_due(now, s->refresh_polled, s->mh_fast, s->mh_fast_t)) return;
+    s->refresh_polled = now; s->mh_primed = 1;
+    if (!mh_fast_active(now, s->mh_fast, s->mh_fast_t)) s->mh_fast = 0;
+    fd = f_open(MRF_PATH, "r"); if (fd < 0) return;
+    n = f_read(fd, buf, sizeof buf); if (f_close(fd) || n <= 0) return;
+    kind = mh_classify(buf, (unsigned)n, s->refresh_seen, s->mh_seen, &q);
+    if (kind == MH_REQ_MRF1) { memcpy(s->refresh_seen, buf, MRF_BYTES); s->rescan_pending = 1; s->mh_fast = 0; }   /* the phone's end of batch: back to the slow cadence */
+    else if (kind == MH_REQ_MRF2) {
+        memcpy(s->mh_seen, q.token, MH_TOKEN_BYTES);
+#if !MUSIC_HASH_PROBE
+        if (primed) { s->mh_fast = 1; s->mh_fast_t = now; hash_accept(s, &q); }
+#endif
+        (void)primed;
+    }
+}
+#if !MUSIC_HASH_PROBE
+static int hash_pending(const Engine *s) { return s->mh_live && (s->hash_job.state == MV_READING || mh_next((const u8 *)s->lg_buf) >= 0); }
+/* One bounded slice of hashing. Returns 1 when it used this step (the rescan waits: a partial scan is paused, not discarded). */
+static int eng_hash(Engine *s) {
+    u8 *r = (u8 *)s->lg_buf; u32 now; unsigned k; int i;
+    if (!s->mh_live) return 0;
+    if (!lib_idle(s)) { hash_abort(s); return 0; }
+    if (!hash_pending(s)) {
+        if (s->mh_dirty) hash_publish(s);
+        if (!s->mh_fast) s->mh_live = 0;                               /* window over: lg_buf back to the log, no carry into a later batch */
+        return 0;
+    }
+    if (s->hash_job.state != MV_READING) {
+        MusicVerifyIo io = {s, hash_size_cb, hash_read_cb, hash_close_cb}; char path[24]; unsigned slot;
+        i = mh_next(r); slot = mh_slot(r, (unsigned)i); s->mh_dirty = 1;
+        if (slot >= MP_SLOTS || (s->hash_fd = f_open(mp_slot_path(path, slot), "r")) < 0) { mh_mark_failed(r, (unsigned)i); return 1; }
+        if (!mh_hash_begin(&s->hash_job, &io)) { mh_mark_failed(r, (unsigned)i); return 1; }   /* size unknown or over the slot limit; the handle is closed */
+        s->mh_idx = (u8)i; s->mh_t0 = lv_tick_get();
+    }
+    now = lv_tick_get();
+    if (now - s->mh_t0 >= MH_SLOT_TIMEOUT_MS) mv_cancel(&s->hash_job);   /* cooperative deadline, not a timeout on a blocking call: BUSY */
+    for (k = 0; k < MH_SLICE_READS && s->hash_job.state == MV_READING; k++) {
+        mv_step(&s->hash_job, s->fr, sizeof s->fr);
+        if (lv_tick_get() - now >= MH_SLICE_MS) break;
+    }
+    if (s->hash_job.state != MV_READING) { mh_hash_record(r, s->mh_idx, &s->hash_job); s->mh_dirty = 1; }
+    if (!hash_pending(s)) hash_publish(s);                             /* drained: one write per request */
+    return 1;
+}
+#else
+static int hash_pending(const Engine *s) { (void)s; return 0; }
+static int eng_hash(Engine *s) { (void)s; return 0; }
+#endif
+/* Keep pending requests through playback/teardown. Resident scans are staged in small slices; foreground fallback
+   retains its original short on-demand scan (no new periodic GUI filesystem work). */
+static void eng_rescan(Engine *s) {
+    unsigned i; u32 now = lv_tick_get();
+    if (!lib_idle(s)) {
+        index_discard(s);
+        if (s->discovery.next) md_begin(&s->discovery); /* restart a partial scan when idle again */
+        return;
+    }
+    if (!s->rescan_pending) return;
+    if (!s->resident) { scan_initial(&s->discovery); }
+    else {
+        if (!s->discovery.next) index_begin(s);
+        for (i = 0; i < MRF_SCAN_SLOTS && s->discovery.next < MP_SLOTS; i++) {
+            if (s->index_scan) index_slot(s); else scan_slot(&s->discovery);
+            if (lv_tick_get() - now >= MRF_SCAN_MS) break;
+        }
+        if (s->discovery.next < MP_SLOTS) return;
+    }
+    if (s->index_scan && !index_publish_step(s)) return;
+    s->rescan_pending = 0;
+    index_discard(s);
+    eng_apply_library(s, &s->discovery); md_begin(&s->discovery);
+}
 /* one engine step: every 10 ms while streaming (resident) or every FG_TICK_MS from the UI timer (foreground) */
 static void eng_step(Engine *s) {
     unsigned a = 0, op, arg; u32 now = lv_tick_get(), elapsed = s->last_step ? now - s->last_step : 0;
     if (elapsed > 5000u) elapsed = 5000u;                          /* engine time, never a jump of the clock */
+    if (s->note == NOTE_NO_LINK && now - s->note_at > 3500u) s->note = 0;   /* shown once per press: cleared after the toast, so the next press shows it again */
     if (s->last_step && now - s->last_step > s->sh.gap_max_ms && s->pl.state == PL_STREAMING && !s->pacer_on) s->sh.gap_max_ms = now - s->last_step;
     if (s->last_step && now - s->last_step > 200u && s->pl.state == PL_STREAMING) MLG_ADD(&s->lg_en, MLG_EN_N, now, LK_ESTEP, 0, s->pl.pos_ms / 1000u, now - s->last_step, 0, s->wr - s->rd);
     s->last_step = now;
@@ -774,6 +1068,11 @@ static void eng_step(Engine *s) {
     pump_kick(s);
     eng_act(s, a);
     if (s->op && (s->pl.state == PL_IDLE || s->pl.state == PL_ERROR) && !s->pl.resume && !s->close_pending) opus_unload(s);   /* no place to resume: the Opus memory goes back (a kept place keeps the decoder and its read position) */
+    if (lib_idle(s)) eng_poll(s, now);                               /* independent of a pending rescan: a batch-end rescan must not hide new requests */
+#if MUSIC_HASH_PROBE
+    if (s->hash_buf) hash_step(s); else
+#endif
+    if (!eng_hash(s)) eng_rescan(s);                                 /* hashing first; the rescan resumes where it paused */
     eng_publish(s);
     eng_status(s);
 }
@@ -823,8 +1122,8 @@ static void eng_queue(Engine *s) {
     f_close(fd);
     if (ok) s->q_state = 1;
 }
-/* The pump pacer (resident mode only, priority THREAD_PRIO_PACER): the engine thread runs at 10 and the stock threads (GUI 41 on a screen on/off redraw) starve it, so no bt_pump was posted and the
-   headphones' buffer drained (inference from code). This thread does nothing else than post bt_pump to the BT thread (46), at once preempting the GUI: no file I/O, no allocation, no LVGL. */
+/* The pump pacer (resident mode only, priority THREAD_PRIO_PACER): it was added while the engine thread ran at 10, when the stock threads (GUI 41 on a screen on/off redraw) starved it, so no bt_pump
+   was posted and the headphones' buffer drained (inference from code); the engine now runs at THREAD_PRIO (42) and the pacer stays the single poster. This thread does nothing else than post bt_pump to the BT thread (46), at once preempting the GUI: no file I/O, no allocation, no LVGL. */
 static void pacer_thread(void *arg) {
     Engine *s = (Engine *)arg; u32 units = s->dly_per_ms ? s->dly_per_ms : 1u;   /* own units per ms, corrected from measured sleeps (ep_pacer_adapt): never trust the one-time calibration at priority 45 */
     for (;;) {
@@ -868,10 +1167,11 @@ static void eng_thread(void *arg) {
         u32 ms;
         if (!s->pacer_tried && pump_wanted(s)) { s->pacer_tried = 1; pacer_start(s); }   /* only when playback begins: opening Music never starts it */
         eng_step(s);
-        eng_space(s);
-        eng_queue(s);
-        eng_log(s);
-        ms = s->seek_active || s->pl.state == PL_STREAMING || s->pl.state == PL_CONNECTING || s->close_pending ? 10u : s->pl.state == PL_PAUSED ? 100u : 100u;   /* idle too: a real sleep now, and a Play press must not wait up to a second */
+#if MUSIC_HASH_PROBE
+        if (s->hash_buf) { os_delay(10u * s->dly_per_ms); continue; }
+#endif
+        if (!s->index_scan && !hash_pending(s)) { eng_space(s); eng_queue(s); if (!s->mh_live) eng_log(s); }   /* lg_buf holds the hash result while mh_live */
+        ms = s->index_scan || hash_pending(s) || s->seek_active || s->pl.state == PL_STREAMING || s->pl.state == PL_CONNECTING || s->close_pending ? 10u : s->pl.state == PL_PAUSED ? 100u : 100u;   /* idle too: a real sleep now, and a Play press must not wait up to a second */
         os_delay(ms * s->dly_per_ms);
     }
 }
@@ -953,6 +1253,10 @@ typedef struct {
     unsigned view, item_count, artist_track, playlist_index, catalog_error; u8 item_ids[MP_SLOTS];
     char item_names[MP_SLOTS][SBF_ARTIST_MAX+1];
     Engine *e; MsvShared *sh; int own; const char *why; u32 opened_ms;
+#if MUSIC_HASH_PROBE
+    lv_obj_t *hash_panel, *hash_line[7]; char hash_text[7][TXT_MAX];
+    u8 hash_open, hash_request;
+#endif
 } Ui;
 
 static const char *status_text(const Ui *u) {
@@ -969,26 +1273,27 @@ static const char *status_text(const Ui *u) {
         case NOTE_NO_MEM: return "Opus: out of memory";
         case NOTE_DECODE: return "Opus decode error";
         case NOTE_BAD_FILE: return "Opus file damaged";
-        case NOTE_NO48: return "headphones need 48 kHz";
+        case NOTE_NO48: return "Headphones need 48 kHz";
         case NOTE_FG: return "Opus: background only";
         case NOTE_MAP: return "close the Map first";
         case NOTE_STACK: return "restart band for Opus";
         case NOTE_EMPTY: return "no track could play";
         case NOTE_PLAYLIST: return "playlist missing or changed";
+        case NOTE_NO_LINK: return "No headphone connected";
         default: break;
         }
     }
     switch (s->av_state) {
     case AS_FAILED:
         switch (s->av_error) {
-        case AE_SIG_FAILED: return "no link to headphones";
-        case AE_NO_SINK: return "headphones busy";
-        case AE_CAPS: return "headphones refuse SBC";
-        case AE_REJECTED: return "headphones rejected";
+        case AE_SIG_FAILED: return "No link to headphones";
+        case AE_NO_SINK: return "Headphones busy";
+        case AE_CAPS: return "Headphones refuse SBC";
+        case AE_REJECTED: return "Headphones rejected";
         case AE_TIMEOUT: return "timed out";
         case AE_LINK_LOST: return "link lost";
         case AE_MEDIA_FAILED: return "audio channel failed";
-        case AE_RATE: return "headphones need 48 kHz";
+        case AE_RATE: return "Headphones need 48 kHz";
         default: return "stream error";
         }
     default: return "";
@@ -1027,7 +1332,7 @@ enum { UV_MENU, UV_ALL, UV_ARTISTS, UV_ARTIST, UV_PLAYLISTS, UV_PLAYLIST };
 static void ui_collect(Ui *u) {
     unsigned i, j; SbfInfo info, selected; u8 *data; MlList lists[ML_MAX_LISTS]; unsigned count=0;
     u->item_count=0; u->catalog_error=0;
-    if (!u->sh || !u->e) return;
+    if (!u->sh || !u->e || u->e->library_updating) return;
     if (u->view==UV_MENU) {
         put(u->item_names[0], "All songs"); put(u->item_names[1], "Artists"); put(u->item_names[2], "Playlists"); u->item_count=3; return;
     }
@@ -1059,7 +1364,7 @@ static void ui_collect(Ui *u) {
     }
 }
 static void ui_rows(Ui *u) {
-    unsigned i, n, pages; i32 y=0; lv_obj_t *l; const char *heading;
+    unsigned i, n, pages, generation = u->sh ? u->sh->gen : 0; i32 y=0; lv_obj_t *l; const char *heading;
     ui_collect(u); u->page=mp_page_clamp(u->item_count,u->page); n=mp_rows_in(u->item_count,u->page); pages=mp_pages(u->item_count);
     heading=u->view==UV_MENU?"Music":u->view==UV_ALL?"All songs":u->view==UV_ARTISTS?"Artists":u->view==UV_ARTIST?"Artist":u->view==UV_PLAYLISTS?"Playlists":"Playlist";
     lv_label_set_text(u->heading, heading);
@@ -1079,7 +1384,7 @@ static void ui_rows(Ui *u) {
         if (!songs) { l=mk_text(u->row[i],225,22,22,FT_SMALL,C_MUTED,ALIGN_CENTER,">"); lv_obj_clear_flag(l,FL_CLICKABLE); }
     }
     if (u->page+1<pages) { u->pg_next=pager_row(u,y,"More ",(u->page+1)*MP_ROWS+1,mp_rows_in(u->item_count,u->page+1)+(u->page+1)*MP_ROWS); y+=66; }
-    lv_obj_set_size(u->list,256,y?y:1); lv_obj_scroll_to_y(u->scroll,0,0); u->nrows=n; u->shown_track=~0u; u->shown_gen=u->sh?u->sh->gen:0;
+    lv_obj_set_size(u->list,256,y?y:1); lv_obj_scroll_to_y(u->scroll,0,0); u->nrows=n; u->shown_track=~0u; u->shown_gen=generation;
 }
 /* The popup shows the level as a vertical bar (like the band's own volume control) with a note icon, no text; passthrough (no absolute level) shows an empty bar. A tap on the upper half of the bar is one step up, on the lower half one step down. */
 #define VOL_TRACK_H 280
@@ -1120,6 +1425,28 @@ static void ui_feedback(Ui *u, const MsvShared *s) {
         lv_obj_add_flag(u->toast, FL_HIDDEN); lv_obj_add_flag(u->toast_scrim, FL_HIDDEN); u->toast_open = 0;
     }
 }
+#if MUSIC_HASH_PROBE
+static void ui_hash(Ui *u) {
+    Engine *s = u->e; unsigned i, j; char line[TXT_MAX], *q; static const char hex[] = "0123456789abcdef";
+    if (!u->hash_open || !s) return;
+    if (s->hash_seq != u->hash_request) { set_txt(u->hash_line[0], u->hash_text[0], "Waiting for worker"); return; }
+    set_txt(u->hash_line[0], u->hash_text[0], s->hash_status == MV_DONE ? "Diagnostic SHA-256" :
+        s->hash_status == MV_READING ? "Hashing stored bytes" : s->hash_status == MV_CANCELLED ? "Cancelled" :
+        s->hash_status == MV_FAILED ? "Failed / not idle" : "Starting");
+    q = put(line, "Slot "); putn(q, s->hash_slot, 1); set_txt(u->hash_line[1], u->hash_text[1], line);
+    q = put(line, "Bytes "); q = putn(q, s->hash_bytes, 1); q = put(q, "/"); putn(q, s->hash_size, 1);
+    set_txt(u->hash_line[2], u->hash_text[2], line);
+    for (i=0; i<4u; i++) {
+        if (s->hash_status == MV_DONE) {
+            for (j=0; j<8u; j++) { u8 b = s->hash_job.digest[i*8u+j]; line[j*2u] = hex[b>>4]; line[j*2u+1u] = hex[b&15u]; }
+            line[16]=0;
+        } else line[0]=0;
+        set_txt(u->hash_line[3+i], u->hash_text[3+i], line);
+    }
+    /* The time is displayed in the first line when completed, in milliseconds. */
+    if (s->hash_status == MV_DONE) { q = put(line, "SHA-256 in "); q = putn(q, s->hash_ms, 1); put(q, " ms"); set_txt(u->hash_line[0],u->hash_text[0],line); }
+}
+#endif
 static void ui_eq(Ui *u);
 static void ui_refresh(Ui *u) {
     const MsvShared *s = u->sh; unsigned i, track; char t[40];
@@ -1127,7 +1454,10 @@ static void ui_refresh(Ui *u) {
     ui_volume(u, s);
     if (u->eq_open) ui_eq(u);
     if (!s) return;
-    if (s->gen != u->shown_gen) ui_rows(u);
+#if MUSIC_HASH_PROBE
+    ui_hash(u);
+#endif
+    if (s->gen != u->shown_gen) { if (u->view == UV_ARTIST) { u->view = UV_ARTISTS; u->page = 0; } ui_rows(u); }
     track = s->track;
     if (s->ntracks) {
         set_txt(u->title, u->c[0], s->title[0]); set_txt(u->artist, u->c[1], s->artist[0]);
@@ -1179,7 +1509,7 @@ static void on_connect(lv_event_t *e) { ui_send(e, MO_CONNECT); }
 static void on_mode(lv_event_t *e) { ui_send(e, MO_MODE); }
 static void on_row(lv_event_t *e) {
     Ui *u=(Ui *)lv_event_get_user_data(e); lv_obj_t *target; unsigned i,at,id;
-    if (lv_event_get_code(e)!=EV_CLICKED || !u->sh || lv_tick_get()-u->opened_ms<GUARD_MS) return;
+    if (lv_event_get_code(e)!=EV_CLICKED || !u->sh || !u->e || u->e->library_updating || u->shown_gen != u->sh->gen || lv_tick_get()-u->opened_ms<GUARD_MS) return;
     target=lv_event_get_target(e);
     if (target && target==u->pg_play && u->item_count) { if (u->sh->ui.wr-u->sh->ui.rd > MSV_Q-2u) return; msvq_push(&u->sh->ui,MO_PLAYLIST,u->playlist_index); msvq_push(&u->sh->ui,MO_SELECT,u->item_ids[0]); return; }
     if (target==u->pg_prev && u->page) { u->page--; ui_rows(u); return; }
@@ -1239,6 +1569,15 @@ static void on_vol_drag(lv_event_t *e) {
 }
 static void on_browse(lv_event_t *e) {
     Ui *u=(Ui *)lv_event_get_user_data(e); if (lv_event_get_code(e)!=EV_CLICKED) return;
+#if MUSIC_HASH_PROBE
+    /* Special diagnostic image replaces Browse with a deliberate local benchmark. */
+    if (!u->sh || u->own || lv_tick_get()-u->opened_ms<GUARD_MS) return;
+    u->hash_request = (u8)(u->e->hash_seq + 1u);
+    if (!msvq_push(&u->sh->ui, MO_HASH_PROBE, u->hash_request)) return;
+    { unsigned i; for (i=0; i<7u; i++) set_txt(u->hash_line[i],u->hash_text[i], ""); }
+    u->hash_open=1; lv_obj_clear_flag(u->hash_panel,FL_HIDDEN); return;
+#endif
+    if (u->sh && !u->own) msvq_push(&u->sh->ui, MO_RESCAN, 0); /* refresh without closing Music */
     u->browse_open=1; u->view=UV_MENU; u->page=0; ui_rows(u); lv_obj_add_flag(u->now,FL_HIDDEN); lv_obj_clear_flag(u->browser,FL_HIDDEN);
 }
 static void on_vol_open(lv_event_t *e) {
@@ -1419,7 +1758,13 @@ static void ui_attach(Ui *u) {
     if (resident_possible()) {
         p = *(volatile u32 *)MSV_SLOT_ADDR;
         if (p) {
-            if (msv_ptr_ok(p) && msv_shared_ok((const MsvShared *)p) && (((const MsvShared *)p)->flags & MF_PAGED) && (((const MsvShared *)p)->native_ok & 0x70u) == 0x70u) { u->e = (Engine *)p; u->sh = &u->e->sh; msvq_push(&u->sh->ui, MO_RESCAN, 0); }
+            if (msv_ptr_ok(p) && msv_shared_ok((const MsvShared *)p) && (((const MsvShared *)p)->flags & MF_PAGED) && (((const MsvShared *)p)->native_ok & 0x7cu) ==
+#if MUSIC_HASH_PROBE
+                (0x78u | HASH_PROBE_LAYOUT)
+#else
+                0x78u
+#endif
+                ) { u->e = (Engine *)p; u->sh = &u->e->sh; msvq_push(&u->sh->ui, MO_RESCAN, 0); }
             else u->why = "older player running: restart band";   /* never start a second engine next to one we cannot talk to */
             return;
         }
@@ -1451,7 +1796,12 @@ static void *music_create(lv_obj_t *root) {
     face=mk_box(button,44,24,44,48,14,C_CARD); lv_obj_clear_flag(face,FL_CLICKABLE); music_image(face,&u->artwork[18],6,8);
     button=mk_box(u->now,0,220,256,70,18,C_CARD); lv_obj_add_event_cb(button,on_browse,0,u);
     music_image(button,&u->artwork[12],20,19);
-    l=mk_text(button,63,23,140,FT_SMALL,C_WHITE,ALIGN_LEFT,"Browse"); lv_obj_clear_flag(l,FL_CLICKABLE);
+#if MUSIC_HASH_PROBE
+    l=mk_text(button,53,23,194,FT_SMALL,C_WHITE,ALIGN_LEFT,"Hash current");
+#else
+    l=mk_text(button,63,23,140,FT_SMALL,C_WHITE,ALIGN_LEFT,"Browse");
+#endif
+    lv_obj_clear_flag(l,FL_CLICKABLE);
     l=mk_text(button,225,23,22,FT_SMALL,C_MUTED,ALIGN_CENTER,">"); lv_obj_clear_flag(l,FL_CLICKABLE);
     button = icon_button(u->now, 6, 314, 76, 76, &face, on_prev, u); music_icon(face, u, 10, 76, 76);
     button = icon_button(u->now, 90, 314, 76, 76, &face, on_play, u); set_bg_color(face,MUSIC_CYAN);
@@ -1532,12 +1882,26 @@ static void *music_create(lv_obj_t *root) {
     lv_obj_add_flag(u->eq_pop, FL_HIDDEN);
     lv_obj_add_flag(u->pause_icon, FL_HIDDEN); lv_obj_add_flag(u->mini_pause,FL_HIDDEN); lv_obj_add_flag(u->pl_pause,FL_HIDDEN); lv_obj_add_flag(u->mode_icon[1], FL_HIDDEN); lv_obj_add_flag(u->mode_icon[2], FL_HIDDEN);
     u->shown_mode = 0; u->shown_play = 0;
+#if MUSIC_HASH_PROBE
+    u->hash_panel = mk_box(root,0,0,SCREEN_W,SCREEN_H,0,C_BLACK);
+    l = mk_text(u->hash_panel,4,12,248,FT_SMALL,C_WHITE,ALIGN_CENTER,"Local hash probe"); lv_obj_clear_flag(l,FL_CLICKABLE);
+    for (i=0; i<7u; i++) {
+        u->hash_line[i] = mk_text(u->hash_panel,4,54+(i32)i*36,248,ROBOTO_MEDIUM(10),C_WHITE,ALIGN_CENTER,"");
+        lv_obj_clear_flag(u->hash_line[i],FL_CLICKABLE);
+    }
+    l = mk_text(u->hash_panel,4,328,248,ROBOTO_MEDIUM(10),C_MUTED,ALIGN_CENTER,"Compare size and all hex"); lv_obj_clear_flag(l,FL_CLICKABLE);
+    l = mk_text(u->hash_panel,4,362,248,ROBOTO_MEDIUM(10),C_MUTED,ALIGN_CENTER,"Swipe back to cancel"); lv_obj_clear_flag(l,FL_CLICKABLE);
+    lv_obj_add_flag(u->hash_panel,FL_HIDDEN);
+#endif
     ui_refresh(u);
     u->timer = lv_timer_create(ui_tick, u->own ? FG_TICK_MS : UI_TICK_MS, u);
     return u;
 }
 static int music_back(void *state) {
     Ui *u=(Ui *)state;
+#if MUSIC_HASH_PROBE
+    if (u->hash_open) { if (u->sh) msvq_push(&u->sh->ui,MO_HASH_CANCEL,u->hash_request); u->hash_open=0; lv_obj_add_flag(u->hash_panel,FL_HIDDEN); return 1; }
+#endif
     if (u->eq_open) { u->eq_open=0; lv_obj_add_flag(u->eq_pop,FL_HIDDEN); u->vol_until=lv_tick_get()+3000u; return 1; }
     if (u->vol_open) { u->vol_open=0; lv_obj_add_flag(u->vol_pop,FL_HIDDEN); return 1; }
     if (u->view!=UV_MENU) { u->view=u->view==UV_ARTIST?UV_ARTISTS:u->view==UV_PLAYLIST?UV_PLAYLISTS:UV_MENU; u->page=0; ui_rows(u); return 1; }
@@ -1548,6 +1912,9 @@ static void music_destroy(void *state) {
     Ui *u = (Ui *)state;
     if (!u) return;
     lv_timer_del(u->timer);
+#if MUSIC_HASH_PROBE
+    if (u->hash_open && u->sh) msvq_push(&u->sh->ui,MO_HASH_CANCEL,u->hash_request);
+#endif
     if (u->own && u->e) { eng_shutdown(u->e); app_free(u->e); }   /* the resident engine keeps running: nothing to do */
     if (u->eq_buf) app_free(u->eq_buf);
     app_free(u);

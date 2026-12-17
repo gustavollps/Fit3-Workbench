@@ -170,7 +170,7 @@ class LinkGateTest {
         val clk = longArrayOf(0); val b = MockBand(); val log = ArrayList<String>()
         val files = BandFiles(b.input, b.output) { clk[0] += it }
         val route = listOf(dev.fit3.home.map.LatLon(47.0, 8.0), dev.fit3.home.map.LatLon(47.01, 8.0))
-        val f = PosFeed(ReplaySource(route), { clk[0] }, { clk[0] += it }, { clk[0] >= 3000 }, {}, 1000, listOf(1000), { null }, { log += "drain@${b.files[dev.fit3.home.map.MapPos.PATH]?.size}" }, mapForSession = { FeedMap(route.first(), route, 111) })
+        val f = PosFeed(route, ReplaySource(route), { clk[0] }, { clk[0] += it }, { clk[0] >= 3000 }, {}, 1000, listOf(1000), { null }, { log += "drain@${b.files[dev.fit3.home.map.MapPos.PATH]?.size}" })
         f.session(files)
         assertTrue(log.size >= 10)
     }

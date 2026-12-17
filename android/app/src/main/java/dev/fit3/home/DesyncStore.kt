@@ -116,7 +116,7 @@ object DesyncPolicy {
 
 /**
  * The persistent per-section desync flags ([DesyncPolicy]) in one small preference string: at most one entry per [BandSection]. Screens show a warning
- * while a section is flagged, and the trust windows (`MusicTab.LIST_TRUST_MS`, the hub table hint) treat a flagged section as untrusted.
+ * while a section is flagged, and the trust windows (the hub table hint; the Music tab's "on the band" marks) treat a flagged section as untrusted.
  * Raising a flag is cheap and may happen on any thread; [listeners] run on the calling thread.
  */
 object DesyncStore {

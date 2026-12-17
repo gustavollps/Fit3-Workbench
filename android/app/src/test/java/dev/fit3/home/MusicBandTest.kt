@@ -37,7 +37,9 @@ class MusicBandTest {
     @Test fun sbcFrameLengthMatchesTheKnownTrackFormat() = assertEquals(83, MusicBand.sbcFrameLen(0xBD, 35))
     @Test fun shortFileMissingFileAndBadHeadersAreNotTracks() {
         assertEquals(MusicBand.State.EMPTY, MusicBand.parse(0, null, null).state)
-        assertEquals(MusicBand.State.EMPTY, MusicBand.parse(0, ByteArray(79), 79).state)
+        assertEquals(MusicBand.State.UNPLAYABLE, MusicBand.parse(0, ByteArray(79), 79).state)
+        assertEquals(MusicBand.State.UNPLAYABLE, MusicBand.parse(0, ByteArray(0), 0).state)
+        assertEquals(MusicBand.State.UNPLAYABLE, MusicBand.parse(0, ByteArray(8), 8).state)
         assertEquals(MusicBand.State.UNPLAYABLE, MusicBand.parse(0, ByteArray(80), 80).state)
         val v3 = header(2, 10).also { it[4] = 3 }
         assertEquals(MusicBand.State.UNPLAYABLE, MusicBand.parse(0, v3, 4000).state)
@@ -145,6 +147,13 @@ class MusicBandTest {
         val whole = header(2, 10).copyOf(300)
         assertEquals(MusicPlaylists.fingerprint(5, whole), MusicBand.sentSlot(5, whole, 300).fingerprint)  // a short file is fingerprinted whole
     }
+    @Test fun clearedSlotMatchesWhatTheBandListingReturnsForTheMarker() {
+        val parsed = MusicBand.parse(3, MusicBand.TOMBSTONE, MusicBand.TOMBSTONE.size.toLong())
+        val patched = MusicBand.clearedSlot(3)
+        assertEquals(parsed.state, patched.state); assertEquals(parsed.fileBytes, patched.fileBytes)
+        assertEquals(parsed.slot, patched.slot); assertNull(patched.track)
+    }
+
     @Test fun withSlotReplacesOrAppendsAndRefusesAGap() {
         fun t(n: Int) = MusicBand.Slot(n, MusicBand.State.TRACK, MusicBand.Track("t$n", "a", MusicCodec.SBC, 1, 1, true))
         val listed = listOf(t(0), MusicBand.Slot(1, MusicBand.State.EMPTY, fileBytes = 8))
@@ -170,5 +179,31 @@ class MusicBandTest {
         val before = MusicBand.clear(client(band), 7) { calls++; check(it.track?.title == "Old song") }
         assertEquals(1, calls); assertEquals("Old song", before.track!!.title)
         assertArrayEquals(MusicBand.TOMBSTONE, band.files["/user/music007.f3sb"])
+    }
+
+    private fun track(slot: Int, title: String = "Song", bytes: Long = 8380, complete: Boolean = true, codec: MusicCodec = MusicCodec.OPUS_128, fp: MusicPlaylists.Entry? = null) =
+        MusicBand.Slot(slot, MusicBand.State.TRACK, MusicBand.Track(title, "Band", codec, 100, 2000, complete), bytes, null, fp)
+
+    @Test fun withSlotAtFillsAGapWithSlotsThatHaveNoFile() {
+        val out = MusicBand.withSlotAt(listOf(track(0)), track(3, "New"))
+        assertEquals(listOf(0, 1, 2, 3), out.map { it.slot })
+        assertEquals(MusicBand.State.EMPTY, out[1].state); assertEquals(0L, out[2].fileBytes)
+        assertEquals("New", out[3].track!!.title)
+        assertEquals("Swap", MusicBand.withSlotAt(out, track(1, "Swap"))[1].track!!.title)
+    }
+
+    @Test fun stillListedComparesTheSizeOnlyWhenTheListingKnewIt() {
+        val fp = MusicPlaylists.Entry(4, 1, 2)
+        val live = track(4, bytes = 9000, codec = MusicCodec.OPUS_128, fp = fp)
+        // A fresh index without sizes: size 0, not complete, Opus reported as 96.
+        assertTrue(MusicBand.stillListed(track(4, bytes = 0, complete = false, codec = MusicCodec.OPUS_96, fp = fp), live))
+        assertFalse(MusicBand.stillListed(track(4, bytes = 0, complete = false, codec = MusicCodec.SBC, fp = fp), live))
+        assertTrue(MusicBand.stillListed(track(4, bytes = 9000, fp = fp), live))
+        assertFalse(MusicBand.stillListed(track(4, bytes = 9001, fp = fp), live))
+        assertFalse(MusicBand.stillListed(track(4, bytes = 9000, fp = MusicPlaylists.Entry(4, 1, 3)), live))
+        assertTrue(MusicBand.stillListed(track(4, bytes = 9000), live))                       // no fingerprint in the listing: the rest decides
+        assertFalse(MusicBand.stillListed(track(4, "Other", bytes = 9000, fp = fp), live))
+        assertFalse(MusicBand.stillListed(null, live))
+        assertFalse(MusicBand.stillListed(track(4, bytes = 9000, fp = fp), MusicBand.clearedSlot(4)))
     }
 }

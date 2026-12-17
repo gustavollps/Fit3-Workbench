@@ -443,64 +443,14 @@ MU_FN void mu_play_btn(MdCanvas *c, int h, int playing) {
     if (playing) { mu_rbox_col(c, 168, h - 76, 250, h - 12, 20, MU_CYAN); mu_line(c, 200, y - 12, 200, y + 12, 0, 6); mu_line(c, 218, y - 12, 218, y + 12, 0, 6); }
     else { mu_rbox(c, 168, h - 76, 250, h - 12, 20); mu_transport(c, 209, y, 1, MU_WHITE); }
 }
-/* Bold stroke digits for the alert strip and the expanded top button.  The firmware fonts top out at 86 px and are medium weight; these are
-   drawn from polylines with a round brush (width 16% of the height, about Roboto Bold), so the number can be any height.  Glyph grid in
-   half units: 12 wide (digits) by 20 tall; 99 lifts the pen, 100 ends the glyph. */
-static const signed char mu_gl[][40] = {
-/* 0 */ { 3,0, 9,0, 12,3, 12,17, 9,20, 3,20, 0,17, 0,3, 3,0, 100 },
-/* 1 */ { 1,5, 6,0, 6,20, 100 },
-/* 2 */ { 0,3, 3,0, 9,0, 12,3, 12,7, 0,20, 12,20, 100 },
-/* 3 */ { 0,0, 12,0, 5,9, 9,9, 12,12, 12,17, 9,20, 3,20, 0,17, 100 },
-/* 4 */ { 9,20, 9,0, 0,13, 12,13, 100 },
-/* 5 */ { 12,0, 1,0, 0,9, 9,9, 12,12, 12,17, 9,20, 3,20, 0,17, 100 },
-/* 6 */ { 11,1, 4,0, 0,4, 0,17, 3,20, 9,20, 12,17, 12,13, 9,10, 3,10, 0,13, 100 },
-/* 7 */ { 0,0, 12,0, 5,20, 100 },
-/* 8 */ { 3,0, 9,0, 12,3, 12,7, 9,10, 3,10, 0,7, 0,3, 3,0, 99, 3,10, 0,13, 0,17, 3,20, 9,20, 12,17, 12,13, 9,10, 100 },
-/* 9 */ { 1,19, 8,20, 12,16, 12,3, 9,0, 3,0, 0,3, 0,7, 3,10, 9,10, 12,7, 100 },
-/* % */ { 98,3,4, 98,13,16, 15,0, 1,20, 100 },
-/* L */ { 0,0, 0,20, 11,20, 100 },
-/* A */ { 0,20, 0,6, 3,0, 9,0, 12,6, 12,20, 99, 0,13, 12,13, 100 },
-/* P */ { 0,20, 0,0, 9,0, 12,3, 12,9, 9,12, 0,12, 100 },
-/* . */ { 1,19, 1,20, 100 },
-/* k */ { 0,0, 0,20, 99, 12,6, 0,14, 99, 4,11, 12,20, 100 },
-/* m */ { 0,6, 0,20, 99, 0,10, 3,6, 6,6, 8,10, 8,20, 99, 8,10, 11,6, 14,6, 16,10, 16,20, 100 },
-};
-MU_FN int mu_gi(char ch) { return ch >= '0' && ch <= '9' ? ch - '0' : ch == '%' ? 10 : ch == 'L' ? 11 : ch == 'A' ? 12 : ch == 'P' ? 13 : ch == '.' ? 14 : ch == 'k' ? 15 : ch == 'm' ? 16 : -1; }
-MU_FN int mu_gw2(char ch) { return ch == '%' || ch == 'm' ? 16 : ch == '.' ? 3 : ch == 'L' ? 11 : ch == ' ' ? 5 : 12; }
-MU_FN int mu_text_w(const char *s, int h) {
-    int n = 0, w2 = 0, sw = h * 16 / 100;
-    for (; *s; s++) { w2 += mu_gw2(*s); n++; }
-    w2 += 3 * (n - 1);
-    return w2 * (h - sw) / 20 + sw;
-}
-MU_FN void mu_text(MdCanvas *c, const char *s, int cx, int cy, int h, md_u16 col) {
-    int sw = h * 16 / 100, sh = h - sw, ox2 = 0, x0 = cx - mu_text_w(s, h) / 2 + sw / 2, y0 = cy - h / 2 + sw / 2;
-    for (; *s; s++) {
-        int g = mu_gi(*s), k, px = 0, py = 0, pen = 0;
-        if (g >= 0) for (k = 0; mu_gl[g][k] != 100; k += (mu_gl[g][k] == 99 ? 1 : mu_gl[g][k] == 98 ? 3 : 2)) {
-            int x, y;
-            if (mu_gl[g][k] == 99) { pen = 0; continue; }
-            if (mu_gl[g][k] == 98) { pen = 0; mu_disc(c, x0 + (ox2 + mu_gl[g][k + 1]) * sh / 20, y0 + mu_gl[g][k + 2] * sh / 20, sw * 3 / 4 + 1, col); continue; }
-            x = x0 + (ox2 + mu_gl[g][k]) * sh / 20; y = y0 + mu_gl[g][k + 1] * sh / 20;
-            if (pen) mu_line(c, px, py, x, y, col, sw);
-            px = x; py = y; pen = 1;
-        }
-        ox2 += mu_gw2(*s) + 3;
-    }
-}
-/* The tallest number height (<= maxh) whose text fits maxw. */
-MU_FN int mu_fit_h(const char *s, int maxw, int maxh) { while (maxh > 12 && mu_text_w(s, maxh) > maxw) maxh -= 2; return maxh; }
-/* The alert: a full-width black strip with cyan edges across the map, one bold number. */
-MU_FN void mu_strip(MdCanvas *c, int y0, int y1, const char *s) {
-    int x, y, h = mu_fit_h(s, 236, y1 - y0 - 28);
+/* Text is drawn by native LVGL labels above these two raster surfaces. */
+MU_FN void mu_strip(MdCanvas *c, int y0, int y1) {
+    int x, y;
     for (y = y0; y < y1; y++) for (x = 0; x < 256; x++) mf_plot(c, x, y, (y < y0 + 3 || y >= y1 - 3) ? MU_CYAN : 0x0000u);
-    mu_text(c, s, 128, (y0 + y1) / 2, h, MU_WHITE);
 }
-/* The percentage button enlarged in place: it grows from the top centre button's box (gear and X stay), bold number inside. */
-MU_FN void mu_top_big(MdCanvas *c, const char *s) {
+MU_FN void mu_top_big(MdCanvas *c) {
     mu_rbox_col(c, 62, MU_BAR_H + 3, 194, MU_HEAD_H - 6, 22, MU_CYAN);
     mu_rbox_col(c, 65, MU_BAR_H + 6, 191, MU_HEAD_H - 9, 19, MU_DARK);
-    mu_text(c, s, 128, (MU_BAR_H + MU_HEAD_H) / 2 - 1, mu_fit_h(s, 112, 52), MU_WHITE);
 }
 
 /* Keep all Track glyphs legible when offline playback is unavailable. */

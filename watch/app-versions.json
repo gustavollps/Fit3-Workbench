@@ -1,4 +1,10 @@
 {
+ "BT Discovery": [
+  {
+   "sha256": "7ccfa4ddb0e0b1bf22d184530b3db58b1c55545db44c734ef6a5da7b5a6e41a7",
+   "version": "1.0"
+  }
+ ],
  "Counter": [
   {
    "sha256": "a75424e3aeb3b3fb1a8df7e9be7dc6d98be8af00487d46c4080920a63acd7593",
@@ -8,6 +14,12 @@
  "Dice": [
   {
    "sha256": "8cae80bd9743485ca02982ffc68ddb18de604692707720ef80f0283c033d1fa5",
+   "version": "1.0"
+  }
+ ],
+ "FS probe": [
+  {
+   "sha256": "cf9029c9ed83b358bae16e87fc734609beb573725cf8ed11b235c8e434db9c5e",
    "version": "1.0"
   }
  ],
@@ -249,6 +261,14 @@
   {
    "sha256": "8e384fbfd73ebe6b330afafb09e941a98e1e14502e1de89bb47d750e3745f5e6",
    "version": "1.40"
+  },
+  {
+   "sha256": "2b9eab639e566df59648ab82533fd94f92fb69aa3ceb106455533363fcb0a5ec",
+   "version": "1.41"
+  },
+  {
+   "sha256": "9a14aadc00c7d7ad81811981cd279de6c2326d560efb7451d2781d3a6e781383",
+   "version": "1.42"
   }
  ],
  "Map probe": [
@@ -371,6 +391,22 @@
   {
    "sha256": "fcd603966ac35d632810745bcdce84487f7e49e507f84fc826b0b265d0a94236",
    "version": "1.20"
+  },
+  {
+   "sha256": "f238682b9d3c07f8436dbf6219dce51d808e6ec6c5879d62c584af579d80e0a0",
+   "version": "1.21"
+  },
+  {
+   "sha256": "4f36a27f1cbdd045c56c6c1ea9e1a14a8b98544bc3864464c1417367934ed9ed",
+   "version": "1.22"
+  },
+  {
+   "sha256": "550041c12ed86884b48a670be9e43e254c2f11d765f47c4cfd24e051fbeaaefa",
+   "version": "1.23"
+  },
+  {
+   "sha256": "980a0aa536924d31c3b82646501f3693d765c17190307fe67a6564871ea962fd",
+   "version": "1.24"
   }
  ],
  "Notice dump": [
@@ -455,6 +491,18 @@
   {
    "sha256": "26b6fb6ff319955968f1a8abd4c12e243a7ec8c59427a08506942224ffecda5d",
    "version": "1.2"
+  },
+  {
+   "sha256": "04a8685a75df6dacfeb98cb3cc484a0d0c2a1efd27210548e757f3c9352f45e8",
+   "version": "1.3"
+  },
+  {
+   "sha256": "2f817f5a240acf1d428bafa75c4d5cb6ae6f0550449806e8d6e63eb1daf5abe8",
+   "version": "1.4"
+  },
+  {
+   "sha256": "ab67f4bb60e505b1d6b5fa7ece8d34a2cbd8392eace68b23a517db69f04c3715",
+   "version": "1.5"
   }
  ],
  "Shortcuts": [

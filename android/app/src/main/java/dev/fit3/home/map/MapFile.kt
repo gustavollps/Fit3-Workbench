@@ -14,7 +14,7 @@ class BuiltMap(
     val roadCount: Int,
     val routePointCount: Int,
     val routeLengthM: Long,
-    /** Reports omitted road classes; the builder keeps every selected layer. */
+    /** Legacy metadata; new builds do not drop layers to fit the budget. */
     val droppedClasses: List<Int>,
     /** True if the selected map exceeds the band's transfer budget. */
     val overBudget: Boolean,

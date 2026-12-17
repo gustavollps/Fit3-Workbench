@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """band-install: update the band's hub apps and tile config through the companion on the phone, over adb.
 
-Before an app install, build and verify the companion bundle, or publish a validated
-private update and install its exact digest. Bundled install preflight must pass;
---companion-apk PATH must identify the APK actually installed. Use --background for installs.
+Before an app install, follow AGENTS.md and docs/install.md: install the verified
+companion bundle, or publish a validated private update and install its exact digest.
+Bundled install preflight must pass; --companion-apk PATH must identify the APK
+actually installed. Use --background for installs. Optional test apps are catalogued in the
+companion but not bundled: install them with scripts/update-band-app, then install-private.
 
 The phone keeps Bluetooth and Galaxy Wearable connected; the companion writes over the band's file service and reads the file back.
 adb can reach the phone over USB or the network (for example `adb connect <phone-zerotier-ip>:<port>` first).
@@ -11,6 +13,8 @@ adb can reach the phone over USB or the network (for example `adb connect <phone
     scripts/band-install [-s SERIAL] list                                  # what is in the sixteen hub slots (read only)
     scripts/band-install [-s SERIAL] install android/app/build-f3x/assets/f3x/home_controls.f3x [--slot N] [--force]
     scripts/band-install [-s SERIAL] install-private photo_app.f3x SHA256 [--slot N] [--force]
+    scripts/band-install [-s SERIAL] app set-timer             # build, publish to the companion, and install
+    scripts/band-install app --help                             # list buildable repository apps
     scripts/band-install [-s SERIAL] publish-private photo_app.f3x SHA256
     scripts/band-install [-s SERIAL] remove --slot N
     scripts/band-install [-s SERIAL] tiles build/tiles.cfg                 # from: python3 watch/tiles_cfg.py --stress 6 --out build/tiles.cfg
@@ -20,7 +24,7 @@ adb can reach the phone over USB or the network (for example `adb connect <phone
     scripts/band-install [-s SERIAL] storage                               # read only: the size of every file this project keeps on the band (slots, data, probe files) and their total; the band's free space is NOT reported (no safe command is known)
     scripts/band-install [-s SERIAL] push NAME FILE                        # copy FILE to ONE fixed band path chosen by NAME (opuscodec -> /user/opuscodec.f3x, opusclip -> /user/opusclip.f3oc; max 256 KiB each; no other names or paths). Not a hub app: it never appears in the Hub. The companion writes, reads back byte for byte and reports the SHA-256
     scripts/band-install [-s SERIAL] maptest --slot 0 --force              # replace slot 0 with a synthetic 512 KiB map
-    scripts/band-install [-s SERIAL] flash PACKAGE.bin [--yes-flash] [--upload-only]   # FIRMWARE: the companion flashes the package with the PC procedure (upload, read-back, update command); about 20-40 min. Plan only without --yes-flash
+    scripts/band-install [-s SERIAL] firmware-push PACKAGE.bin             # FIRMWARE: validates the package on the PC and copies it to the phone's Download folder; flashing is done by the user in the companion's Settings > Advanced > Firmware update card. Starts nothing
     scripts/band-install [-s SERIAL] status [TASK]                         # a task's state and details (default: the newest)
     scripts/band-install [-s SERIAL] holder                                # read only, no band traffic: which companion feature holds the band link now (free, or e.g. the GPS position feed since 19:48)
 
@@ -30,10 +34,8 @@ task keeps running on the phone: reconnect and run `status <task>`. The companio
 the PC connection and the task, keeps the screen on while the task runs, and lets Android start the service from the foreground.
 --background skips that (the service still runs; a phone may refuse a background start).
 
-`flash` is not an app install: the user explicitly authorizes the firmware update. The package is validated here (validate_fwd.py, when the
-pinned toolkit is present) and again by the companion, pushed to the app's firmware folder, flashed by FirmwareFlashService (a foreground service with a
-wake lock; it refuses unless Nearby devices, notifications and battery-optimization removal are in place, as on its Settings > Advanced card), then deleted
-from the phone. --wait defaults to 3600 s for it. Without --yes-flash nothing is sent. --upload-only stops after the verified read-back and installs nothing (then the companion card's "Send the update command" step installs it).
+`firmware-push` is not an app install and never flashes: it validates the package (validate_fwd.py, when the pinned toolkit is present) and copies it to the
+phone's Download folder with adb push. The user picks it in the companion's firmware card and does the flash there (docs/firmware-flashing.md, gates G1-G7).
 
 Without --slot an app goes to the slot that holds an app of the same name (an update), else the first free one, like f3x_install.py.
 Data travels as a file pushed to /data/local/tmp, base64-encoded on the phone into the service intent, then deleted. The service and
@@ -41,6 +43,9 @@ the status receiver require the DUMP permission, which the adb shell holds. Exit
 Standard library only."""
 import argparse, hashlib, os, re, secrets, shlex, subprocess, sys, time, zlib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bundle_f3x import REPO_APPS
 
 PKG = "dev.fit3.home"
 SERVICE = PKG + "/.BandInstallService"
@@ -50,15 +55,57 @@ TMP = "/data/local/tmp/fit3-band-install.bin"
 MAX_FILE = 64 * 1024                                       # base64 stays well under the phone's 128 KiB argument limit
 FLAG_INCLUDE_STOPPED = 0x20
 FLAG_SINGLE_TOP_CLEAR_TOP = 0x24000000                     # reuse the open companion screen (onNewIntent) instead of stacking another
-FW_SERVICE = PKG + "/.FirmwareFlashService"
-FW_ACTION = PKG + ".action.FIRMWARE_FLASH"
-FW_DIR = "/storage/emulated/0/Android/data/" + PKG + "/files/firmware"      # the app's external files: the adb shell can write it, the app can read it
+FW_PUSH_DIR = "/sdcard/Download"      # the phone's Download folder: the card's file picker opens it
 FW_MIN, FW_MAX = 10 << 20, 40 << 20
 VALIDATOR = Path(__file__).resolve().parent.parent / ".research/fit3-toolkit/src/firmware/validate_fwd.py"
 # The only files `push` may send: NAME -> (band path, max bytes). Mirrors BandLibs.CATALOG in the companion, which is the authority: it never takes a path from the request.
 PUSH_TARGETS = {"opuscodec": ("/user/opuscodec.f3x", 256 * 1024), "opusclip": ("/user/opusclip.f3oc", 256 * 1024), "musictest": ("/user/music000.f3sb", 2 * 1024 * 1024)}
 PUSH_DIR = "/storage/emulated/0/Android/data/" + PKG + "/files/push"      # the companion reads <PUSH_DIR>/<NAME>.bin and deletes it after the task
 FINAL = {"DONE", "FAILED", "REJECTED", "INTERRUPTED"}
+APP_NAMES = {name.replace("_", "-"): name for name, _kind in REPO_APPS}
+
+
+def app_install(a):
+    """Build one repository app, publish it to the installed companion, then install that digest."""
+    stem = APP_NAMES[a.name]
+    output = Path(__file__).resolve().parent.parent / "build/f3x-stage" / (stem + ".f3x")
+    root = Path(__file__).resolve().parent.parent
+    build = [str(root / "scripts/dev"), "python3", "watch/build.py", "--only", stem, "--single-out", "build/f3x-stage/" + stem + ".f3x"]
+    print("Building %s…" % stem, flush=True)
+    result = subprocess.run(build)
+    if result.returncode:
+        return result.returncode
+
+    publish = [sys.executable, str(root / "scripts/update-band-app")]
+    if a.serial:
+        publish += ["-s", a.serial]
+    publish += [str(output)]
+    print("Publishing the verified build to the companion…", flush=True)
+    result = subprocess.run(publish, capture_output=True, text=True)
+    if result.stdout:
+        print(result.stdout, end="")
+    if result.stderr:
+        print(result.stderr, end="", file=sys.stderr)
+    if result.returncode:
+        return result.returncode
+    match = re.search(r"Updated companion private copy: [^,]+, sha256 ([0-9a-f]{64})", result.stdout)
+    if not match:
+        print("could not read the published app digest; no band install was started", file=sys.stderr)
+        return 1
+    install = [sys.executable, str(Path(__file__).resolve())]
+    if a.serial:
+        install += ["-s", a.serial]
+    install += ["--background"]
+    if a.wait is not None:
+        install += ["--wait", str(a.wait)]
+    if a.no_wait:
+        install += ["--no-wait"]
+    install += ["install-private", output.name, match.group(1)]
+    if a.slot is not None:
+        install += ["--slot", str(a.slot)]
+    if a.force:
+        install += ["--force"]
+    return subprocess.run(install).returncode
 
 
 class Adb:
@@ -139,50 +186,26 @@ def send(adb, action, extras, data, open_app):
     return task
 
 
-def flash(adb, a):
-    """pushes a firmware package and starts the companion's flash; returns the exit code (0 done, 1 failed, 3 still running)"""
+def firmware_push(adb, a):
+    """validates a firmware package on the PC and copies it to the phone's Download folder; the user then picks it in the companion's firmware card. Starts nothing."""
     path = Path(a.file)
     if not path.is_file(): sys.exit("no such file: %s" % a.file)
     size = path.stat().st_size
     if not FW_MIN <= size <= FW_MAX: sys.exit("%s is %d bytes: not a firmware package (expected %d to %d MB)" % (a.file, size, FW_MIN >> 20, FW_MAX >> 20))
-    h = hashlib.sha256();
+    h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""): h.update(chunk)
-    digest = h.hexdigest()
     if VALIDATOR.is_file():
         r = subprocess.run([sys.executable, "-I", str(VALIDATOR), str(path)], capture_output=True, text=True)
-        if r.returncode: sys.exit("validate_fwd.py refused the package, nothing was sent:\n" + (r.stdout + r.stderr).strip())
+        if r.returncode: sys.exit("validate_fwd.py refused the package, nothing was pushed:\n" + (r.stdout + r.stderr).strip())
         print("checks    validate_fwd.py passed on this PC")
-    else: print("checks    validate_fwd.py not found (.research/fit3-toolkit): the companion validates the package before sending anything")
-    print("package   %s  %d bytes  sha256 %s" % (a.file, size, digest))
-    print("plan      companion uploads it to /user/ota/R390_WEB_FOTA.bin, reads it all back, %s" % ("installs NOTHING (--upload-only)" if a.upload_only else "then STARTS THE UPDATE (cannot be cancelled)"))
-    if not a.yes_flash:
-        print("nothing was sent. Review the package and plan above; add --yes-flash to authorize that operation."); return 0
-    task = time.strftime("fw-%Y%m%d-%H%M%S-") + secrets.token_hex(3)
-    remote = FW_DIR + "/package-" + task + ".bin"
-    code, out = adb.shell(q(["mkdir", "-p", FW_DIR]))
-    if code: sys.exit("could not create %s on the phone: %s" % (FW_DIR, out.strip()))
-    print("pushing the package to the phone ...", flush=True)
+    else: print("checks    validate_fwd.py not found (.research/fit3-toolkit): the companion validates the package when you pick it")
+    remote = FW_PUSH_DIR + "/" + re.sub(r"[^A-Za-z0-9._-]", "_", path.name)
     r = adb.run("push", str(path), remote)
     if r.returncode: sys.exit("adb push failed: " + (r.stderr or r.stdout).strip())
-    open_app = not a.background
-    if open_app and should_open(adb):
-        code, out = adb.shell(q(["am", "start", "-n", ACTIVITY, "-f", str(FLAG_SINGLE_TOP_CLEAR_TOP), "--es", "tab", "band"]))
-        if code or "Error" in out: adb.shell(q(["rm", "-f", remote])); sys.exit("could not open the companion: " + out.strip())
-        time.sleep(1.5)
-    code, out = adb.shell(q(["am", "start-foreground-service", "-n", FW_SERVICE, "-a", FW_ACTION, "--es", "task", task, "--es", "file", remote, "--es", "sha256", digest,
-                             "--es", "confirm", "FLASH", "--ez", "start_update", "false" if a.upload_only else "true"]))
-    if code or re.search(r"Error|Exception|not allowed", out):
-        adb.shell(q(["rm", "-f", remote])); sys.exit("the phone did not take the flash: %s" % out.strip())
-    print("task %s handed to the companion" % task)
-    if a.no_wait:
-        print("the package stays on the phone until you remove it; check with: scripts/band-install status %s" % task); return 0
-    try:
-        rc = wait(adb, task, a.wait if a.wait_given else 3600, open_app)
-        if rc != 3: adb.shell(q(["rm", "-f", remote]))
-        return rc
-    except KeyboardInterrupt:
-        print("\nstopped following; the flash continues on the phone. Check later: scripts/band-install status %s" % task); return 130
+    print("package   %s  %d bytes  sha256 %s" % (a.file, size, h.hexdigest()))
+    print("pushed to %s. Nothing was flashed or started. On the phone: Settings > Advanced > Firmware update > choose the file, then follow the card's checks and confirmations." % remote)
+    return 0
 
 
 def check_push(name, file):
@@ -244,18 +267,28 @@ def main(argv=None):
     i = sub.add_parser("install"); i.add_argument("file"); i.add_argument("--slot", type=int); i.add_argument("--force", action="store_true", help="overwrite a slot that holds another app")
     ip = sub.add_parser("install-private"); ip.add_argument("file"); ip.add_argument("sha256"); ip.add_argument("--slot", type=int); ip.add_argument("--force", action="store_true", help="overwrite a slot that holds another app")
     pp = sub.add_parser("publish-private"); pp.add_argument("file"); pp.add_argument("sha256")
+    app_names = sorted(APP_NAMES)
+    app_help = sub.add_parser("app", help="build, publish, and install one repository band app",
+                              description="Build one repository app, publish its verified build to the companion, then install it on the band.",
+                              epilog="Available apps: " + ", ".join(app_names))
+    app_help.add_argument("name", metavar="NAME", help="app name; see the available names below")
+    app_help.add_argument("--slot", type=int, help="install into this hub slot (0..15)")
+    app_help.add_argument("--force", action="store_true", help="overwrite a slot that holds another app")
     r = sub.add_parser("remove"); r.add_argument("--slot", type=int, required=True)
     t = sub.add_parser("tiles"); t.add_argument("file")
     pu = sub.add_parser("push"); pu.add_argument("name", choices=sorted(PUSH_TARGETS)); pu.add_argument("file")
     sc = sub.add_parser("shortcuts"); sc.add_argument("file")
     s = sub.add_parser("status"); s.add_argument("task", nargs="?")
     sub.add_parser("holder")
-    fl = sub.add_parser("flash"); fl.add_argument("file"); fl.add_argument("--yes-flash", action="store_true", help="start the flash (the user has checked gates G1-G7); without it only the plan is printed")
-    fl.add_argument("--upload-only", action="store_true", help="upload and read back, but do not send the update command")
+    fl = sub.add_parser("firmware-push"); fl.add_argument("file")
     a = ap.parse_args(argv)
     a.wait_given = a.wait is not None
     if a.wait is None: a.wait = 300
     if getattr(a, "slot", None) is not None and not 0 <= a.slot <= 15: ap.error("the slot must be 0..15")
+    if a.cmd == "app":
+        if a.name not in APP_NAMES:
+            ap.error("unknown app %r; run 'scripts/band-install app --help' for available names" % a.name)
+        return app_install(a)
     adb = Adb(a.serial)
     if a.cmd == "holder":
         ok, text = holder(adb); end_session(adb)
@@ -265,8 +298,8 @@ def main(argv=None):
         state, text = status(adb, a.task); end_session(adb)
         if state is None: sys.exit("phone unreachable: " + text)
         print(text); return 0 if state in ("DONE", "RUNNING", "QUEUED") else 1
-    if a.cmd == "flash":
-        try: code = flash(adb, a)
+    if a.cmd == "firmware-push":
+        try: code = firmware_push(adb, a)
         finally: end_session(adb)
         return code
     data = None; extras = []

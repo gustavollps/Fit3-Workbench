@@ -35,7 +35,7 @@ class ReplaySource(route: List<LatLon>, private val speedMps: Double = 1.4, priv
 
 /** The band file defines the coordinate frame. Route progress is safe only when the
  * phone's route belongs to the exact file that was read back from the band. */
-data class FeedMap(val origin: LatLon, val route: List<LatLon>?, val mapCrc: Long) {
+data class FeedMap(val origin: LatLon, val route: List<LatLon>?, val mapCrc: Long? = null) {
     companion object {
         fun fromBand(bytes: ByteArray, localBytes: ByteArray?, route: List<LatLon>?): FeedMap {
             require(bytes.size <= MapFile.BUDGET_BYTES) { "Band map exceeds the size limit" }
@@ -43,7 +43,7 @@ data class FeedMap(val origin: LatLon, val route: List<LatLon>?, val mapCrc: Lon
             val origin = LatLon(map.originLatE7 / 1e7, map.originLonE7 / 1e7)
             require(origin.lat in -90.0..90.0 && origin.lon in -180.0..180.0) { "Invalid band map origin" }
             val matchingRoute = route?.takeIf { it.size >= 2 && map.routePointCount >= 2 && localBytes?.contentEquals(bytes) == true }
-            return FeedMap(origin, matchingRoute, MapSlots.crc(bytes))
+            return FeedMap(origin, matchingRoute)
         }
     }
 }
@@ -52,7 +52,7 @@ data class FeedMap(val origin: LatLon, val route: List<LatLon>?, val mapCrc: Lon
  * The live position feed: once per period takes the newest fix, computes the route progress and rewrites [MapPos.PATH] through one held band session.
  * Approximate fixes are sent with their accuracy radius; route progress requires a precise fix. A slow write skips cycles instead of queueing. Everything time-related is injected for tests.
  */
-class PosFeed(private val source: FixSource, private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+class PosFeed(route: List<LatLon>, private val source: FixSource, private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
               private val pause: (Long) -> Unit = { Thread.sleep(it) }, private val cancelled: () -> Boolean = { false },
               private val onStatus: (Status) -> Unit = {}, private val periodMs: Long = 1000, private val backoffMs: List<Long> = listOf(2000, 4000, 8000, 15000, 30000),
               /** The map app's settings: written at the start of every session and again whenever they change (null = none). */
@@ -74,8 +74,8 @@ class PosFeed(private val source: FixSource, private val clock: () -> Long = { S
     data class Status(val state: State, val accuracyM: Double? = null, val rejected: Boolean = false, val seq: Int = 0, val percent: Int? = null,
                       val remainingM: Long? = null, val offRouteM: Double? = null, val error: String? = null, val retryInS: Int = 0)
 
-    private var progress: RouteProgress? = null
-    private var frame: LocalFrame? = null
+    private var progress = route.takeIf { it.size >= 2 }?.let(::RouteProgress)
+    private var frame = route.firstOrNull()?.let(::LocalFrame)
     private var feedMap: FeedMap? = null
     private var usedFound: Long = 0
     private var seq = 0
@@ -105,7 +105,7 @@ class PosFeed(private val source: FixSource, private val clock: () -> Long = { S
 
     /** One session's loop; returns when cancelled, throws on a band error. */
     fun session(files: BandFiles) {
-        selectMap(mapForSession?.invoke(files))
+        mapForSession?.invoke(files)?.let { map -> frame = LocalFrame(map.origin); progress = map.route?.let(::RouteProgress) }
         if (frame == null && mapForTick == null) throw IllegalStateException("No map on band; send a map first.")
         emit(status.copy(state = if (lastGood == null) State.WAITING_FIX else State.SENDING))
         var next = clock()
@@ -116,7 +116,11 @@ class PosFeed(private val source: FixSource, private val clock: () -> Long = { S
             between(files)
             if (mapForTick != null) {
                 val selected = mapForTick.invoke(files)
-                if (selected != feedMap) selectMap(selected)
+                if (selected == null) { feedMap = null; frame = null; progress = null }       // no active map: nothing is written (the route-start frame is not the band map's origin)
+                else if (selected != feedMap) {
+                    feedMap = selected; frame = selected?.let { LocalFrame(it.origin) }; progress = selected?.route?.let(::RouteProgress)
+                    lastGood = null; usedFound = 0
+                }
             }
             run {
                 val fr = foundRoute()?.takeIf { feedMap != null && it.mapCrc == feedMap?.mapCrc && it.route.size >= 2 }
@@ -135,16 +139,7 @@ class PosFeed(private val source: FixSource, private val clock: () -> Long = { S
         }
     }
 
-    private fun selectMap(map: FeedMap?) {
-        feedMap = map
-        frame = map?.let { LocalFrame(it.origin) }
-        progress = map?.route?.takeIf { it.size >= 2 }?.let(::RouteProgress)
-        lastGood = null
-        usedFound = 0
-    }
-
     private fun cycle(files: BandFiles, fix: Fix) {
-        val map = feedMap ?: return
         // Accuracy gates route matching, never the position marker. Invalid coordinates must not reach the wire.
         if (!fix.lat.isFinite() || fix.lat !in -90.0..90.0 || !fix.lon.isFinite() || fix.lon !in -180.0..180.0 ||
             !fix.accuracyM.isFinite() || fix.accuracyM < 0) return
@@ -152,7 +147,7 @@ class PosFeed(private val source: FixSource, private val clock: () -> Long = { S
         val l = frame!!.toLocal(LatLon(fix.lat, fix.lon))
         val rec = MapPos(seq + 1, (l.x * 16).roundToInt(), (l.y * 16).roundToInt(),
             p?.percent, p?.remainingM?.roundToInt()?.toLong()?.coerceAtLeast(0),
-            ceil(fix.accuracyM).toInt().coerceIn(1, 65535), map.mapCrc)
+            ceil(fix.accuracyM).toInt().coerceIn(1, 65535), feedMap?.mapCrc)
         files.write(MapPos.PATH, rec.encode())
         seq++; writes++; lastGood = rec
         emit(Status(State.SENDING, fix.accuracyM, false, seq, rec.percent, rec.remainingM, p?.offRouteM))

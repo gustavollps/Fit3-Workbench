@@ -155,7 +155,7 @@ s = Capture(); e = s.e; s.seed_txt()
 e.uc.mem_map(0xfffff000, 0x1000); e._pages.add(0xfffff000)     # as capture_mapprobe.py / capture_tile.py ("Harness fault")
 loaded = {}
 for size, path in font_sizes.items():
-    if size not in (20, 24, 32, 48): continue
+    if size not in (20, 24, 32, 48, 86): continue
     ptr = e.call(0x2c288010, e.put_cstr("P:/nand/system/font/" + path.name), max_insns=200_000_000)
     assert ptr, f"Firmware failed to load {path.name}"
     e.w32(ptr + 0x18, 0)
@@ -408,7 +408,7 @@ def step_state():
     data = bytes(s.virtual["/user/mapstep.bin"])
     assert len(data) == MS.size and data[:4] == b"MST2", data
     v = MS.unpack(data)
-    return dict(dist=v[2], playing=v[4], valid=v[5], last=v[6], stride=v[8], mode=v[9], speed=v[10], pace_s=v[11], local=v[12], view=v[13], tick=v[14])
+    return dict(dist=v[2], playing=v[4], valid=v[5], last=v[6], stride=v[8], mode=v[9], speed=v[10], pace_s=v[11], local=v[12], view=v[13], tick=v[14], lap=v[15])
 
 def check_persist():
     # No GPS, time mode: the estimate survives a close, and the time closed counts (the uptime tick runs on).
@@ -520,7 +520,7 @@ def check_hud_follow_pin():
     open_app(); run(1000); ui["menu"] = False
     tap("gear"); longpress(*ZONES["Fit"])
     assert "Enable GPS?" in vtext(), ("hold without fix", vtext())
-    assert "Controls" not in vtext() and "View" not in vtext(), ("labels over GPS popup", vtext())
+    assert all(t in vtext() for t in ("Controls", "View", "Track", "Pace")), ("header labels hidden by GPS popup", vtext())
     pill("No"); run(300)
     assert "Controls" in vtext() and "View" in vtext(), ("controls did not return", vtext())
     touch(128, 30); ui["menu"] = False; run(300)
@@ -589,10 +589,23 @@ def check_run_ui():
         run(250)
         if strip_on(): break
     else: raise AssertionError("no 25% alert")
+    # Native text must be visible above the bitmap, and both parts must fit
+    # the original alert strip. The 86 px slot may be a substitute in this rig.
+    def number_bounds(text, x0, y0, x1, y1):
+        for o in all_visible(app, []):
+            if e.u32(o) != 0x2c388a94 or Rig.text(s, o) != text: continue
+            a, b, c, d = struct.unpack("<iiii", e.read(o + 0x14, 16))
+            if x0 <= a <= c < x1 and y0 <= b <= d < y1: return
+        raise AssertionError(("native number missing/out of bounds", text, vtext()))
+    number_bounds("25", 10, 103, 246, 209)
+    number_bounds("%", 10, 103, 246, 209)
     snap("runui-3-alert.png")
     assert len(s.motor) == m0 + 1, s.motor                                         # one vibration at the alert
     run(3500); assert not strip_on()
-    longpress(128, 50); run(300); snap("runui-4-big.png")
+    assert "%" not in vtext(), "alert unit remained visible"
+    longpress(128, 50); run(300)
+    number_bounds("1.2km", 65, 18, 191, 90)
+    snap("runui-4-big.png")
     touch(128, 50); run(300)                                                        # a tap on the enlarged top button shrinks it
     for m in (1, 2):                                                                # the other two data modes (distance done, percentage), enlarged in place
         touch(128, 50); run(300); longpress(128, 50); run(300); snap("runui-4-big-mode%d.png" % m)
@@ -674,11 +687,61 @@ def check_worker():
         if len(s.motor) > m1: break
     assert len(s.motor) == m1 + 1, ("the app's next alert", s.motor[m1:])
     pump(4000); assert len(s.motor) == m1 + 1, "the worker alerted while the app runs"   # the app's tick is fresh: the worker stays quiet (run() moved it on)
+    # The recovered lap survives pause/close, but Stop must clear it even with a resident worker.
+    run(500); close_app(); assert step_state()["lap"] == 2, step_state()
+    open_app(); run(1000); ui["menu"] = False
+    touch(209, 358); run(300)  # pause
+    longpress(209, 358); run(300)  # stop via the dock
+    assert bytes(s.virtual["/user/mapstep.bin"])[:4] != b"MST2", "stop kept checkpoint"
+    close_app(); open_app(); run(1000); ui["menu"] = False
+    touch(209, 358); run(700)
+    assert step_state()["lap"] == 1, ("resident restored stopped lap", step_state())
+    for _ in range(150): run(250)  # complete another circuit
+    close_app(); assert step_state()["lap"] == 2, step_state()
+    # A successful slot selection also ends the run, even when both slots have identical route data.
+    empty = bytes(464)
+    entry = struct.pack("<III", zlib.crc32(SAMPLE), len(SAMPLE), zlib.crc32(empty))
+    s.virtual["/user/mapslots.bin"] = b"MSL1" + entry + b"Home".ljust(24, b"\0") + entry + b"Park".ljust(24, b"\0") + bytes(72)
+    s.virtual["/user/map2.bin"] = SAMPLE
+    s.virtual["/user/maprefs.bin"] = s.virtual["/user/maprefs2.bin"] = empty
+    open_app(); run(1000); ui["menu"] = False
+    tap("gear"); longpress(*ZONES["N"]); run(300); pill("Park"); run(1000)
+    assert bytes(s.virtual["/user/mapstep.bin"])[:4] != b"MST2", "map selection kept checkpoint"
+    close_app(); open_app(); run(1000); ui["menu"] = False
+    touch(209, 358); run(700)
+    assert step_state()["lap"] == 1, ("map selection kept lap", step_state())
     run(500); tap("Exit"); run(300); close_app()                                      # Exit disarms
     m2 = len(s.motor); pump(60000)
     assert len(s.motor) == m2, ("vibrated after Exit", s.motor[m2:])
     open_app(); run(1500); assert len(s.motor) == m2 and len(worker) == 1; close_app()   # a later open reuses the one worker
     s.virtual.pop("/user/mapcfg.bin", None)
+    for k in ("/user/mapslots.bin", "/user/mapactive.bin", "/user/map2.bin", "/user/maprefs.bin", "/user/maprefs2.bin", "/user/mapmulti.bin", "/user/mapstep.bin"): s.virtual.pop(k, None)
+    # Restore a confirmed calculated route, ignoring phone progress from the saved map.
+    crc = zlib.crc32(SAMPLE)
+    s.virtual["/user/maproute.bin"] = struct.pack("<4sIIBBHI", b"RTE1", 9, crc, 1, 0, 5, 800) + struct.pack("<10h", 0,0,100,0,200,0,300,0,400,0)
+    s.virtual["/user/maproutest.bin"] = b"RRS1" + bytes((9, 10, 0, 0))
+    s.virtual["/user/mapcfg.bin"] = b"MCF1" + struct.pack("<8H", 0, 45, 0, 75, 1, 25, 3, 1)
+    def overlay_fix(seq, x):
+        s.virtual["/user/mappos.bin"] = b"POS3" + struct.pack("<IiiHHII", seq, x*16, 0, 0xffff, 5, 0xffffffff, crc)
+    overlay_fix(100, 0); open_app(); run(1000); ui["menu"] = False
+    assert struct.pack("<H", 0xf81f) in mapfb(), "restored route not drawn"
+    overlay_fix(101, 0); run(1000); m0 = len(s.motor)
+    overlay_fix(102, 100); run(1000)
+    assert len(s.motor) == m0+1, "calculated route foreground alert missing"
+    tap("Exit"); run(300); close_app()
+    overlay_fix(103, 200); pump(4000)
+    assert len(s.motor) == m0+2, "calculated route background alert missing"
+    open_app(); run(1000); ui["menu"] = False
+    assert struct.pack("<H", 0xf81f) in mapfb() and len(s.motor)==m0+2, "route lost or crossing repeated on reopen"
+    overlay_fix(104, 300); run(1000)
+    assert len(s.motor)==m0+3, "next crossing missing after reopen"
+    tap("gear"); longpress(*ZONES["N"]); pill("Current map"); run(1000)
+    assert bytes(s.virtual["/user/maproute.bin"]) == b"RTE0", "reload did not clear saved route"
+    assert struct.pack("<H", 0xf81f) not in mapfb(), "reload retained calculated route"
+    close_app(); open_app(); run(1000)
+    assert struct.pack("<H", 0xf81f) not in mapfb(), "cleared route returned on reopen"
+    close_app()
+    for k in ("/user/maproute.bin", "/user/maproutest.bin", "/user/mappos.bin", "/user/mapcfg.bin"): s.virtual.pop(k, None)
     print("Map alert worker passed", flush=True)
 
 if args.worker_only:
@@ -938,7 +1001,7 @@ snap("mapapp-5a-gps-link-error.png")
 run(4000); longpress(*ZONES["Fit"])
 s.notices = [(77, 42, "dev.fit3.home", "Fit 3 Link", "")]
 pill("Yes"); run(300)
-touch(150, 300); ui["menu"] = False; run(300)  # close the menu to reveal GPS status below it
+assert "Requested GPS..." in vtext() and "Controls" in vtext(), ("GPS status must appear over Controls", vtext())
 assert s.sent[-1] == (42, "GPS ON"), s.sent
 assert "Requested GPS..." in vtext() and "Sent to the phone" not in vtext(), vtext()
 assert "Enable GPS?" not in vtext(), vtext()

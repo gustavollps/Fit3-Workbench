@@ -101,7 +101,7 @@ class PosFeedService : Service() {
         val source: FixSource = if (replay) ReplaySource(route!!) else latest
         var selected: MapSlots.Active? = null
         var selectedMap: FeedMap? = null
-        feed = PosFeed(source, cancelled = { PosFeedJob.cancel }, onStatus = { PosFeedJob.update(true, status = it) },
+        feed = PosFeed(route.orEmpty(), source, cancelled = { PosFeedJob.cancel }, onStatus = { PosFeedJob.update(true, status = it) },
             syncConfig = { try { MapStore(this).syncConfig(it) } catch (_: MapSettingsInvalidException) { /* A partial settings write must not stop GPS. */ } }, between = BandLink::drainPending, foundRoute = { FoundRoutes.current },
             gpsCheck = if (replay) { _, _ -> GpsStatus.State.IDLE to GpsStatus.Reason.NONE } else { hasFix, elapsed -> gpsCheck(hasFix, elapsed) },
             mapForTick = { files ->
@@ -113,7 +113,7 @@ class PosFeedService : Service() {
                             ?: throw IllegalStateException("Selected band map is unavailable")
                         if (MapSlots.crc(bytes) != active.crc) throw IllegalStateException("Selected band map changed; reopen it on the band")
                         val savedRoute = MapLibrary(this).findRoute(bytes)
-                        selectedMap = FeedMap.fromBand(bytes, bytes, savedRoute)
+                        selectedMap = FeedMap.fromBand(bytes, bytes, savedRoute).copy(mapCrc = active.crc)
                         selected = active
                     }
                     selectedMap

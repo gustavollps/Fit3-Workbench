@@ -32,8 +32,8 @@
         <receiver android:name=".RestoreReceiver" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter></receiver>
         <!-- Remote band installs from adb (scripts/band-install). DUMP: held by the adb shell user, not grantable to ordinary apps. -->
         <service android:name=".BandInstallService" android:exported="true" android:permission="android.permission.DUMP" android:foregroundServiceType="connectedDevice" />
-        <!-- Firmware flash: the Settings > Advanced > Firmware update card starts it; scripts/band-install flash starts it from adb (DUMP: held by the adb shell, not grantable to ordinary apps; the app itself shares the uid and may start it). -->
-        <service android:name=".FirmwareFlashService" android:exported="true" android:permission="android.permission.DUMP" android:foregroundServiceType="connectedDevice" />
+        <!-- Firmware flash: started only by the Settings > Advanced > Firmware update card, never from adb or the PC. -->
+        <service android:name=".FirmwareFlashService" android:exported="false" android:foregroundServiceType="connectedDevice" />
         <!-- Live position feed (Map tab): GPS or replayed fixes to the band's map app. Started only from the app itself. -->
         <service android:name=".PhotoWarmService" android:exported="false" android:foregroundServiceType="connectedDevice" />
         <service android:name=".PosFeedService" android:exported="false" android:foregroundServiceType="location|connectedDevice" />

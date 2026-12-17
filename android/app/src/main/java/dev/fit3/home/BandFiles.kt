@@ -15,6 +15,11 @@ class BandFiles(private val input: InputStream, private val output: OutputStream
     /** The band did not accept the write command (the "300" or "33bin" step): no data was sent and nothing on the band changed. */
     class WriteNotStarted(message: String) : BandException(message)
 
+    /** Cumulative `write` timing of this link session, in nanoseconds: reading the source and its CRC, handing the block to the socket, waiting for the band's `310`, and the closing `32`/`34` steps. For measurement only. */
+    class WriteStats { @Volatile var sourceNs = 0L; @Volatile var sendNs = 0L; @Volatile var ackNs = 0L; @Volatile var closeNs = 0L; @Volatile var blocks = 0
+        fun copy() = WriteStats().also { it.sourceNs = sourceNs; it.sendNs = sendNs; it.ackNs = ackNs; it.closeNs = closeNs; it.blocks = blocks } }
+    val writeStats = WriteStats()
+
     private fun send(text: String) = send(text.toByteArray(Charsets.ISO_8859_1))
     private fun send(data: ByteArray) { output.write(data); output.flush() }
     private fun take(n: Int): ByteArray {
@@ -113,14 +118,21 @@ class BandFiles(private val input: InputStream, private val output: OutputStream
         val stream = java.io.DataInputStream(source)
         while (at < size) {
             val n = minOf(BLOCK, size - at)
+            val b0 = System.nanoTime()
             val block = ByteArray(n)
             stream.readFully(block)
             val crc = CRC32().apply { update(block) }.value
             progress(at, size)
+            val b1 = System.nanoTime()
             send(block + byteArrayOf(crc.toByte(), (crc shr 8).toByte(), (crc shr 16).toByte(), (crc shr 24).toByte()))
+            val b2 = System.nanoTime()
             expect("310"); at += n; progress(at, size)
+            val b3 = System.nanoTime()
+            writeStats.sourceNs += b1 - b0; writeStats.sendNs += b2 - b1; writeStats.ackNs += b3 - b2; writeStats.blocks++
         }
+        val c0 = System.nanoTime()
         send("32"); expect("320"); pause(250); send("34"); expect("340")
+        writeStats.closeNs += System.nanoTime() - c0
     }
 
     /**

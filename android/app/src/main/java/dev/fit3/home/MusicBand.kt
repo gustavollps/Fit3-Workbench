@@ -64,8 +64,12 @@ object MusicBand {
 
     /** Classifies one slot from its first bytes ([prefix], at most the header) and the file's [total] size; null total = no file. Mirrors `scan()`. */
     fun parse(slot: Int, prefix: ByteArray?, total: Long?): Slot {
-        if (prefix == null || total == null || total == 0L) return Slot(slot, State.EMPTY)
-        if (total < MusicTransfer.HEADER_BYTES || prefix.size < MusicTransfer.HEADER_BYTES) return Slot(slot, State.EMPTY, fileBytes = total)
+        // The legacy transport returns null for a generic open failure, not proof of absence.
+        // Keep its existing allocation convention until local filesystem error semantics are validated.
+        if (prefix == null && total == null) return Slot(slot, State.EMPTY)
+        if (prefix == null || total == null) return Slot(slot, State.UNPLAYABLE, fileBytes = total ?: 0L, why = "unknown file state")
+        if (total == TOMBSTONE.size.toLong() && isTombstone(prefix)) return Slot(slot, State.EMPTY, fileBytes = total)
+        if (total < MusicTransfer.HEADER_BYTES || prefix.size < MusicTransfer.HEADER_BYTES) return Slot(slot, State.UNPLAYABLE, fileBytes = total, why = "short or empty file")
         val h = prefix
         fun bad(why: String) = Slot(slot, State.UNPLAYABLE, fileBytes = total, why = why)
         if (!h.copyOfRange(0, 4).contentEquals("F3SB".toByteArray(Charsets.US_ASCII))) return bad("not a music file")
@@ -108,10 +112,36 @@ object MusicBand {
     /** The slot as it is after a track whose first bytes are [prefix] (at least the header, at most the first 4,096 bytes) and whole size is [total] was written to it and read back byte for byte. */
     fun sentSlot(slot: Int, prefix: ByteArray, total: Long): Slot = withFingerprint(parse(slot, prefix, total), prefix, total)
 
+    /** The slot after [clear] wrote and read back the marker: what [parse] returns for it. */
+    fun clearedSlot(slot: Int) = Slot(slot, State.EMPTY, fileBytes = TOMBSTONE.size.toLong())
+
     /** [slots] (a [list] result, slot i at index i) with [slot] replaced by [sent], or appended when it is the next number. Anything else is a caller error. */
     fun withSlot(slots: List<Slot>, sent: Slot): List<Slot> {
         require(sent.slot in 0..slots.size) { "slot ${sent.slot} is beyond the listed slots" }
         return slots.toMutableList().also { if (sent.slot == it.size) it.add(sent) else it[sent.slot] = sent }
+    }
+
+    /** [slots] with [sent] put at its slot number; a gap before it is filled with slots the band could not open (EMPTY, no file), as [list] and
+     * [MusicIndex.toSlots] leave them. */
+    fun withSlotAt(slots: List<Slot>, sent: Slot): List<Slot> {
+        require(sent.slot in 0 until MusicTransfer.SLOTS)
+        val out = slots.toMutableList()
+        while (out.size < sent.slot) out.add(Slot(out.size, State.EMPTY))
+        return withSlot(out, sent)
+    }
+
+    /**
+     * True when [now] (the slot read right before a change) is still the song the phone listed as [listed]: same title, artist, codec and length,
+     * same fingerprint when both have one, and the same size and completeness when the listing knew the size (a fresh index may not: size 0, not complete).
+     */
+    fun stillListed(listed: Slot?, now: Slot): Boolean {
+        val a = now.track; val b = listed?.track
+        if (now.state != State.TRACK || a == null || b == null || listed.state != State.TRACK) return false
+        if (a.title != b.title || a.artist != b.artist || a.frames != b.frames) return false
+        if (listed.fingerprint != null && now.fingerprint != null && listed.fingerprint != now.fingerprint) return false
+        // Without a size the Opus bitrate label is a guess (MusicIndex reports Opus 96), so only the codec family is compared then.
+        val sizeKnown = listed.fileBytes != 0L || b.complete
+        return if (sizeKnown) a.codec == b.codec && now.fileBytes == listed.fileBytes && a.complete == b.complete else a.codec.isOpus == b.codec.isOpus
     }
 
     /** A slot file that is not on the band at all (a cleared slot is a file: the 8-byte marker). */

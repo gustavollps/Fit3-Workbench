@@ -28,6 +28,8 @@ test:
 	../build/watch/flagprobe_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/spaceprobe_test tests/spaceprobe_test.c
 	../build/watch/spaceprobe_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/fsprobe_test tests/fsprobe_test.c
+	../build/watch/fsprobe_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/flagarm_test tests/flagarm_test.c
 	../build/watch/flagarm_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/gpspinchk_test tests/gpspinchk_test.c
@@ -39,14 +41,24 @@ test:
 	../build/watch/mapprojection_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/mapdraw_test tests/mapdraw_test.c
 	../build/watch/mapdraw_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/btprobe_test tests/btprobe_test.c
+	../build/watch/btprobe_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/btaudio_test tests/btaudio_test.c
 	../build/watch/btaudio_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/equalizer_test tests/equalizer_test.c -lm
 	../build/watch/equalizer_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/musicsvc_test tests/musicsvc_test.c
 	../build/watch/musicsvc_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/music_sync_test tests/music_sync_test.c
+	../build/watch/music_sync_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/music_index_test tests/music_index_test.c
+	../build/watch/music_index_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/music_fileverify_test tests/music_fileverify_test.c
+	../build/watch/music_fileverify_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/musiclists_interop_test tests/musiclists_interop_test.c
 	../build/watch/musiclists_interop_test tests/musiclists_interop.hex
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/musichash_test tests/musichash_test.c
+	../build/watch/musichash_test tests/musichash_interop.hex
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/heapguard_test tests/heapguard_test.c
 	../build/watch/heapguard_test
 	python3 -I mapbin.py fixtures ../build/watch/mapfix

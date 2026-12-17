@@ -26,6 +26,7 @@
 #ifndef FIT3_MAPROUTE_H
 #define FIT3_MAPROUTE_H
 #include "mapfile.h"
+#include "mapoffline.h"
 
 #define MR_HEADER 20u
 #define MR_MAX_POINTS 400u
@@ -78,6 +79,53 @@ MR_FN int mr_parse(int sc, const md_u8 *b, md_u32 n, MrRec *r) {
         px = x; py = y;
     }
     r->seq = mf_u32(b + 4); r->crc = mf_u32(b + 8); r->n = cnt; r->length_m = mf_u32(b + 16); r->pts = b + MR_HEADER;
+    return 1;
+}
+/* A restored overlay must match both the latest success sequence and map CRC. */
+MR_FN int mr_confirmed(int sc, const md_u8 *b, md_u32 n, md_u32 seq, md_u32 crc, MrRec *r) {
+    return seq && mr_parse(sc, b, n, r) && r->seq == seq && r->crc == crc;
+}
+/* Project a fresh GPS fix onto the calculated route, not the phone's saved-route
+   progress. Length along the simplified geometry is scaled to the advertised
+   route length. Near self-intersections, prefer the previous progress among
+   segments within 10 m of the nearest one. No progress for coarse/off-route fixes. */
+static inline __attribute__((always_inline)) int mr_project(const md_u8 *pts, md_u32 n, int sc, md_u32 length_m,
+                     int x16, int y16, md_u32 accuracy, md_u32 prev_valid, md_u32 prev_pct,
+                     md_u32 *pct, md_u32 *remaining) {
+    md_u32 i, pass, total = 0, best_d2 = 0xffffffffu, best_at = 0, nearest_at = 0, best_diff = 0xffffffffu, limit = 0, target = 0;
+    if (n < 2u || n > MR_MAX_POINTS || !length_m || length_m > MO_MAX_LENGTH || accuracy > 50u) return 0;
+    for (pass = 0; pass < 2u; pass++) {
+        md_u32 cum = 0;
+        for (i = 0; i + 1u < n; i++) {
+            const md_u8 *p = pts + 4u * i;
+            int ax = mf_pt(sc, p) * 16, ay = mf_pt(sc, p+2) * 16;
+            int dx = mf_pt(sc, p+4)*16-ax, dy = mf_pt(sc, p+6)*16-ay;
+            int px = mf_cl16(x16-ax), py = mf_cl16(y16-ay), dot = px*dx+py*dy;
+            md_u32 l2 = (md_u32)(dx*dx+dy*dy), u, len, d2, at, diff;
+            int ex, ey;
+            if (!l2) continue;
+            u = dot <= 0 ? 0u : (md_u32)dot >= l2 ? 256u : ((md_u32)dot * 256u) / l2;
+            ex = px - (dx*(int)u >> 8); ey = py - (dy*(int)u >> 8);
+            d2 = (md_u32)(ex*ex+ey*ey); len = mf_isqrt(l2);
+            at = cum + (len*u >> 8);
+            if (!pass) { if (d2 < best_d2) { best_d2 = d2; best_at = at; } }
+            else if (d2 <= limit && (at > nearest_at ? at-nearest_at : nearest_at-at) > 800u) {
+                diff = at > target ? at-target : target-at;
+                if (diff < best_diff) { best_diff = diff; best_at = at; }
+            }
+            cum += len;
+        }
+        if (!pass) {
+            total = cum;
+            if (!total || best_d2 > 1600u*1600u) return 0; /* >100 m off route */
+            if (!prev_valid || prev_pct > 100u) break;
+            target = total * prev_pct / 100u;
+            nearest_at = best_at; best_diff = best_at > target ? best_at-target : target-best_at;
+            limit = mf_isqrt(best_d2) + 160u; limit *= limit;
+        }
+    }
+    *pct = best_at * 100u / total;
+    *remaining = length_m - mo_route_scale(length_m, best_at, total);
     return 1;
 }
 /* The phone's answer in the status file: 1 with *seq and *code when the n bytes read are a whole record whose sequence is not seq0 (and not 0);

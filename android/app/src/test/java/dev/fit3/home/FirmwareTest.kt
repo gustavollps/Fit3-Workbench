@@ -137,6 +137,37 @@ class FirmwareFlashTest {
         }
     }
 
+    @Test fun firstInstallWithNoProbeUploadsAndVerifiesWithoutInstalling() {
+        val b = MockBand(); val m = Mock(b); b.files.remove(BandSpace.PATH)
+        val result = FirmwareFlash.run(data, false, m, noPause, firstInstall = true)
+        assertTrue(result is FirmwareFlash.Result.Verified)
+        assertArrayEquals(data, b.files[BandFiles.OTA_PATH])
+        assertEquals(listOf("Firmware upload", "Firmware check"), m.sessions)
+        assertFalse(b.log.contains("00AT^OTA_UPDATE"))
+    }
+
+    @Test fun firstInstallStillRejectsBadOrInsufficientStorage() {
+        listOf("bad", "SP1 1\nuser 26214399 100000000\nnand -1 -1\n", "SP1 1\nuser -1 -1\nnand 30000000 100000000\n").forEach { reading ->
+            val b = MockBand(); val m = Mock(b); b.files[BandSpace.PATH] = reading.toByteArray()
+            assertThrows(IllegalStateException::class.java) { FirmwareFlash.run(data, false, m, noPause, firstInstall = true) }
+            assertNull(b.files[BandFiles.OTA_PATH])
+        }
+    }
+
+    @Test fun firstInstallDoesNotTreatUnexpectedReadReplyAsMissingSpace() {
+        val b = MockBand(readReplyOverride = "ERROR"); val m = Mock(b)
+        assertThrows(BandFiles.BandException::class.java) { FirmwareFlash.run(data, false, m, noPause, firstInstall = true) }
+        assertNull(b.files[BandFiles.OTA_PATH])
+    }
+
+    @Test fun firstInstallStillRequiresIdenticalReadbackAndSeparateInstallation() {
+        val b = MockBand(); val m = Mock(b) { who -> if (who == "Firmware check") b.files[BandFiles.OTA_PATH]!![0] = 99 }
+        b.files.remove(BandSpace.PATH)
+        assertThrows(BandFiles.BandException::class.java) { FirmwareFlash.run(data, false, m, noPause, firstInstall = true) }
+        assertFalse(b.log.contains("00AT^OTA_UPDATE"))
+        assertThrows(IllegalArgumentException::class.java) { FirmwareFlash.run(data, true, m, noPause, firstInstall = true) }
+    }
+
     @Test fun theSecondStepSendsOnlyTheCommand() {
         val b = MockBand(); val m = Mock(b); val stages = ArrayList<FirmwareFlash.Stage>()
         val r = FirmwareFlash.sendUpdate(m, stage = { s, _, _ -> stages += s })
@@ -223,6 +254,24 @@ class FirmwareRequirementsTest {
         assertTrue(FirmwareRequirements.uploadMissing(ok.copy(bandFreeBytes = minimum)).isEmpty())
         assertTrue(FirmwareRequirements.uploadMissing(ok.copy(bandFreeBytes = null)).isNotEmpty())
         assertTrue(FirmwareRequirements.missing(ok.copy(bandFreeBytes = minimum - 1)).isEmpty())
+    }
+    @Test fun firstInstallBandMustStayTheOnlyTestedBond() {
+        assertTrue(FirmwareRequirements.isSoleBand("AA", listOf("AA")))
+        assertFalse(FirmwareRequirements.isSoleBand(null, listOf("AA")))
+        assertFalse(FirmwareRequirements.isSoleBand("AA", emptyList()))
+        assertFalse(FirmwareRequirements.isSoleBand("AA", listOf("BB")))
+        assertFalse("a second paired band invalidates the test", FirmwareRequirements.isSoleBand("AA", listOf("AA", "BB")))
+    }
+
+    @Test fun firstInstallDoesNotNeedCachedSpaceButRetainsOtherRequirements() {
+        val first = ok.copy(firstInstall = true, bandFreeBytes = null)
+        assertTrue(FirmwareRequirements.uploadMissing(first).isEmpty())
+        // The phone cache is unkeyed; a reading from a previous device or before reset is not authoritative.
+        assertTrue(FirmwareRequirements.uploadMissing(first.copy(bandFreeBytes = 0)).isEmpty())
+        assertTrue(FirmwareRequirements.uploadMissing(first.copy(nearbyPermission = false)).isNotEmpty())
+        assertTrue(FirmwareRequirements.uploadMissing(first.copy(bandBonded = false)).isNotEmpty())
+        assertTrue(FirmwareRequirements.uploadMissing(first.copy(phoneCharging = false)).isNotEmpty())
+        assertTrue(FirmwareRequirements.uploadMissing(first.copy(packageValid = false)).isNotEmpty())
     }
     @Test fun eachTransferPhaseReportsItsOwnPercentage() {
         assertEquals(0, FirmwareRequirements.stagePercent(0, 100))

@@ -27,10 +27,15 @@ class Capture(Harness):
     def __init__(self):
         self.worker = None
         self.wakes = []
+        self.signals = 0
+        self.sem_pending = False
         super().__init__(env, hub_virtual(args, "sets_timer"))
         self.hook_screen_power()
         self.e.hook(0x2c2bde08, self.thread_new)
         self.e.hook(0x2c2be068, self.thread_delay)
+        self.e.hook(0x2c2bd588, self.sem_new)
+        self.e.hook(0x2c2bd648, self.sem_take)
+        self.e.hook(0x2c2bd848, self.sem_give)
         self.e.hook(0x2c0c4ff8, lambda em: self.wakes.append(tuple(em.arg(i) for i in range(4))) or 0)
         self.e.hook(0x2c224d90, lambda em: 0x2b)
 
@@ -54,6 +59,27 @@ class Capture(Harness):
         assert 0 < em.arg(0) <= 4_096_000
         em.uc.reg_write(UC_ARM_REG_LR, fw_emu.RET_ADDR | 1)
         return 0
+
+    def sem_new(self, em):
+        assert (em.arg(0), em.arg(1), em.arg(2)) == (1, 0, 0)
+        return 2
+
+    def sem_give(self, em):
+        assert em.arg(0) == 2
+        self.signals += 1
+        if self.sem_pending:
+            return -3 & 0xffffffff
+        self.sem_pending = True
+        return 0
+
+    def sem_take(self, em):
+        assert em.arg(0) == 2 and 0 < em.arg(1) <= 4_096_000
+        if self.sem_pending:
+            self.sem_pending = False
+            return 0
+        # Stop at the blocking wait, not at a synthetic timeout return.
+        em.uc.reg_write(UC_ARM_REG_LR, fw_emu.RET_ADDR | 1)
+        return -2 & 0xffffffff
 
     def pump(self, delta=200):
         self.tick += delta
@@ -99,16 +125,130 @@ def all_visible(o, out):
     return out
 def vtext():
     return [t for o in [app] + all_visible(app, []) for t in labels(o)]
-def tap(text):
+def tap(text, index=None):
     hits = [o for o in all_visible(app, []) if labels(o) == [text] and len(children(e, o)) == 1]
-    assert len(hits) == 1, (text, [labels(o) for o in hits], vtext())
-    e.call(A["event_send"], hits[0], 7, 0)
+    if index is None:
+        assert len(hits) == 1, (text, [labels(o) for o in hits], vtext())
+        index = 0
+    else:
+        assert index < len(hits), (text, index, len(hits))
+    e.call(A["event_send"], hits[index], 7, 0)
 def has(*texts):
     v = vtext()
     for t in texts: assert t in v, (t, v)
-has("Sets timer", "Series", "Set rest", "Side 1", "Side rest", "Side 2", "Start")
+has("Sets timer", "Set", "Set rest", "Side 1", "Side rest", "Side 2", "Start")
 assert s.worker, "resident worker did not start"
 shot(app, "sets-1-setup.png")
+assert e.u32(app + 0x24) & 0x10, "setup screen should be scrollable"
+e.call(0x2c27be64, app, 40, 0)
+e.call(A["event_send"], app, 10, 0)
+s.pump(500)
+assert e.call(0x2c27b6c6, app) == 402, ("snap to Emil page", e.call(0x2c27b6c6, app))
+has("Emil's Sub-Max", "Set 1 of 6", "Exercise 1 of 6", "Four-finger\nhalf crimp", "0:10", "Load 10s, rest 20s", "Start", "Stop")
+s.motor.clear(); wake_count = len(s.wakes); keep_count = s.screen_on
+emil_start = s.tick
+signals = s.signals
+tap("Start", 1)
+assert s.signals == signals+1, "Start did not signal the worker"
+tap("Start", 1) # pending duplicate must not enqueue or signal
+assert s.signals == signals+1
+s.pump(50)
+has("Set 1 of 6", "Exercise 1 of 6", "Preparing", "0:05", "Pause")
+assert s.motor == [1] and len(s.wakes) == wake_count+1
+shot(app, "sets-emil-preparing.png")
+assert s.screen_on > keep_count
+def emil_at(ms):
+    s.pump(emil_start + ms - s.tick)
+for elapsed in range(1_000, 5_000, 1_000):
+    emil_at(elapsed)
+    assert s.motor == [1]*(1+elapsed//1000), s.motor
+emil_at(5_000)
+assert s.motor == [1]*5 + [4], s.motor
+has("Loading")
+keep_count = s.screen_on
+shot(app, "sets-emil.png")
+assert s.screen_on == keep_count
+s.motor.clear(); wake_count = len(s.wakes)
+emil_at(15_000)
+assert s.motor == [4], s.motor
+assert len(s.wakes) == wake_count, s.wakes
+has("Rest")
+shot(app, "sets-emil-rest.png")
+for elapsed in range(30_000, 35_000, 1_000):
+    emil_at(elapsed)
+    assert s.motor[-1] == 1 and len(s.motor) == 2 + (elapsed-30_000)//1000, s.motor
+    assert len(s.wakes) == wake_count+1 and s.wakes[-1] == (0x502,3,0,0), s.wakes
+    keep_count = s.screen_on
+    s.pump(200)
+    assert s.screen_on > keep_count
+assert len(s.wakes) == wake_count+1, s.wakes
+emil_at(35_000)
+assert s.motor == [4] + [1]*5 + [4], s.motor
+assert len(s.wakes) == wake_count+1 and s.wakes[-1] == (0x502,3,0,0), s.wakes
+has("Set 2 of 6", "Loading")
+shot(app, "sets-emil-next.png")
+signals = s.signals
+s.motor.clear()
+tap("Pause"); tap("Pause")
+assert s.signals == signals+1
+s.pump(50); has("Resume")
+tap("Resume"); s.pump(50); has("Pause")
+tap("Stop"); s.pump(50)
+assert s.signals == signals+3
+assert s.motor == [1,1,1], s.motor
+has("Load 10s, rest 20s", "Start")
+# Blue action long press: one skip, no release click or repeat action.
+def hold_action(text):
+    hits = [o for o in all_visible(app, []) if labels(o) == [text] and len(children(e, o)) == 1]
+    assert len(hits) == 1, (text, hits)
+    o = hits[0]
+    before = s.signals
+    e.call(A["event_send"], o, 1, 0) # PRESSED
+    e.call(A["event_send"], o, 5, 0) # LONG_PRESSED
+    e.call(A["event_send"], o, 6, 0) # LONG_PRESSED_REPEAT
+    s.pump(50)
+    e.call(A["event_send"], o, 7, 0) # CLICKED on release
+    assert s.signals == before+1, (text, s.signals, before)
+    s.pump(50)
+tap("Start", 1); s.pump(50); has("Preparing", "Pause")
+s.motor.clear()
+hold_action("Pause"); has("Loading", "Pause")
+hold_action("Pause"); has("Rest", "Pause")
+hold_action("Pause"); has("Set 2 of 6", "Loading", "Pause")
+assert s.motor == [4,4,4], s.motor
+# Skip to the final rest of each exercise and verify every preview.
+current_names = ["Four-finger\nhalf crimp", "Three-finger drag",
+                 "Index and middle\n2-finger drag", "Middle and ring\n2-finger drag",
+                 "Index and middle\n2-finger half crimp", "Middle and ring\n2-finger half crimp"]
+next_names = ["Next: 3-finger\ndrag", "Next: Index/middle\n2-finger drag",
+              "Next: Middle/ring\n2-finger drag", "Next: Index/middle\n2-finger half crimp",
+              "Next: Middle/ring\n2-finger half crimp"]
+for exercise, count in enumerate((6,6,2,2,2,2)):
+    first = 1 if exercise == 0 else 0 # already loading set 2 of exercise 1
+    for rep in range(first, count):
+        has(current_names[exercise], "Loading", f"Set {rep+1} of {count}")
+        s.motor.clear()
+        hold_action("Pause")
+        if exercise == 5 and rep+1 == count:
+            assert s.motor == [4], s.motor
+            has("Complete", "Again")
+            break
+        next_ex = rep+1 == count
+        assert s.motor == ([8] if next_ex else [4]), s.motor
+        if next_ex:
+            next_count = (6,6,2,2,2,2)[exercise+1]
+            has("Rest", f"Exercise {exercise+2} of 6", f"Set 1 of {next_count}", next_names[exercise])
+            shot(app, f"sets-emil-preview-{exercise+1}.png")
+        else:
+            has("Rest", f"Exercise {exercise+1} of 6", f"Set {rep+1} of {count}", current_names[exercise])
+        hold_action("Pause")
+    if exercise == 5:
+        has("Complete", "Again", current_names[5])
+tap("Stop"); s.pump(50); has("Load 10s, rest 20s", "Start")
+e.call(0x2c27be64, app, 402 - 40, 0)
+e.call(A["event_send"], app, 10, 0)
+s.pump(500)
+assert e.call(0x2c27b6c6, app) == 0, ("snap back to setup", e.call(0x2c27b6c6, app))
 # Give each side a timed interval, and keep a rest between the sides.
 plus = [o for o in all_visible(app, []) if labels(o) == ["+"]]
 assert len(plus) == 5, plus
@@ -139,9 +279,10 @@ for o in plus[3:]: e.call(A["event_send"], o, 7, 0)
 has("0:15")
 e.call(A["event_send"], plus[2], 7, 0)
 has("0:30")
-tap("Start")
+tap("Start", 0)
 s.pump()
-has("Series 1 of 3", "Side 1", "Next side")
+has("Set 1 of 3", "Working: side 1", "Next side")
+assert not (e.u32(app + 0x24) & 0x10), "running screen should not be scrollable"
 shot(app, "sets-2-series1.png")
 assert s.disabled == 0 and s.screen_on == 0, "workout should not keep screen on"
 # Back exits the UI. Delete the window to free its image, then let the resident
@@ -160,35 +301,40 @@ app = e.call(e.u32(record + 0x1c) & ~1, argument, max_insns=10_000_000)
 e.w32(record + 0x10, app)
 e.call(e.u32(record + 0x24) & ~1, 0, 0, 0)
 s.pump()
-has("Series 1 of 3", "Next: side 2", "Skip rest")
+has("Set 1 of 3", "Resting between sides", "Skip rest")
 shot(app, "sets-3-rest.png")
 s.motor.clear()
 s.pump(15_000)
-has("Next: side 2", "Working")
+has("Ready for side 2", "Working")
 assert s.motor.count(4) == 1, ("rest-over vibration", s.motor)
 shot(app, "sets-4-ready.png")
 s.opens.clear(); wakes_before = len(s.wakes)
 s.pump(2_000)
 assert len(s.wakes) == wakes_before and not s.opens, ("repeat alert reopened app", s.wakes, s.opens)
 tap("Working"); s.pump()
-has("Side 2", "0:15")
+has("Working: side 2", "0:15")
 shot(app, "sets-4-series2.png")
 s.motor.clear(); s.opens.clear(); s.pump(15_000)
-has("Next: series 2", "Skip rest")
+has("Resting between sets", "Skip rest")
 assert s.motor.count(4) == 1, ("second-side vibration", s.motor)
 assert not s.opens, ("already-visible Sets should not reopen", s.opens)
-tap("Stop"); s.pump()
-has("Start", "Series")
+tap("Stop", 0); s.pump()
+has("Start", "Set")
 minus = [o for o in all_visible(app, []) if labels(o) == ["-"]]
 assert len(minus) == 5, minus
 e.call(A["event_send"], minus[0], 7, 0)
 e.call(A["event_send"], minus[0], 7, 0)
 e.call(A["event_send"], minus[4], 7, 0)
-tap("Start"); s.pump()
-has("Series 1 of 1", "Finish")
+tap("Start", 0); s.pump()
+has("Set 1 of 1", "Finish")
 tap("Finish"); s.pump()
-has("Workout done", "1 series done", "Again")
+has("Workout done", "Workout complete", "Again")
 shot(app, "sets-5-done.png")
+tap("Again"); s.pump()
+has("Set 1 of 1", "Working")
+number = next(o for o in all_visible(app, []) if labels(o) == ["0:00"])
+e.call(A["event_send"], number, 7, 0); s.pump()
+has("Workout done", "Workout complete", "Again")
 assert s.disabled == 0
 s.assert_clean()
 print("Sets resident timer capture passed", flush=True)

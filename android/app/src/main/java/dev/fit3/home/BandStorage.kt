@@ -45,6 +45,8 @@ object BandStorage {
             Known("/user/tilecap.bin", "tile capability response", Group.DATA, SMALL),
             Known("/user/todo.dat", "to-do lists (phone to band)", Group.DATA, TodoFile.MAX_FILE, "To-do"),
             Known("/user/todo.sav", "to-do marks (band to phone)", Group.DATA, TodoFile.MAX_FILE, "To-do"),
+            Known(MusicIndex.PATH, "music metadata index", Group.DATA, MusicIndex.MAX_BYTES, "Music"),
+            Known(MusicTransfer.REFRESH_PATH, "music library refresh hint", Group.DATA, MusicTransfer.REFRESH_BYTES, "Music"),
             Known(MusicPlaylists.PATH, "music playlists", Group.DATA, MusicPlaylists.MAX_BYTES, "Music"),
             Known(BandResult.PATH, "Home controls results", Group.DATA, SMALL, "Home controls"),
             Known(HomeLayoutModel.PATH, "Home controls layout", Group.DATA, SMALL, "Home controls"),

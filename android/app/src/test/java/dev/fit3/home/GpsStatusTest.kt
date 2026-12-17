@@ -40,9 +40,9 @@ class GpsStatusTest {
 
     @Test fun feedAnnouncesAcquiringThenOneIdleRecordWhenTheFixArrives() {
         val clk = Clock(); val b = MockBand(); val src = LatestFix(); val states = ArrayList<State>()
-        val f = PosFeed(src, { clk.t }, { clk.t += it; if (clk.t == 5000L) src.offer(Fix(47.001, 8.0, 5.0))
+        val f = PosFeed(route, src, { clk.t }, { clk.t += it; if (clk.t == 5000L) src.offer(Fix(47.001, 8.0, 5.0))
                 b.files[GpsStatus.PATH]?.let { d -> GpsStatus.decode(d)?.let { if (states.isEmpty() || states.last() != it.state) states += it.state } } },
-            { clk.t >= 9000 }, {}, 1000, listOf(2000), { null }, {}, { fix, ms -> GpsStatus.evaluate(true, true, true, fix, ms) }, mapForSession = { FeedMap(route.first(), route, 111) })
+            { clk.t >= 9000 }, {}, 1000, listOf(2000), { null }, {}, { fix, ms -> GpsStatus.evaluate(true, true, true, fix, ms) })
         f.session(band(clk, b))
         assertEquals(listOf(State.ACQUIRING, State.IDLE), states)
         assertNotNull(b.files[MapPos.PATH])
@@ -50,8 +50,8 @@ class GpsStatusTest {
 
     @Test fun acquiringHeartbeatEveryTwoSecondsAndUnavailableOnTimeout() {
         val clk = Clock(); val b = MockBand(); val written = ArrayList<GpsStatus>()
-        val f = PosFeed({ null }, { clk.t }, { clk.t += it; b.files[GpsStatus.PATH]?.let { d -> GpsStatus.decode(d)?.let { if (written.lastOrNull() != it) written += it } } },
-            { clk.t >= 100_000 }, {}, 1000, listOf(2000), { null }, {}, { fix, ms -> GpsStatus.evaluate(true, true, true, fix, ms) }, mapForSession = { FeedMap(route.first(), route, 111) })
+        val f = PosFeed(route, { null }, { clk.t }, { clk.t += it; b.files[GpsStatus.PATH]?.let { d -> GpsStatus.decode(d)?.let { if (written.lastOrNull() != it) written += it } } },
+            { clk.t >= 100_000 }, {}, 1000, listOf(2000), { null }, {}, { fix, ms -> GpsStatus.evaluate(true, true, true, fix, ms) })
         f.session(band(clk, b))
         assertEquals(State.ACQUIRING, written.first().state)
         val acq = written.filter { it.state == State.ACQUIRING }
@@ -63,22 +63,22 @@ class GpsStatusTest {
 
     @Test fun providerOffIsReportedAtOnceAndRecovers() {
         val clk = Clock(); val b = MockBand(); var on = false
-        val f = PosFeed({ null }, { clk.t }, { clk.t += it; if (clk.t > 3000) on = true }, { clk.t >= 6000 }, {}, 1000, listOf(2000), { null }, {},
-            { fix, ms -> GpsStatus.evaluate(true, true, on, fix, ms) }, mapForSession = { FeedMap(route.first(), route, 111) })
+        val f = PosFeed(route, { null }, { clk.t }, { clk.t += it; if (clk.t > 3000) on = true }, { clk.t >= 6000 }, {}, 1000, listOf(2000), { null }, {},
+            { fix, ms -> GpsStatus.evaluate(true, true, on, fix, ms) })
         f.session(band(clk, b))
         assertEquals(State.ACQUIRING, st(b).state)
     }
 
     @Test fun permissionDeniedFirstRecordIsUnavailable() {
         val clk = Clock(); val b = MockBand()
-        PosFeed({ null }, { clk.t }, { clk.t += it }, { clk.t >= 1500 }, {}, 1000, listOf(2000), { null }, {},
-            { fix, ms -> GpsStatus.evaluate(false, true, true, fix, ms) }, mapForSession = { FeedMap(route.first(), route, 111) }).session(band(clk, b))
+        PosFeed(route, { null }, { clk.t }, { clk.t += it }, { clk.t >= 1500 }, {}, 1000, listOf(2000), { null }, {},
+            { fix, ms -> GpsStatus.evaluate(false, true, true, fix, ms) }).session(band(clk, b))
         assertEquals(GpsStatus(st(b).seq, State.UNAVAILABLE, Reason.PERMISSION), st(b))
     }
 
-    @Test fun defaultFeedWritesNoStatusFile() {   // replay: IDLE all along writes nothing
+    @Test fun defaultFeedWritesNoStatusFile() {   // replay and the older tests: IDLE all along writes nothing
         val clk = Clock(); val b = MockBand()
-        PosFeed(ReplaySource(route), { clk.t }, { clk.t += it }, { clk.t >= 3000 }, mapForSession = { FeedMap(route.first(), route, 111) }).session(band(clk, b))
+        PosFeed(route, ReplaySource(route), { clk.t }, { clk.t += it }, { clk.t >= 3000 }).session(band(clk, b))
         assertNull(b.files[GpsStatus.PATH])
     }
 }

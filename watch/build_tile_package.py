@@ -201,6 +201,10 @@ def main():
     if a.whatsapp_notification:
         cap = glues["wa_native_hook"] - BASE - 8
         assert raw[cap:cap + 8] == bytes.fromhex("57414332a8bebccd"), "WhatsApp hook signature missing"
+    # A probe may keep its callbacks alive until reset (watch/btprobe.h).
+    # Reserve the zero initializer; this assertion itself adds no firmware bytes.
+    probe_slot = int(re.search(r"^#define BP_SLOT_FLASH (0x[0-9a-fA-F]+)u$", (HERE / "btprobe.h").read_text(), re.M).group(1), 16)
+    assert raw[probe_slot - BASE:probe_slot - BASE + 4] == bytes(4), "BT probe slot initializer overlaps firmware data"
     # Reset-zeroed native WhatsApp handoff mailbox (watch/wa_handoff.h).
     assert raw[0x2c3af910 - BASE:0x2c3af920 - BASE] == bytes(16), "WhatsApp handoff initializer overlaps firmware data"
     if a.whatsapp_notification:

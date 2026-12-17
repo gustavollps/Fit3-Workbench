@@ -36,13 +36,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Music library, earphone choice, sends and the band listing. */
 class MusicTab(private val act: Activity, private val ui: Ui) {
-    companion object { const val PICK = 43; const val PICK_FOLDER = 45; const val BT_PERMISSION = 44; const val AUTO_SLOT = "First free slot (automatic)"
-        /** A listing this young (and not marked stale) may supply playlist fingerprints without reading each song again; the band checks every member before playing it. */
-        const val LIST_TRUST_MS = 10 * 60_000L }
+    companion object { const val PICK = 43; const val PICK_FOLDER = 45; const val BT_PERMISSION = 44; const val AUTO_SLOT = "First free slot (automatic)" }
     private val library = MusicLibrary(act.applicationContext)
     private val preview = MusicPreview { _, error ->
         if (!act.isDestroyed && !act.isFinishing) {
-            if (error != null) ui.setStatus(status, error, true)
+            if (error != null) ui.toast(error, true)
             render()
         }
     }
@@ -81,7 +79,9 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     }
 
     private fun saveBand() { bandSlots?.let { MusicBandCache.save(act.applicationContext, MusicBandCache.Snapshot(it, bandAt, bandStale)) } }
-    private fun setBand(list: List<MusicBand.Slot>) { bandSlots = list; bandAt = System.currentTimeMillis(); bandStale = false; saveBand() }
+    private fun setBand(list: List<MusicBand.Slot>) { bandSlots = list; bandAt = System.currentTimeMillis(); bandStale = false; autoTried = false; saveBand() }
+    /** The quiet refresh on opening "On the band" was tried since the last read ([MusicBandCache.refreshOnOpen]). */
+    @Volatile private var autoTried = false
     private lateinit var selectedText: TextView
     private lateinit var deviceList: LinearLayout
     private lateinit var deviceStatus: TextView
@@ -145,6 +145,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         pageContainer.addView(libraryCard)
         bandList = ui.column()
         val refresh = ui.secondary("⟳   Refresh from band") { refreshBand() }
+        val fullRead = ui.secondary("Full slot read (slow, diagnostic)") { fullSlotRead() }
         bandSearch = ui.input("Search songs or artists").apply {
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -152,7 +153,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                 override fun afterTextChanged(s: Editable?) {}
             })
         }
-        bandCard = ui.card(ui.heading("On the band"), ui.muted("Music currently on your band."), DesyncChip(act, ui, setOf(BandSection.MUSIC, BandSection.PLAYLISTS)).view, refresh, bandSearch, bandList)
+        bandCard = ui.card(ui.heading("On the band"), ui.muted("Music currently on your band."), DesyncChip(act, ui, setOf(BandSection.MUSIC, BandSection.PLAYLISTS)).view, refresh, bandSearch, bandList, fullRead)
         pageContainer.addView(bandCard)
         playlistList = ui.column()
         playlistCard = ui.card(ui.heading("Playlists"), ui.muted("Manage playlists and their songs. Cached on this phone; refresh to check the band."), DesyncChip(act, ui, setOf(BandSection.PLAYLISTS)).view, playlistList)
@@ -236,6 +237,9 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         playlistCard.visibility = if (which == 2) View.VISIBLE else View.GONE
         libraryActions.visibility = if (which == 0 && selectedTracks.isNotEmpty()) View.VISIBLE else View.GONE
         bandActions.visibility = if (which == 1 && selectedBandSlots.isNotEmpty()) View.VISIBLE else View.GONE
+        // Opening "On the band" with no listing, or one in doubt (stale or flagged), reads the band's scan by itself; a confirmed listing is shown as is.
+        if (which == 1 && !working && MusicBandCache.refreshOnOpen(bandSlots?.let { MusicBandCache.Snapshot(it, bandAt, bandStale) },
+                DesyncStore.isFlagged(act.applicationContext, BandSection.MUSIC), autoTried)) refreshBand(quiet = true)
         nav.removeAllViews()
         val row = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; background = ui.rounded(0xFF292929.toInt(), 24) }
         listOf("Music library", "On the band", "Playlists").forEachIndexed { i, title ->
@@ -420,10 +424,10 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         when {
             e is MusicBand.ListingChanged -> DesyncStore.flag(ctx, BandSection.MUSIC, e.message ?: "a slot is not as listed")
             e is PlaylistChanged -> DesyncStore.flag(ctx, BandSection.PLAYLISTS, e.message ?: "a playlist is not as read")
-            any && e is BandFiles.BandException && e !is LinkException && e !is BandFiles.WriteNotStarted -> DesyncStore.flag(ctx, BandSection.MUSIC, "a band operation stopped part-way: ${e.message}")
+            any && e is BandFiles.BandException && e !is LinkException && e !is BandFiles.WriteNotStarted && e !is MusicMessages.UserError -> DesyncStore.flag(ctx, BandSection.MUSIC, "a band operation stopped part-way: ${e.message}")
         }
     }
-    private class PlaylistChanged(message: String) : BandFiles.BandException(message)
+    private class PlaylistChanged(message: String) : MusicMessages.UserError(message)
 
     private fun renderBand() {
         syncCaches()
@@ -442,9 +446,9 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         }
         updateActions()
         val slots = bandSlots
-        if (slots == null) { bandList.addView(ui.muted("Refresh to see the songs on the band.")); return }
+        if (slots == null) { bandList.addView(ui.muted(if (working) "Reading the songs on the band…" else "Refresh to see the songs on the band.")); return }
         val readTime = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(bandAt))
-        bandList.addView(ui.muted("Last read $readTime" + if (bandStale) " · Songs may have changed. Refresh before selecting." else ""))
+        bandList.addView(ui.muted("Last read $readTime" + if (bandStale) " · Songs may have changed; the band is checked again before any change." else ""))
         val query = bandSearch.text.toString().trim().lowercase(Locale.ROOT)
         val allSongs = slots.filter { it.state == MusicBand.State.TRACK && it.track != null }
         val songs = allSongs.filter { it.track!!.title.lowercase(Locale.ROOT).contains(query) || it.track.artist.lowercase(Locale.ROOT).contains(query) }
@@ -465,7 +469,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
           if (chosenBandArtist == null) bandList.addView(artistHeading(group))
           tracks.forEach { s ->
             val t = s.track!!; val artist = t.artist.ifBlank { "Unknown artist" }
-            bandList.addView(songRow(t.title, "$artist · ${MusicBand.clock(t.durationMs)} · ${BandSpace.size(s.fileBytes)}", s.slot in selectedBandSlots) {
+            bandList.addView(songRow(t.title, "$artist · ${MusicBand.clock(t.durationMs)}" + (if (s.fileBytes > 0) " · ${BandSpace.size(s.fileBytes)}" else ""), s.slot in selectedBandSlots) {
                 if (!selectedBandSlots.add(s.slot)) selectedBandSlots.remove(s.slot)
                 updateActions(); s.slot in selectedBandSlots
             })
@@ -524,49 +528,58 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         runWork("Reading playlists…", onSuccess = { loadedPlaylists = loaded; MusicPlaylistCache.save(act.applicationContext, loaded); removedPlaylistSlots.clear(); renderPlaylists() }, onFinish = { renderPlaylists() }) {
             loaded = BandLink.use(act.applicationContext, timeoutMs = 60_000L, who = "Read playlists") { playlists(it) }
             DesyncStore.clear(act.applicationContext, BandSection.PLAYLISTS)
-            "Read ${loaded.size} playlists."
+            if (loaded.size == 1) "Read 1 playlist." else "Read ${loaded.size} playlists."
         }
     }
 
     private fun savePlaylistChanges(original: MusicPlaylists.ListEntry) {
-        if (removedPlaylistSlots.isEmpty()) { ui.setStatus(status, "No playlist changes to save."); return }
+        if (removedPlaylistSlots.isEmpty()) { ui.toast("No playlist changes to save."); return }
         val removed = removedPlaylistSlots.toSet()
         runWork("Saving playlist…", onSuccess = { loadedPlaylists = MusicPlaylistCache.load(act.applicationContext); removedPlaylistSlots.clear(); renderPlaylists() }) {
             BandLink.use(act.applicationContext, timeoutMs = 60_000L, who = "Save playlist") { files ->
                 val latest = playlists(files, 0, 30)
                 if (latest.firstOrNull { it.name == original.name } != original)
-                    throw PlaylistChanged("The playlist changed on the band. Refresh playlists before saving.")
+                    throw PlaylistChanged("The playlist changed on the band. Refresh playlists, then save again.")
                 writePlaylists(files, latest.map { if (it.name == original.name) it.copy(songs = it.songs.filterNot { song -> song.slot in removed }) else it }, 30)
             }
-            "Saved ${original.name}. Refresh playlists to see it."
+            "Saved ${original.name}."
         }
     }
 
+    /** Reads one song's first 4,096 bytes on the band and returns its playlist fingerprint, or null when the slot holds no song. For a song whose
+     * fingerprint the band index did not carry. A prefix read leaves the export open, hence the pause before the next session. */
+    private fun readFingerprint(slot: Int, index: Int, count: Int): Pair<MusicBand.Slot, MusicPlaylists.Entry>? =
+        BandLink.use(act.applicationContext, timeoutMs = 3 * 60_000L, who = "Playlist song") { files ->
+            BandLink.reportProgress(index * 100 / count)
+            val got = files.readPrefix(MusicTransfer.path(slot), 4096) ?: return@use null
+            if (got.second > 4096) Thread.sleep(2300)
+            BandLink.reportProgress((index + 1) * 100 / count)
+            val parsed = MusicBand.parse(slot, got.first, got.second)
+            if (parsed.state != MusicBand.State.TRACK) null else parsed to MusicPlaylists.fingerprint(slot, got.first)
+        }
+
     private fun editPlaylist(list: MusicPlaylists.ListEntry) {
-        if (bandSlots == null || bandStale) { ui.setStatus(status, "Refresh the band songs before editing a playlist.", true); return }
         var matched = emptyList<Int>()
-        runWork("Checking playlist songs…", afterBand = true, onSuccess = {
+        runWork("Opening the playlist…", afterBand = true, onSuccess = {
             selectedBandSlots.clear(); selectedBandSlots.addAll(matched); editingPlaylist = list.name
-            renderBand(); selectPage(1); ui.setStatus(status, "Adjust the selection, then save ${list.name}. ${list.songs.size - matched.size} missing or changed songs were not selected.")
+            renderBand(); selectPage(1)
+            val missing = list.songs.size - matched.size
+            ui.toast("Adjust the selection, then save ${list.name}." + when (missing) { 0 -> ""; 1 -> " 1 song is no longer on the band."; else -> " $missing songs are no longer on the band." })
         }) {
             val kept = list.songs.filterNot { it.slot in removedPlaylistSlots }
-            val trusted = listFresh()
+            // The confirmed listing (or a fresh scan) carries each song's fingerprint, so no song is read here; the band checks every member
+            // again before playing it (watch/music_app.c, NOTE_PLAYLIST).
+            val band = listing().first
             matched = kept.withIndex().mapNotNull { (i, entry) ->
-                // A listing read minutes ago in this app carries each song's fingerprint (taken from the block its header read already received), so no band
-                // session is needed to pre-select the members; the band checks every member again before playing it. Anything else is read from the band.
-                val listed = if (trusted) bandSlots?.firstOrNull { it.slot == entry.slot } else null
-                if (listed != null && (listed.state != MusicBand.State.TRACK || listed.fingerprint != null))
-                    return@mapNotNull if (listed.fingerprint == entry) entry.slot else null
-                if (trusted && bandSlots?.any { it.slot == entry.slot } == false) return@mapNotNull null      // beyond the listed slots: no such song
-                BandLink.use(act.applicationContext, timeoutMs = 3 * 60_000L, who = "Check playlist song") { files ->
-                    BandLink.reportProgress(i * 100 / kept.size)
-                    val got = files.readPrefix(MusicTransfer.path(entry.slot), 4096)
-                    if (got != null && got.second > 4096) Thread.sleep(2300)
-                    BandLink.reportProgress((i + 1) * 100 / kept.size)
-                    if (got != null && MusicPlaylists.fingerprint(entry.slot, got.first) == entry) entry.slot else null
+                val listed = band.firstOrNull { it.slot == entry.slot }
+                when {
+                    listed == null || listed.state != MusicBand.State.TRACK -> null
+                    listed.fingerprint != null -> entry.slot.takeIf { listed.fingerprint == entry }
+                    else -> entry.slot.takeIf { readFingerprint(entry.slot, i, kept.size)?.second == entry }
                 }
             }
-            "Checked ${list.songs.size} playlist songs."
+            log("edit playlist ${list.name}: ${matched.size} of ${list.songs.size} members match the band")
+            Quiet
         }
     }
 
@@ -575,7 +588,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
             .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ ->
                 runWork("Deleting playlist…", onSuccess = { loadedPlaylists = MusicPlaylistCache.load(act.applicationContext); renderPlaylists() }) {
                     BandLink.use(act.applicationContext, timeoutMs = 60_000L, who = "Delete playlist") { files -> writePlaylists(files, playlists(files, 0, 30).filterNot { it.name == name }, 30) }
-                    "Deleted $name. Refresh playlists."
+                    "Deleted $name."
                 }
             }.show()
     }
@@ -596,11 +609,13 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         val data = files.read(MusicPlaylists.PATH, MusicPlaylists.MAX_BYTES, BandLink.rangeCallback(from, to))
             ?: run {
                 MusicPlaylistCache.clear(act.applicationContext)
-                throw BandFiles.BandException("Cannot read playlists. Use Initialize playlists to create or reset the list; this may erase existing playlists.")
+                log("playlists: no file at ${MusicPlaylists.PATH}")
+                throw MusicMessages.UserError("Cannot read the playlists. Use Initialize playlists to reset them (this erases them).")
             }
         return try { MusicPlaylists.decode(data) } catch (e: Exception) {
             MusicPlaylistCache.clear(act.applicationContext)
-            throw BandFiles.BandException("Playlists could not be read (${e.message}). Use Initialize playlists to reset them; this erases existing playlists.")
+            log("playlists: decode failed: ${e.message}")
+            throw MusicMessages.UserError("Cannot read the playlists. Use Initialize playlists to reset them (this erases them).")
         }
     }
 
@@ -620,45 +635,81 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         if (after != before) writePlaylists(files, after, mid, to) else BandLink.reportProgress(to)
     }
 
-    /** True when the band listing on screen was read by this app minutes ago and nothing here has changed the band since: its fingerprints may stand in for a per-song read. */
-    private fun listFresh() = bandSlots != null && !bandStale && !DesyncStore.isFlagged(act.applicationContext, BandSection.MUSIC) && System.currentTimeMillis() - bandAt in 0..LIST_TRUST_MS
+    /**
+     * Worker thread. Asks the band to scan its slots, waits for that scan ([MusicIndexFetch]) and makes it the "On the band" listing: the band's
+     * own scan after this request is as current as a full read, so it also clears the Music desync flag and confirms the listing. Commands call
+     * it through [listing] only when the stored listing is not confirmed, and once after a check on the band failed. Throws a [MusicMessages.UserError] when the band does not answer in time.
+     */
+    private fun refreshFromIndex(cancelled: () -> Boolean = { false }): MusicIndex.Snapshot {
+        act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing) ui.setStatus(status, BandPrepare.TEXT) }
+        val snap = MusicIndexFetch.require(act.applicationContext, cancelled)
+        val list = MusicIndex.toSlots(snap)
+        setBand(list)
+        DesyncStore.clear(act.applicationContext, BandSection.MUSIC)
+        log("listing from the fresh index: ${list.count { it.state == MusicBand.State.TRACK }} songs, ${list.size} slots up to the last file")
+        act.runOnUiThread {
+            if (act.isDestroyed || act.isFinishing) return@runOnUiThread
+            selectedBandSlots.retainAll(list.filter { it.state == MusicBand.State.TRACK }.map { it.slot }.toSet())
+            renderBand(); render()
+        }
+        return snap
+    }
+
+    /**
+     * Worker thread. The listing a command plans from, and whether it was read from the band for this command: the stored one while it is
+     * confirmed ([MusicBandCache.confirmed]: no time limit), else one fresh band scan ([refreshFromIndex]). Every write still checks its slots
+     * on the band in its own session.
+     */
+    private fun listing(cancelled: () -> Boolean = { false }): Pair<List<MusicBand.Slot>, Boolean> {
+        val ctx = act.applicationContext
+        val cached = MusicBandCache.load(ctx)
+        if (MusicBandCache.confirmed(cached, DesyncStore.isFlagged(ctx, BandSection.MUSIC))) {
+            log("using the confirmed band listing from ${cached!!.at}: ${cached.slots.count { it.state == MusicBand.State.TRACK }} songs")
+            return cached.slots to false
+        }
+        return MusicIndex.toSlots(refreshFromIndex(cancelled)) to true
+    }
 
     private fun namePlaylist(existingName: String? = null) {
         if (selectedBandSlots.isEmpty()) return
-        if (bandStale) { ui.setStatus(status, "Refresh the band songs before saving a playlist.", true); return }
         val input = ui.input("Playlist name"); if (existingName != null) input.setText(existingName)
         AlertDialog.Builder(act).setTitle(if (existingName == null) "Create playlist" else "Replace playlist songs")
             .setView(input).setNegativeButton("Cancel", null).setPositiveButton("Save to band") { _, _ ->
                 val name = input.text.toString().trim()
                 val selected = selectedBandSlots.toList()
+                val shown = bandSlots?.associateBy { it.slot }.orEmpty()      // what the user selected from
                 runWork("Saving playlist…", afterBand = true) {
-                    // A listing read minutes ago here has each song's fingerprint already; the band checks it again before playing a member. Otherwise read fresh
-                    // headers and prefixes in separate sessions: a prefix read leaves the export open.
-                    val trusted = listFresh()
-                    val entries = selected.withIndex().map { (i, n) ->
-                        val listed = if (trusted) bandSlots?.firstOrNull { it.slot == n }?.takeIf { it.state == MusicBand.State.TRACK && it.track?.complete == true }?.fingerprint else null
-                        if (listed != null) return@map listed
-                        BandLink.use(act.applicationContext, timeoutMs = 3 * 60_000L, who = "Playlist song") { files ->
-                            BandLink.reportProgress(i * 100 / selected.size)
-                            val got = files.readPrefix(MusicTransfer.path(n), 4096) ?: throw MusicBand.ListingChanged("Song in slot ${n + 1} is no longer available. Refresh the band list.")
-                            val parsed = MusicBand.parse(n, got.first, got.second)
-                            val original = bandSlots?.firstOrNull { it.slot == n }
-                            if (parsed.state != MusicBand.State.TRACK || parsed.track?.complete != true || original?.track == null ||
-                                original.fileBytes != parsed.fileBytes || original.track.title != parsed.track.title || original.track.artist != parsed.track.artist || original.track.frames != parsed.track.frames || original.track.codec != parsed.track.codec)
-                                throw MusicBand.ListingChanged("Song in slot ${n + 1} changed or is not playable. Refresh the band list.")
-                            if (got.second > 4096) Thread.sleep(2300)
-                            BandLink.reportProgress((i + 1) * 100 / selected.size)
-                            MusicPlaylists.fingerprint(n, got.first)
+                    // The confirmed listing (or a fresh scan) has each song's fingerprint; the band checks every member again before playing it.
+                    // A song the listing carries no fingerprint for is read from the band, and a mismatch there reads the band's scan once.
+                    val (listed, fresh) = listing()
+                    val band = listed.associateBy { it.slot }
+                    val entries = try { selected.withIndex().map { (i, n) ->
+                        val now = band[n]
+                        if (now == null || shown[n]?.let { MusicBand.stillListed(now, it) } == false) {
+                            log("playlist $name: slot ${n + 1} changed since it was selected")
+                            throw MusicBand.ListingChanged("Song in slot ${n + 1} changed since it was selected.")
                         }
+                        now.fingerprint?.takeIf { now.state == MusicBand.State.TRACK } ?: run {
+                            val (live, fp) = readFingerprint(n, i, selected.size) ?: throw MusicBand.ListingChanged("Slot ${n + 1} holds no song.")
+                            if (!MusicBand.stillListed(now, live)) throw MusicBand.ListingChanged("Song in slot ${n + 1} changed.")
+                            fp
+                        }
+                    } } catch (e: MusicBand.ListingChanged) {
+                        // The selection was made from a list that is not what the band holds: nothing was written; show the band's list again.
+                        log("playlist $name: ${e.message}")
+                        if (fresh) throw e
+                        bandStale = true; saveBand()
+                        return@runWork failedChange(MusicMessages.CHANGED, rescan = true)
                     }
                     BandLink.use(act.applicationContext, timeoutMs = 60_000L, who = "Save playlist") { files ->
                         val old = playlists(files, 0, 30)
-                        if (existingName == null && old.any { it.name.equals(name, true) }) throw BandFiles.BandException("A playlist with that name already exists.")
+                        if (existingName == null && old.any { it.name.equals(name, true) }) throw MusicMessages.UserError("A playlist with that name already exists.")
                         val updated = old.filterNot { it.name.equals(existingName, true) } + MusicPlaylists.ListEntry(name, entries)
                         writePlaylists(files, updated, 30)
                     }
                     act.runOnUiThread { selectedBandSlots.clear(); editingPlaylist = null; loadedPlaylists = MusicPlaylistCache.load(act.applicationContext); renderPlaylists() }
-                    "Saved playlist $name with ${entries.size} songs."
+                    log("playlist $name saved with slots ${selected.map { it + 1 }}")
+                    "Saved playlist $name."
                 }
             }.show()
     }
@@ -666,35 +717,60 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     private fun removeBandSelected() {
         val selected = selectedBandSlots.toList()
         if (selected.isEmpty()) return
-        if (bandStale) { ui.setStatus(status, "Refresh the band songs before removing them.", true); return }
-        val originals = bandSlots?.associateBy { it.slot } ?: return
-        AlertDialog.Builder(act).setTitle("Remove from band?").setMessage("Remove ${selected.size} songs from the band? Phone copies stay in the library. Playlist references to removed songs are also removed.")
+        val shown = bandSlots?.associateBy { it.slot }.orEmpty()      // what the user selected from
+        AlertDialog.Builder(act).setTitle("Remove from band?").setMessage("Remove ${if (selected.size == 1) "1 song" else "${selected.size} songs"} from the band? Phone copies stay in the library. Playlist references to removed songs are also removed.")
             .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
-                runWork("Removing band songs…", afterBand = true) {
-                    var count = 0
+                runWork("Removing…", afterBand = true) {
+                    var count = 0; var wrote = false; var fresh = false
                     try {
-                        // One session for all songs, each handled in the order: its playlist references go, its header is read and compared with the listing
-                        // (a changed song is left alone), then the 8-byte marker is written and read back. The check sits right before the overwrite.
+                        // The confirmed listing (or a fresh scan when it is in doubt): a selected song that is no longer the one the user saw stops
+                        // everything before any write. MusicBand.clear then re-reads each slot's header in the session and refuses a changed song.
+                        val originals = listing().also { fresh = it.second }.first.associateBy { it.slot }
+                        for (n in selected) {
+                            val now = originals[n]
+                            if (now == null || shown[n]?.let { MusicBand.stillListed(now, it) } == false) {
+                                log("remove: slot ${n + 1} changed since it was selected")
+                                throw MusicBand.ListingChanged("Song in slot ${n + 1} changed since it was selected.")
+                            }
+                        }
+                        wrote = true
+                        bandStale = true; saveBand()   // confirmed again below once every clear is verified and patched into the cached list
+                        // Read the catalog before mutation, then check the slot immediately before clearing it.
+                        // A changed song must never cause playlist side effects. A verified clear can be followed by a failed catalog update; report that separately.
                         BandLink.use(act.applicationContext, timeoutMs = (selected.size * 45_000L).coerceIn(60_000L, 60 * 60_000L), who = "Remove band songs") { files ->
                             for ((i, n) in selected.withIndex()) {
                                 fun at(part: Int) = (i * 2 + part) * 100 / (selected.size * 2)
+                                act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing) ui.setStatus(status, "Removing ${i + 1} of ${selected.size}…") }
                                 BandLink.reportProgress(at(0))
-                                invalidateSlot(files, n, at(0), at(1))
+                                val catalog = playlists(files, at(0), at(1))
                                 MusicBand.clear(files, n) { current ->
-                                    val original = originals[n]
-                                    val a = current.track; val b = original?.track
-                                    if (current.state != MusicBand.State.TRACK || a == null || b == null || current.fileBytes != original.fileBytes ||
-                                        a.title != b.title || a.artist != b.artist || a.codec != b.codec || a.frames != b.frames || a.complete != b.complete)
-                                        throw MusicBand.ListingChanged("Song in slot ${n + 1} changed. Refresh the band list.")
+                                    if (!MusicBand.stillListed(originals[n], current)) throw MusicBand.ListingChanged("Song in slot ${n + 1} changed.")
+                                }
+                                count++  // tombstone verified, even if playlist cleanup fails
+                                log("remove: slot ${n + 1} cleared (${originals[n]?.track?.title})")
+                                bandSlots?.let { cur -> bandSlots = MusicBand.withSlotAt(cur, MusicBand.clearedSlot(n)); saveBand() }
+                                act.runOnUiThread { selectedBandSlots.remove(n) }
+                                val after = catalog.map { it.copy(songs = it.songs.filterNot { entry -> entry.slot == n }) }
+                                if (after != catalog) try {
+                                    // Re-read before writing: don't replace a concurrently changed catalog.
+                                    if (playlists(files, at(1), at(1)) != catalog) throw PlaylistChanged("Playlists changed on the band. Refresh playlists.")
+                                    writePlaylists(files, after, at(1), at(2))
+                                } catch (e: Exception) {
+                                    DesyncStore.flag(act.applicationContext, BandSection.PLAYLISTS, "Song cleared; playlist cleanup incomplete: ${e.message}")
+                                    throw e
                                 }
                                 BandLink.reportProgress(at(2))
-                                count++
-                                act.runOnUiThread { selectedBandSlots.remove(n) }
                             }
                         }
-                        bandStale = true; saveBand()
-                        "Removed $count songs from the band. Refresh the list."
-                    } catch (e: Exception) { bandStale = true; saveBand(); noteDesync(e, any = true); "Removed $count of ${selected.size}; ${e.message}. Refresh the band list." }
+                        bandStale = false; saveBand()
+                        runCatching { MusicTransfer.requestRefresh(act.applicationContext) }.onFailure { log("remove: band refresh request failed: ${it.message}") }
+                        MusicMessages.removeResult(count, selected.size)
+                    } catch (e: Exception) {
+                        log("remove failed after $count cleared: " + android.util.Log.getStackTraceString(e))
+                        if (wrote) { bandStale = true; saveBand(); noteDesync(e, any = true) } else noteDesync(e)
+                        // A changed song found before any write, in a cached listing: show the band's list again (one scan); a scan read for this command is current already.
+                        failedChange(MusicMessages.removeResult(count, selected.size, e), e !is LinkException && (wrote || (e is MusicBand.ListingChanged && !fresh)))
+                    }
                 }
             }.show()
     }
@@ -704,13 +780,35 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         BandLink.use(act.applicationContext, timeoutMs = 3 * 60_000L, who = "Music slots") { files -> work(files) }
     }
 
-    private fun refreshBand() {
-        runWork("Reading the band's music slots…", afterBand = true) {
-            val list = MusicBand.list(bandSessions(), onSlot = { n -> BandLink.reportProgress(n * 100 / MusicTransfer.SLOTS); act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing) ui.setStatus(status, "Reading the band's music slots… $n") } })
+    /** The failure of a command that may have changed the band: the toast now, then (when [rescan]) a best-effort new listing from the band's scan,
+     * so the screen and the "on the band" marks show what the band holds. */
+    private fun failedChange(text: String, rescan: Boolean): Any {
+        if (!rescan) return Failed(text)
+        act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing) ui.toast(text, true) }
+        runCatching { refreshFromIndex() }.onFailure { log("listing after a failure: ${it.message}") }
+        return Quiet
+    }
+
+    /** "On the band" from the band's fresh scan; [quiet]: no toast on success (the automatic refresh when the page opens). */
+    private fun refreshBand(quiet: Boolean = false) {
+        if (quiet) autoTried = true
+        runWork(BandPrepare.TEXT, afterBand = true) {
+            val list = MusicIndex.toSlots(refreshFromIndex())
+            val songs = list.count { it.state == MusicBand.State.TRACK }
+            if (quiet) Quiet else if (songs == 1) "1 song on the band." else "$songs songs on the band."
+        }
+    }
+
+    /** Diagnostic: the phone reads every slot header itself (slow, about a minute; works without the band's Music engine). */
+    private fun fullSlotRead() {
+        runWork("Reading every slot…", afterBand = true) {
+            val list = MusicBand.list(bandSessions(), onSlot = { n -> BandLink.reportProgress(n * 100 / MusicTransfer.SLOTS); act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing) ui.setStatus(status, "Reading every slot… $n") } })
             setBand(list)
             DesyncStore.clear(act.applicationContext, BandSection.MUSIC)      // a full read of every slot has replaced the copy
             act.runOnUiThread { selectedBandSlots.clear(); editingPlaylist = null }
-            "Read ${list.count { it.state == MusicBand.State.TRACK }} songs from the band."
+            val songs = list.count { it.state == MusicBand.State.TRACK }
+            log("full slot read: $songs songs in ${list.size} slots")
+            if (songs == 1) "1 song on the band." else "$songs songs on the band."
         }
     }
 
@@ -820,9 +918,9 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         tracks.filter { chosenArtist == null || it.artist.ifBlank { "Unknown artist" } == chosenArtist }.groupBy { it.artist.ifBlank { "Unknown artist" } }.forEach { (artist, songs) ->
             if (chosenArtist == null) results.addView(artistHeading(artist))
             songs.forEach { track ->
+                // The same rule as the send's duplicate check (MusicDuplicates), against the last listing while it is not in doubt.
                 val onBand = !bandStale && !DesyncStore.isFlagged(act.applicationContext, BandSection.MUSIC) && runCatching {
-                    val fp = MusicPlaylists.fingerprint(0, filePrefix(track.file))
-                    bandSlots?.any { slot -> slot.state == MusicBand.State.TRACK && slot.track?.complete == true && slot.fileBytes == track.file.length() && slot.fingerprint?.let { it.hash1 == fp.hash1 && it.hash2 == fp.hash2 } == true } == true
+                    bandSlots?.let { MusicDuplicates.slotOf(it, MusicDuplicates.key(filePrefix(track.file), track.file.length())) } != null
                 }.getOrDefault(false)
                 results.addView(songRow(track.title, "$artist · ${track.codec.label} · ${BandSpace.size(track.bytes)}", track.id in selectedTracks, track, onBand) {
                     if (!selectedTracks.add(track.id)) selectedTracks.remove(track.id)
@@ -844,8 +942,8 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                 var count = 0
                 try {
                     for (track in tracks) { library.remove(track); selectedTracks.remove(track.id); count++ }
-                    ui.setStatus(status, "Removed $count songs from the phone.")
-                } catch (e: Exception) { ui.setStatus(status, "Removed $count of ${tracks.size}; ${e.message}", true) }
+                    ui.toast(if (count == 1) "Removed 1 song from the phone." else "Removed $count songs from the phone.")
+                } catch (e: Exception) { log("remove from phone failed: ${e.message}"); ui.toast("Removed $count of ${tracks.size} songs from the phone. Try again.", true) }
                 render()
             }.show()
     }
@@ -1000,56 +1098,127 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     private fun confirmQueue(tracks: List<MusicTrack>) {
         if (working) return
         val value = PairedDevices.normalize(preferences.getString("headphone_address", "") ?: "")
-        if (value == null) { ui.setStatus(status, "Choose your earphones before sending.", true); return }
+        if (value == null) { ui.toast("Choose your earphones before sending.", true); return }
         if (Build.VERSION.SDK_INT >= 31 && act.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            act.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2); ui.setStatus(status, "Allow nearby devices, then send again."); return
+            act.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2); ui.toast("Allow Nearby devices, then send again."); return
         }
-        AlertDialog.Builder(act).setTitle("Send ${tracks.size} songs?")
-            .setMessage("The band's latest free-space reading is checked first, and nothing is sent if the selection does not fit. Songs are sent one after another to free slots. A failure stops the queue; unsent songs stay selected.")
+        AlertDialog.Builder(act).setTitle(if (tracks.size == 1) "Send 1 song?" else "Send ${tracks.size} songs?")
+            .setMessage("The band is checked first: songs it already holds are skipped, and nothing is sent if the rest does not fit. Songs are sent one after another. A failure stops the queue; unsent songs stay selected.")
             .setNegativeButton("Cancel", null).setPositiveButton("Send") { _, _ ->
                 stopQueue.set(false); sendingQueue = true; preview.stop()
                 setQueueControlsEnabled(false)
-                runWork("Checking band space…", afterBand = true, onFinish = {
+                runWork("Sending…", afterBand = true, onFinish = {
                     sendingQueue = false; setQueueControlsEnabled(true); renderPlaylists()
                 }) {
-                    var done = 0
-                    try {
-                        val free = BandLink.use(act.applicationContext, timeoutMs = 60_000L, who = "Music space") { files ->
-                            val space = BandSpace.parse(files.read(BandSpace.PATH, BandSpace.MAX))
-                            if (space != null) BandStorageStore.saveSpace(act.applicationContext, space, System.currentTimeMillis())
-                            when (space?.part) { 0 -> space.nand?.free; 1 -> space.user?.free; else -> null }
-                                ?: throw BandFiles.WriteNotStarted("No valid storage reading on the band yet. Open Music on the band, wait a minute, then try again (or use Storage > Read total only).")
+                    val ctx = act.applicationContext
+                    var done = 0; var skipped = 0; var queued = tracks.size; var wrote = false
+                    var unverified = 0                       // songs written in the open session whose band check has not come back
+                    val verified = HashSet<String>()         // track ids the band confirmed
+                    var planned = emptyList<MusicTrack>()   // the last pass's songs to send (duplicates already left out and counted)
+                    /** One planning and transfer pass over [pending] against [band] (slot i at index i). */
+                    fun attempt(band: List<MusicBand.Slot>, pending: List<MusicTrack>): String {
+                        val keys = pending.associateWith { MusicDuplicates.key(filePrefix(it.file), it.file.length()) }
+                        val split = MusicDuplicates.split(pending, { keys.getValue(it) }, band)
+                        skipped += split.onBand.size + split.repeated.size
+                        split.onBand.forEach { (t, slot) -> log("send: '${t.title}' is already on the band in slot ${slot + 1}; skipped") }
+                        split.repeated.forEach { t -> log("send: '${t.title}' is in the queue more than once; sent once") }
+                        if (split.onBand.isNotEmpty() || split.repeated.isNotEmpty()) act.runOnUiThread { (split.onBand.map { it.first } + split.repeated).forEach { selectedTracks.remove(it.id) }; render() }
+                        val queue = split.send; queued = done + queue.size; planned = queue
+                        if (queue.isEmpty()) return MusicMessages.sendResult(done, queued, skipped, false)
+                        val plan = MusicBandCache.plan(band, queue.size) ?: run {
+                            log("send: ${queue.size} songs, free slots: ${band.count { it.state == MusicBand.State.EMPTY && it.fileBytes == MusicBand.TOMBSTONE.size.toLong() }} cleared, " +
+                                "${band.count { it.state == MusicBand.State.EMPTY && it.fileBytes == 0L } + MusicTransfer.SLOTS - band.size} without a file")
+                            throw MusicMessages.UserError(MusicMessages.NO_SLOTS)
                         }
+                        log("send plan: slots ${plan.slots.map { it + 1 }}, exact markers ${plan.exact.map { it + 1 }}")
                         if (stopQueue.get()) throw java.util.concurrent.CancellationException()
-                        val required = tracks.sumOf { it.file.length() } + MusicTransfer.RESERVE_BYTES + MusicTransfer.ADDRESS_BYTES
-                        if (free < required) throw BandFiles.WriteNotStarted("Not enough space for the selection according to the band's latest reading (it can be a few minutes old): ${BandSpace.size(free)} free; ${BandSpace.size(required)} required including reserve. Remove songs from the selection or free space on the band.")
-                        // One listing for the whole queue. After each song the list is updated from the file just sent (it was read back byte for byte), and the
-                        // destination is checked on the band right before it is written ([MusicTransfer.send] expectEmpty), so the next song needs no new listing.
-                        val read = MusicBand.list(bandSessions(), onSlot = { _ -> if (stopQueue.get()) throw java.util.concurrent.CancellationException() })
-                        bandAt = System.currentTimeMillis()
-                        var list = read
-                        bandSlots = list; bandStale = false; saveBand()
-                        val totalBytes = tracks.sumOf { it.file.length() }
-                        if (totalBytes <= 0L) throw BandFiles.WriteNotStarted("The selected music files are empty.")
+                        // 2. Space, from the band's own storage reading (it can be a few minutes old).
+                        val free = BandLink.use(ctx, timeoutMs = 60_000L, who = "Music space") { files ->
+                            val space = BandSpace.parse(files.read(BandSpace.PATH, BandSpace.MAX))
+                            if (space != null) BandStorageStore.saveSpace(ctx, space, System.currentTimeMillis())
+                            when (space?.part) { 0 -> space.nand?.free; 1 -> space.user?.free; else -> null }
+                        } ?: run { log("send: no valid storage reading on the band"); throw MusicMessages.UserError(MusicMessages.NO_STORAGE_READING) }
+                        if (stopQueue.get()) throw java.util.concurrent.CancellationException()
+                        val totalBytes = queue.sumOf { it.file.length() }
+                        val required = totalBytes + MusicTransfer.RESERVE_BYTES + MusicTransfer.ADDRESS_BYTES
+                        if (free < required) { log("send: $free B free, $required B required including reserve"); throw MusicMessages.UserError(MusicMessages.NO_SPACE) }
+                        if (totalBytes <= 0L) throw MusicMessages.UserError("The selected music files are empty.")
+                        // 3. The transfer. The listing stays marked changed while songs are being written; each written song is patched into it from the
+                        // file just sent, and the mark goes once every song is verified, so a queue that ends normally leaves an exact, confirmed listing.
+                        var list = band
+                        wrote = true
+                        bandStale = true; saveBand()
                         var completedBytes = 0L
-                        for ((i, track) in tracks.withIndex()) {
-                            if (stopQueue.get()) break
-                            val dest = MusicBand.firstFree(list) ?: throw BandFiles.WriteNotStarted("All music slots are in use.")
-                            val base = (completedBytes * 100 / totalBytes).toInt()
-                            MusicTransfer.send(act.applicationContext, track.file, dest, value, expectEmpty = true, checkSpace = false, before = { files -> invalidateSlot(files, dest, base, base) }) { percent ->
-                                BandLink.reportProgress(MusicTransfer.queuePercent(completedBytes, track.file.length(), totalBytes, percent))
-                                act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing && !stopQueue.get()) ui.setStatus(status, "Sending ${i + 1} of ${tracks.size}… $percent%") }
+                        // Hybrid check (docs/android.md "Music upload verification"): each write hashes its source and asks the band to hash the stored
+                        // slot while the next song uploads; at the end of a batch (or every MusicHashVerify.MAX_SLOTS songs) the band's results are
+                        // collected in the same session. A mismatch is a failure; no answer falls back to the full read-back. A song counts as sent
+                        // only once checked. A failed transfer escapes the session immediately. Never retry a partially written song.
+                        MusicTransfer.timing.reset()
+                        BandLink.use(ctx, timeoutMs = 60 * 60_000L, idleMs = 90_000L, who = "Music transfer") { files ->
+                            var batch = MusicHashVerify.Batch.create()
+                            var slowHinted = false
+                            val unchecked = LinkedHashMap<Int, MusicTrack>()
+                            fun settle() {
+                                if (batch.isEmpty) return
+                                act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing) ui.setStatus(status, "Checking the sent songs on the band…") }
+                                val r = MusicTransfer.settleBatch(files, batch, BandLink::activity, onNoAnswer = { if (!slowHinted) { slowHinted = true; act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing) ui.toast(MusicMessages.SLOW_CHECK) } } })
+                                for (slot in r.verified) unchecked[slot]?.let { t -> done++; verified += t.id; act.runOnUiThread { selectedTracks.remove(t.id) } }
+                                unchecked.clear(); batch = MusicHashVerify.Batch.create()
+                                r.failure()?.let { throw it }
+                                unverified = 0
                             }
-                            done++
-                            completedBytes += track.file.length()
-                            list = MusicBand.withSlot(list, MusicBand.sentSlot(dest, filePrefix(track.file), track.file.length()))
-                            bandSlots = list; bandStale = false; saveBand()
-                            act.runOnUiThread { selectedTracks.remove(track.id) }
+                            for ((i, track) in queue.withIndex()) {
+                                if (stopQueue.get()) break
+                                val dest = plan.slots[i]
+                                val base = (completedBytes * 100 / totalBytes).toInt()
+                                // Reads the destination again first (cleared marker or no file; the exact marker for a planned one) and throws
+                                // MusicBand.ListingChanged before writing anything to it when the listing was wrong.
+                                MusicTransfer.sendInSession(files, track.file, dest, value, before = { session -> invalidateSlot(session, dest, base, base) }, syncAddress = i == 0, requireTombstone = dest in plan.exact, hash = batch) { percent ->
+                                    BandLink.reportProgress(MusicTransfer.queuePercent(completedBytes, track.file.length(), totalBytes, percent))
+                                    act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing && !stopQueue.get()) ui.setStatus(status, "Sending ${i + 1} of ${queue.size}… $percent%") }
+                                }
+                                log("send: '${track.title}' written to slot ${dest + 1}")
+                                unchecked[dest] = track; unverified = unchecked.size
+                                completedBytes += track.file.length()
+                                list = MusicBand.withSlotAt(list, MusicBand.sentSlot(dest, filePrefix(track.file), track.file.length())); bandSlots = list; saveBand()
+                                if (batch.full) settle()
+                            }
+                            settle()
                         }
-                        bandSlots = list; bandStale = false; saveBand()      // [bandAt] is the time of the listing above; the new songs are verified by their read-back, not listed again
-                        if (stopQueue.get()) "Stopped. Sent and verified $done of ${tracks.size} songs." else "Sent and verified $done songs."
-                    } catch (_: java.util.concurrent.CancellationException) { "Stopped. Sent and verified $done of ${tracks.size} songs." }
-                    catch (e: Exception) { bandStale = true; saveBand(); noteDesync(e, any = true); "Sent $done of ${tracks.size}; ${e.message}" }
+                        // Every song written was verified (a failure would have left the session by an exception): the listing is exact again.
+                        bandStale = false; saveBand()
+                        runCatching { MusicTransfer.requestRefresh(ctx) }.onFailure { log("send: band refresh request failed: ${it.message}") }   // the band's own list
+                        log("send: verified $done of $queued. " + MusicTransfer.timing.summary())
+                        return MusicMessages.sendResult(done, queued, skipped, stopQueue.get())
+                    }
+                    try {
+                        // 1. The listing: the confirmed one (no band read; the transfer re-reads every destination), else the band's fresh scan.
+                        val (band, fresh) = listing { stopQueue.get() }
+                        try {
+                            attempt(band, tracks)
+                        } catch (e: MusicBand.ListingChanged) {
+                            // A destination was not as the cached listing said (nothing written to it, every earlier song verified): read the band's
+                            // scan once and plan the rest again. A scan read for this command, or a song still waiting for its check, stops instead.
+                            if (!MusicBandCache.retryAfter(e, fresh, unverified)) throw e
+                            log("send: ${e.message} Reading the band's scan once and planning the rest again.")
+                            act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing) ui.toast(MusicMessages.RECHECK) }
+                            // In doubt until the scan replaces it (refreshFromIndex clears both); a scan that fails leaves it so, with no second read.
+                            bandStale = true; saveBand(); noteDesync(e)
+                            wrote = false      // the scan holds everything written so far
+                            val again = MusicIndex.toSlots(refreshFromIndex { stopQueue.get() })
+                            attempt(again, planned.filterNot { it.id in verified })
+                        }
+                    } catch (e: java.util.concurrent.CancellationException) {
+                        log("send stopped before any write")
+                        MusicMessages.sendResult(done, queued, skipped, true)
+                    } catch (e: Exception) {
+                        log("send failed after $done verified: " + android.util.Log.getStackTraceString(e))
+                        if (wrote) { bandStale = true; saveBand(); noteDesync(e, any = true) } else noteDesync(e)
+                        if (done > 0) runCatching { MusicTransfer.requestRefresh(ctx) }
+                        // A destination found changed with every written song verified leaves an exact list apart from that slot, which is now
+                        // flagged (the next command reads the band's scan); anything else may have changed slots: show the band's list again.
+                        failedChange(MusicMessages.sendResult(done, queued, skipped, false, e), wrote && e !is LinkException && !(e is MusicBand.ListingChanged && unverified == 0))
+                    }
                 }
             }.show()
     }
@@ -1078,23 +1247,43 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         if (enabled) queueControlStates.clear()
     }
 
-    private fun runWork(message: String, afterBand: Boolean = false, onSuccess: (() -> Unit)? = null, onFinish: (() -> Unit)? = null, work: () -> String) {
+    /** A [runWork] result: a failure whose toast text is already summarized. */
+    private class Failed(val text: String)
+    /** A [runWork] result that shows nothing (the work already told the user, or ran on its own). */
+    private object Quiet
+
+    private fun log(msg: String) { try { android.util.Log.i("Music", msg) } catch (_: Throwable) { } }
+
+    /**
+     * Runs [work] on the worker. Its result is a toast: a String for success, [Failed] for a summarized failure, [Quiet] for none; a thrown exception
+     * becomes a short failure toast ([MusicMessages.failure]) and its full text goes to the log (tag `Music`). The status line under the cards
+     * shows only [message] and progress while the work runs.
+     */
+    private fun runWork(message: String, afterBand: Boolean = false, onSuccess: (() -> Unit)? = null, onFinish: (() -> Unit)? = null, work: () -> Any) {
         if (working) return
         working = true; ui.enable(add, false); ui.setStatus(status, message); render()
         if (sendingQueue) setQueueControlsEnabled(false)
         try {
             Execution.worker.execute {
                 val result = runCatching(work)
+                result.exceptionOrNull()?.let { log("$message failed: " + android.util.Log.getStackTraceString(it)) }
                 act.runOnUiThread {
                     if (act.isDestroyed || act.isFinishing) return@runOnUiThread
                     working = false; ui.enable(add, true); loadedPlaylists = MusicPlaylistCache.load(act.applicationContext); onFinish?.invoke()
-                    result.onSuccess { ui.setStatus(status, it) }.onFailure { noteDesync(it); ui.setStatus(status, it.message ?: "Music operation failed.", true) }
+                    ui.setStatus(status, "")
+                    result.onSuccess { r ->
+                        when (r) {
+                            is Failed -> ui.toast(r.text, true)
+                            is String -> ui.toast(r)
+                            else -> {}
+                        }
+                    }.onFailure { noteDesync(it); ui.toast(MusicMessages.failure(it), true) }
                     render(); if (afterBand) renderBand()
                     if (result.isSuccess) onSuccess?.invoke()
                 }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
-            working = false; ui.enable(add, true); loadedPlaylists = MusicPlaylistCache.load(act.applicationContext); onFinish?.invoke(); ui.setStatus(status, "Another task is running. Try again.", true); render()
+            working = false; ui.enable(add, true); loadedPlaylists = MusicPlaylistCache.load(act.applicationContext); onFinish?.invoke(); ui.setStatus(status, ""); ui.toast("Another task is running. Try again.", true); render()
         }
     }
 }

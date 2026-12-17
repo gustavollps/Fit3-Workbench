@@ -9,6 +9,7 @@
 
 #define MG_BYTES 12u
 #define MG_ACQUIRING_LIVE_MS 7000u      /* an "acquiring" record is a 2 s heartbeat: no new one for this long and the phone is gone */
+#define MG_UNAVAILABLE_LIVE_MS 30000u   /* legacy heartbeat interval boundary; a received failure is retained until recovery */
 #define MG_NOREPLY_MS 30000u            /* after a request on the band: this long with no record at all, then "No reply from phone" */
 #define MG_REQUEST_LIVE_MS 90000u       /* the request is forgotten after this */
 #define MG_FN static __attribute__((unused))

@@ -20,6 +20,7 @@ object BandLinkNotice {
         if (initialized) return
         val app = context.applicationContext
         BandLink.listeners.add { update(app) }
+        BandPrepare.listeners.add { update(app) }
         initialized = true
         update(app)
     }
@@ -29,15 +30,16 @@ object BandLinkNotice {
         runCatching {
             val manager = context.getSystemService(NotificationManager::class.java)
             val holder = BandLink.holder
-            if (holder == null) {
+            val steady = BandPrepare.shownFor(holder)
+            if (holder == null && steady == null) {
                 manager.cancel(ID)
                 return
             }
             if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
             manager.createNotificationChannel(NotificationChannel(CHANNEL, "Band operation progress", NotificationManager.IMPORTANCE_LOW))
             val intent = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            val percent = holder.progress
-            val text = holder.label + (percent?.let { " · $it%" } ?: "")
+            val percent = if (steady != null) null else holder?.progress
+            val text = steady ?: (holder!!.label + (percent?.let { " · $it%" } ?: ""))
             val notification = Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notification_band)
                 .setContentTitle("Band link in use")

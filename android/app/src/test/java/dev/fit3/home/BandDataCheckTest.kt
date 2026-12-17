@@ -51,6 +51,24 @@ class BandDataCheckTest {
     private val alpha = f3xFile("Alpha", seed = 1)
     private val beta = f3xFile("Beta", seed = 3)
 
+    @Test fun theMusicSongsCanComeFromTheBandsIndexWithoutReadingAnySlot() {
+        val caches = FakeCaches()
+        val band = MockBand()
+        val song = MusicBand.Slot(3, MusicBand.State.TRACK, MusicBand.Track("Index", "Artist", MusicCodec.SBC, 100, 1000, true), 8380)
+        val r = BandDataCheck(caches).run(listOf(BandSection.MUSIC), { work -> work(client(band)) }, pause = { }, music = { listOf(song) }).reports.single()
+        assertEquals(BandDataCheck.Verdict.OK, r.verdict)
+        assertEquals(listOf(song), caches.music!!.slots)
+        assertTrue("no slot was read: ${band.log}", band.log.isEmpty())
+    }
+
+    @Test fun aMusicIndexThatDoesNotArriveFailsTheSectionAndKeepsTheCopy() {
+        val caches = FakeCaches()
+        val r = BandDataCheck(caches).run(listOf(BandSection.MUSIC), { work -> work(client(MockBand())) }, pause = { },
+            music = { throw BandFiles.BandException("no fresh index") }).reports.single()
+        assertEquals(BandDataCheck.Verdict.FAILED, r.verdict)
+        assertNull(caches.music)
+    }
+
     @Test fun aHubTableThatDiffersIsReplacedByTheBandsAndReported() {
         val band = MockBand(mutableMapOf("/user/hub/a00.f3x" to alpha, "/user/hub/a01.f3x" to beta))
         val caches = FakeCaches().apply { apps = MutableList<BandInstall.Slot?>(16) { null }.also { it[0] = slotOf(alpha, "Alpha"); it[1] = BandInstall.Slot("Gamma", 99, "0".repeat(64)) } }

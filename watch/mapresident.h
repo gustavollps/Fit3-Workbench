@@ -17,12 +17,13 @@
 #include "mapalert.h"
 #include "mappos.h"
 #include "mapoffline.h"
+#include "maproute.h"
 
 #define MR_MAGIC 0x3152504du          /* "MPR1" */
-#define MR_ABI 1u
+#define MR_ABI 2u
 #define MR_SLOT_ADDR 0x200f6bf0u      /* RAM = flash - 0x0c2b8d1c (reset copy) */
 #define MR_SLOT_FLASH 0x2c3af90cu     /* must read 0 in the flashed image, or the worker is not used */
-#define MR_CODE_MAX 0x600u            /* the copied worker code (a build output, checked at attach); map_app.c refuses a larger slice */
+#define MR_CODE_MAX 0x1000u            /* the copied worker code (a build output, checked at attach); map_app.c refuses a larger slice */
 #define MR_STACK 4096u                /* the worker's RTOS stack (it calls the firmware's file functions) */
 #define MR_PRIORITY 10
 #define MR_PERIOD_MS 1000u            /* active feed: check once per second */
@@ -42,6 +43,8 @@ typedef struct {
     MaCfg cfg; MaState st;
     md_u32 feed, map_crc, need_crc, route_m, total16, speed, stride, off_t, pos_seq;
     MoTrack off; MoSteps steps;
+    md_u32 pos_last, overlay_seq, overlay_n; int overlay_scale;
+    md_u8 overlay_pts[4u * MR_MAX_POINTS]; /* own geometry: no pointers into MapApp */
     md_u32 buzz2, buzz2_at, wbuzz;     /* the pending second lap vibration; worker vibrations (diagnostic) */
     char path[20], mode[4], name[12];  /* the feed path, "r" and the thread name live here: the copied code holds no pointers */
     void *code, *thread; md_u32 code_size;
@@ -49,7 +52,7 @@ typedef struct {
 } MapResident;
 /* the permanent footprint bound (struct + code slice); the RTOS stack MR_STACK comes on top */
 #define MR_FOOTPRINT (sizeof(MapResident) + MR_CODE_MAX + MR_STACK)
-typedef char mr_size_bound[(sizeof(MapResident) + MR_CODE_MAX + MR_STACK <= 6u * 1024u) ? 1 : -1];
+typedef char mr_size_bound[(sizeof(MapResident) + MR_CODE_MAX + MR_STACK <= 10u * 1024u) ? 1 : -1];
 
 static inline int mr_try_lock(MapResident *r, md_u32 who) { return __sync_bool_compare_and_swap(&r->lock, (md_u32)MR_LOCK_FREE, who); }
 static inline void mr_unlock(MapResident *r) { MR_BARRIER(); r->lock = MR_LOCK_FREE; }
@@ -67,7 +70,12 @@ static inline int mr_step(MapResident *r, md_u32 now, const md_u8 *b, md_u32 n, 
     if (r->feed == MR_FEED_GPS) {
         MpFix f;
         if (!n || !mp_parse(b, n, &f) || (f.has_map ? f.map_crc != r->map_crc : r->need_crc != 0u) || f.seq == r->pos_seq) return MA_NONE;
-        r->pos_seq = f.seq;
+        r->pos_seq = f.seq; r->pos_last = now;
+        if (r->overlay_n) {
+            f.has_progress = mr_project(r->overlay_pts, r->overlay_n, r->overlay_scale, r->route_m,
+                                        f.x16, f.y16, f.accuracy_m, r->st.has_prev, r->st.prev_pct,
+                                        &f.percent, &f.remaining_m);
+        }
         x.valid = f.has_progress; x.percent = f.percent; x.done_m = ma_done_m(r->route_m, f.remaining_m);
     } else if (r->feed == MR_FEED_TIME || r->feed == MR_FEED_STEPS) {
         md_u32 t = r->total16, d;

@@ -41,4 +41,68 @@ class MusicBandCacheTest {
         bogus.getJSONArray("slots").getJSONObject(1).put("fp1", 1).put("fp2", 2)
         assertNull(MusicBandCache.decode(bogus.toString())!!.slots[1].fingerprint)
     }
+    // A confirmed listing: trusted with no time limit; only a stale mark, a desync flag or no list at all asks for a new band read.
+    @Test fun confirmedMeansPresentNotStaleNotFlaggedWithNoTimeLimit() {
+        val old = MusicBandCache.Snapshot(slots, 1L)                       // read long ago: still confirmed
+        assertTrue(MusicBandCache.confirmed(old, desynced = false))
+        assertFalse(MusicBandCache.confirmed(null, desynced = false))
+        assertFalse(MusicBandCache.confirmed(old.copy(stale = true), desynced = false))
+        assertFalse(MusicBandCache.confirmed(old, desynced = true))
+    }
+
+    @Test fun openingOnTheBandReadsTheBandOnlyWhenTheListIsInDoubtAndOnlyOnce() {
+        val ok = MusicBandCache.Snapshot(slots, 1L)
+        assertFalse(MusicBandCache.refreshOnOpen(ok, desynced = false, triedSinceRead = false))       // confirmed: shown as is, no timer
+        assertTrue(MusicBandCache.refreshOnOpen(null, desynced = false, triedSinceRead = false))
+        assertTrue(MusicBandCache.refreshOnOpen(ok.copy(stale = true), desynced = false, triedSinceRead = false))
+        assertTrue(MusicBandCache.refreshOnOpen(ok, desynced = true, triedSinceRead = false))
+        assertFalse(MusicBandCache.refreshOnOpen(null, desynced = false, triedSinceRead = true))       // a band that did not answer is not polled on every switch
+    }
+
+    @Test fun aMismatchInTheSessionRetriesOnceOnlyFromACachedListWithNothingUnverified() {
+        val changed = MusicBand.ListingChanged("Slot 3 now holds a song")
+        assertTrue(MusicBandCache.retryAfter(changed, listingWasFresh = false, unverifiedWrites = 0))
+        assertFalse(MusicBandCache.retryAfter(changed, listingWasFresh = true, unverifiedWrites = 0))  // the retry itself, or a scan read for this command
+        assertFalse(MusicBandCache.retryAfter(changed, listingWasFresh = false, unverifiedWrites = 1)) // a written song still waits for its check
+        assertFalse(MusicBandCache.retryAfter(BandFiles.BandException("link lost"), listingWasFresh = false, unverifiedWrites = 0))
+        assertFalse(MusicBandCache.retryAfter(MusicMessages.UserError(MusicMessages.NO_SPACE), listingWasFresh = false, unverifiedWrites = 0))
+    }
+
+    /** A v1 SBC song file's first bytes (at most the fingerprint span) and its whole size. */
+    private fun song(title: String, frames: Int): Pair<ByteArray, Long> {
+        val total = 80L + frames * 83L
+        val p = ByteArray(minOf(MusicBand.FINGERPRINT_BYTES.toLong(), total).toInt())
+        "F3SB".toByteArray().copyInto(p); p[4] = 1; p[5] = 0xBD.toByte(); p[6] = 35
+        p[8] = (frames and 255).toByte(); p[9] = (frames shr 8).toByte(); p[12] = 83
+        title.toByteArray().copyInto(p, 16); "Artist".toByteArray().copyInto(p, 48)
+        for (i in 80 until p.size) p[i] = (i * 7 + title.length).toByte()
+        return p to total
+    }
+
+    @Test fun planningFromTheCacheTakesMarkersThenSlotsWithoutAFile() {
+        val list = listOf(slots[0], MusicBand.Slot(1, MusicBand.State.EMPTY), MusicBand.clearedSlot(2), slots[2].let { MusicBand.Slot(3, it.state, fileBytes = 80, why = "x") })
+        val two = MusicBandCache.plan(list, 2)!!
+        assertEquals(listOf(2, 1), two.slots); assertEquals(setOf(2), two.exact)
+        assertEquals(listOf(2, 1, 4, 5), MusicBandCache.plan(list, 4)!!.slots)      // past the last listed slot: no file
+        assertEquals(MusicTransfer.SLOTS - 2, MusicBandCache.plan(list, MusicTransfer.SLOTS - 2)!!.slots.size)
+        assertNull(MusicBandCache.plan(list, MusicTransfer.SLOTS - 1))               // the song and the unplayable slot are never used
+    }
+
+    @Test fun verifiedSendsAndRemovalsPatchTheCacheSoTheNextCommandNeedsNoBandRead() {
+        var list = listOf(slots[0], MusicBand.clearedSlot(1))
+        val (prefixA, totalA) = song("Song A", 100); val (prefixB, totalB) = song("Song B", 120)
+        val plan = MusicBandCache.plan(list, 2)!!
+        assertEquals(listOf(1, 2), plan.slots)
+        list = MusicBand.withSlotAt(list, MusicBand.sentSlot(1, prefixA, totalA))
+        list = MusicBand.withSlotAt(list, MusicBand.sentSlot(2, prefixB, totalB))
+        list = MusicBand.withSlotAt(list, MusicBand.clearedSlot(0))                  // a verified removal
+        val back = MusicBandCache.decode(MusicBandCache.encode(MusicBandCache.Snapshot(list, 7L)))!!
+        assertTrue(MusicBandCache.confirmed(back, desynced = false))
+        // the sent songs are known with their fingerprint and size: the duplicate check finds them without reading the band
+        assertEquals(1, MusicDuplicates.slotOf(back.slots, MusicDuplicates.key(prefixA, totalA)))
+        assertEquals(2, MusicDuplicates.slotOf(back.slots, MusicDuplicates.key(prefixB, totalB)))
+        // the next queue goes to the removed song's marker first, then past the last listed slot
+        val next = MusicBandCache.plan(back.slots, 2)!!
+        assertEquals(listOf(0, 3), next.slots); assertEquals(setOf(0), next.exact)
+    }
 }

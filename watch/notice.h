@@ -3,12 +3,14 @@
 /* Notification-reply transport, the part that runs without firmware (host-tested).
 
    Route (the same as a stock quick reply, sent by our app instead of the reply page):
-     watch: find the companion's current command notice on the band, call the
+     watch: find the companion's "Fit 3 Companion" notice on the band, call the
             firmware's reply sender with its seq_id and the command's quick-reply
             label ("KITCHEN" ...);
-     phone: Samsung's plugin hands the text to the companion's RemoteInput,
-            which runs the scene and writes its outcome to /user/home_result.bin;
-     watch: the app polls that status file for a changed sequence.
+     phone: Samsung's plugin hands the text to the companion's RemoteInput, which
+            runs the scene and re-posts the notification with the result
+            ("KITCHEN accepted", "Failed/unknown (3); ...");
+     watch: the re-posted notice arrives with a newer seq_id; its text becomes the
+            8-byte response of protocol/README.md.
 
    Notice record layout, firmware R390XXU0AZA3 (first-hand report from a watch,
    github.com/yksen/fit3-toolkit/issues/3; seq_id also in toolkit kbd.c):
@@ -41,20 +43,25 @@
 #define NT_GROUPS 64u              /* cap on groups read (list positions 0..63) */
 #define NT_PER_GROUP 16u           /* cap on notices read from one group */
 #define NT_POLL_MS 400u
+#define NT_PENDING (-1)
 #define NT_GPS_ON "GPS ON"        /* the Map app's reply text: the companion starts the live position feed (android Notifications.GPS_ON) */
 #define NT_GPS_OFF "GPS OFF"      /* stop the companion position feed */
+#define NT_NO_RESULTS "(no results)"  /* legacy companion notification marker */
 #define NT_LINK_TITLE "Fit 3 Link"
+#define NT_LINK_TITLE_OLD "Fit 3 Companion Link"  /* earlier companions (band apps installed before 2026-12-05 know only this one) */
 #define NT_GPS_TITLE "GPS transmitting"
 
 /* Why the last command did not go out, or how it ended (for the UI). */
-enum { NT_IDLE=0, NT_SENT=1, NT_NO_PHONE=2, NT_NO_NOTICE=3, NT_BUSY=4, NT_BAD=5 };
+enum { NT_IDLE=0, NT_SENT=1, NT_NO_PHONE=2, NT_NO_NOTICE=3, NT_BUSY=4, NT_BAD=5, NT_SENT_QUIET=6 };
 
 /* What the last scan of the band's store saw (shown instead of "No notice", nt_diag),
    each count capped at 99: groups, records, records with the companion's package. */
 typedef struct { hc_u8 groups, notices, ours, pad; } NtScan;
 
 typedef struct {
-    hc_u8 why;
+    hc_u32 seq0;          /* seq_id of the notice we replied to */
+    hc_u32 last_poll;
+    hc_u8 active, device, req_lo, req_hi, why, pad[3];
     NtScan scan;
 } NtState;
 
@@ -100,11 +107,38 @@ static __attribute__((unused)) int nt_is_probe(const hc_u8 *rec) {
     return nt_find(t, nt_field(t, NT_TITLE_MAX), "PING")!=0 || nt_find(x, nt_field(x, NT_TEXT_MAX), "PING")!=0;
 }
 static __attribute__((unused)) int nt_after(hc_u32 seq, hc_u32 ref) { return (int)(seq-ref)>0; }   /* wrap-safe */
-/* Only the current command-link and GPS titles accept reply commands. */
-static __attribute__((unused)) int nt_is_command(const hc_u8 *rec) {
-    const hc_u8 *t=rec+NT_OFF_TITLE;
+static __attribute__((unused)) int nt_upper(hc_u8 c) { return c>='A' && c<='Z'; }
+
+/* What a companion notice text says about the command for `device`:
+   an HC_* status, or NT_PENDING when it is not a final result for it.
+   Strings follow android CommandJob.kt / Notifications.kt. */
+static __attribute__((unused)) int nt_result(const hc_u8 *rec, hc_u8 device, hc_u8 *why) {
+    const hc_u8 *x=rec+NT_OFF_TEXT; unsigned n=nt_field(x, NT_TEXT_MAX), at, i, k;
+    const char *label=nt_label(device);
+    *why=NT_SENT;
+    if (!label) return NT_PENDING;
+    k=nt_len(label);
+    for (i=0; i+k<=n; ++i)                          /* "<label> accepted", label not the tail of a longer word */
+        if (nt_find(x+i, k, label)==1 && (i==0 || !nt_upper(x[i-1])) && nt_find(x+i+k, n-i-k, " accepted")==1) return HC_ACCEPTED;
+    at=nt_find(x, n, "Failed/unknown (");
+    if (!at && device==HC_ALL_OFF) at=nt_find(x, n, "ALL OFF failed (");
+    if (at) {
+        unsigned d=at-1; while (d<n && x[d]!='(') ++d;
+        if (d+2<n && x[d+1]>='1' && x[d+1]<='4' && x[d+2]==')') return x[d+1]-'0';
+        return HC_BACKEND;
+    }
+    if (nt_find(x, n, "Busy") || nt_find(x, n, "Unable to queue")) { *why=NT_BUSY; return HC_UNAVAILABLE; }
+    if (nt_find(x, n, "Expired") || nt_find(x, n, "interrupted") || nt_find(x, n, "Previously dispatched")) return HC_TIMEOUT;
+    return NT_PENDING;                              /* "Queued: ...", another label's result, the idle text */
+}
+
+/* Current title-only notices use the status file; retain old marker compatibility. */
+static __attribute__((unused)) int nt_quiet(const hc_u8 *rec) {
+    const hc_u8 *x=rec+NT_OFF_TEXT, *t=rec+NT_OFF_TITLE;
     unsigned n=nt_field(t, NT_TITLE_MAX);
-    return (n==nt_len(NT_LINK_TITLE) && nt_find(t, n, NT_LINK_TITLE)==1) ||
+    return nt_find(x, nt_field(x, NT_TEXT_MAX), NT_NO_RESULTS)!=0 ||
+        (n==nt_len(NT_LINK_TITLE) && nt_find(t, n, NT_LINK_TITLE)==1) ||
+        (n==nt_len(NT_LINK_TITLE_OLD) && nt_find(t, n, NT_LINK_TITLE_OLD)==1) ||
         (n==nt_len(NT_GPS_TITLE) && nt_find(t, n, NT_GPS_TITLE)==1);
 }
 static __attribute__((unused)) void nt_bump(hc_u8 *c) { if (*c<99) ++*c; }
@@ -131,17 +165,34 @@ static __attribute__((unused)) void nt_scan(const NtStore *st, hc_u8 *rec, NtSca
     }
 }
 
-typedef struct { hc_u32 seq; int found; } NtLatest;
+typedef struct { hc_u32 seq; int quiet, found; } NtLatest;
 static __attribute__((unused)) void nt_latest_visit(void *v, const hc_u8 *rec) {
     NtLatest *l=(NtLatest *)v;
-    if (nt_is_ours(rec) && nt_is_command(rec) && !nt_is_probe(rec) && (!l->found || nt_after(nt_seq(rec), l->seq))) { l->seq=nt_seq(rec); l->found=1; }
+    if (nt_is_ours(rec) && !nt_is_probe(rec) && (!l->found || nt_after(nt_seq(rec), l->seq))) { l->seq=nt_seq(rec); l->quiet=nt_quiet(rec); l->found=1; }
 }
-/* The newest current companion command notice (largest seq_id): 1 and *seq, or 0. */
-static __attribute__((unused)) int nt_latest(const NtStore *st, hc_u8 *rec, hc_u32 *seq, NtScan *sc) {
-    NtLatest l; l.seq=0; l.found=0;
+/* The newest companion command notice (largest seq_id): 1, *seq and *quiet, or 0. */
+static __attribute__((unused)) int nt_latest(const NtStore *st, hc_u8 *rec, hc_u32 *seq, int *quiet, NtScan *sc) {
+    NtLatest l; l.seq=0; l.quiet=0; l.found=0;
     nt_scan(st, rec, sc, nt_latest_visit, &l);
-    if (l.found) *seq=l.seq;
+    if (l.found) { *seq=l.seq; *quiet=l.quiet; }
     return l.found;
+}
+
+typedef struct { const NtState *t; hc_u32 best; int status; hc_u8 why; } NtPoll;
+static __attribute__((unused)) void nt_poll_visit(void *v, const hc_u8 *rec) {
+    NtPoll *p=(NtPoll *)v; int r; hc_u8 w;
+    if (!nt_is_ours(rec) || nt_is_probe(rec) || !nt_after(nt_seq(rec), p->t->seq0)) return;
+    if (p->status!=NT_PENDING && !nt_after(nt_seq(rec), p->best)) return;
+    r=nt_result(rec, p->t->device, &w);
+    if (r!=NT_PENDING) { p->status=r; p->best=nt_seq(rec); p->why=w; }
+}
+/* A final result for the pending command in a companion notice newer than seq0:
+   HC_* status (newest such notice wins), or NT_PENDING. */
+static __attribute__((unused)) int nt_poll(const NtStore *st, hc_u8 *rec, const NtState *t, hc_u8 *why) {
+    NtPoll p; NtScan sc; p.t=t; p.best=0; p.status=NT_PENDING; p.why=NT_SENT;
+    nt_scan(st, rec, &sc, nt_poll_visit, &p);
+    if (p.status!=NT_PENDING) *why=p.why;
+    return p.status;
 }
 
 /* "3/7/0": groups, records and companion records the last scan saw (each 0..99),
@@ -159,8 +210,16 @@ static __attribute__((unused)) void nt_diag(const NtScan *sc, char out[12]) {
     out[n]=0;
 }
 
-/* The companion's status file has one {seq, status} entry for every command ID
-   (1..24). The phone advances the sequence after each result; the band never writes it. */
+/* The 8-byte response for a TRIGGER result (state unknown, protocol/README.md). */
+static __attribute__((unused)) void nt_response(const NtState *t, int status, hc_u8 out[8]) {
+    out[0]=1; out[1]=HC_TRIGGER|0x80; out[2]=t->device; out[3]=HC_UNKNOWN;
+    out[4]=t->req_lo; out[5]=t->req_hi; out[6]=(hc_u8)status; out[7]=0;
+}
+/* The companion's status reply for a command it sent no notice about: a 16-byte file written over the band's file
+   service (RFCOMM) after the command ran (android BandResult.kt). Entry d-1 (device d, 1..8) is {seq, status}: the
+   companion bumps seq (1..255, never 0) and sets status 1..5 each time a command for that device finishes. The watch
+   remembers the seq it saw when it sent a command and takes the first different one as the answer; it never writes
+   the file, so several commands can be in flight. */
 #define NT_RESULT_PATH "/user/home_result.bin"
 #define NT_RESULT_SIZE 48u
 static __attribute__((unused)) hc_u8 nt_file_seq(const hc_u8 raw[NT_RESULT_SIZE], hc_u8 device) { return raw[2u*(device-1u)]; }
@@ -170,5 +229,9 @@ static __attribute__((unused)) int nt_file_status(const hc_u8 raw[NT_RESULT_SIZE
     if (device<1 || device>24) return 0;
     st=raw[2u*(device-1u)+1u];
     return (nt_file_seq(raw, device)!=seq0 && st>=HC_INVALID && st<=HC_ACCEPTED) ? st : 0;
+}
+/* Validates a request frame for this route: TRIGGER on IDs 1..8 only. */
+static __attribute__((unused)) int nt_accepts(const hc_u8 f[6]) {
+    return f[0]==1 && f[1]==HC_TRIGGER && f[2]>=1 && f[2]<=HC_ALL_OFF && f[3]==0 && (f[4] || f[5]);
 }
 #endif

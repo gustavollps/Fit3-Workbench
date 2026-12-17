@@ -45,6 +45,23 @@ int main(void) {
     reset(MR_FEED_GPS); r.cfg.metres = 300;
     pos(b, 1, 10, 900, 0xC0FFEE); assert(mr_step(&r, 0, b, MP_BYTES, 0, 0, &v) == MA_NONE);
     pos(b, 2, 31, 690, 0xC0FFEE); assert(mr_step(&r, 0, b, MP_BYTES, 0, 0, &v) == MA_STEP && v == 300);
+    /* A calculated route projects raw GPS coordinates even if the phone has no
+       progress (e.g. an area map). This is the same path used while closed. */
+    reset(MR_FEED_GPS); r.overlay_seq = 9; r.overlay_n = 5; r.overlay_scale = 1;
+    r.route_m = 800;
+    for (unsigned i=0; i<5; i++) { unsigned x=i*100; r.overlay_pts[4*i]=x; r.overlay_pts[4*i+1]=x>>8; }
+    pos(b,1,0xffff,0xffffffffu,0xC0FFEE);
+    assert(mr_step(&r,1000,b,MP_BYTES,0,0,&v)==MA_NONE && r.st.has_prev && r.pos_last==1000);
+    pos(b,2,0xffff,0xffffffffu,0xC0FFEE); b[8]=0x40; b[9]=0x06; /* 100 m */
+    assert(mr_step(&r,2000,b,MP_BYTES,0,0,&v)==MA_STEP && v==25);
+    assert(mr_step(&r,3000,b,MP_BYTES,0,0,&v)==MA_NONE);
+    pos(b,3,99,1,0xC0FFEE); b[8]=0x80; b[9]=0x0c; /* 200 m, wrong phone progress */
+    assert(mr_step(&r,4000,b,MP_BYTES,0,0,&v)==MA_STEP && v==50);
+    r.cfg.metres=200; ma_rebase(&r.st,&r.cfg);
+    pos(b,4,0xffff,0xffffffffu,0xC0FFEE); b[8]=0xc0; b[9]=0x12; /* 300 m */
+    assert(mr_step(&r,5000,b,MP_BYTES,0,0,&v)==MA_STEP && v==600);
+    pos(b,5,0xffff,0xffffffffu,0xC0FFEE); b[8]=0; b[9]=0x19; /* 400 m */
+    b[18]=51; assert(mr_step(&r,6000,b,MP_BYTES,0,0,&v)==MA_NONE && !r.st.has_prev);
     /* the time estimate continues: 10 km/h is 250 m (25 %) in 90 s; it wraps to a new lap at the end */
     reset(MR_FEED_TIME); r.off_t = 1000;
     assert(mr_step(&r, 1000, 0, 0, 0, 0, &v) == MA_NONE && r.st.has_prev);

@@ -5,13 +5,48 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The last completed "On the band" listing of [MusicBand.list], kept with the time it was read (like [BandAppsCache]). A missing cache means unknown, not an empty band.
- * [stale] marks a list the phone itself has since changed (a song sent, or a send that failed half way) so the screen can say it needs a new read.
+ * The last "On the band" listing (a fresh band index, [MusicIndex.toSlots], or a full slot read, [MusicBand.list]), kept with the time it was read
+ * (like [BandAppsCache]). A missing cache means unknown, not an empty band. Every verified send or removal patches its slot in place; [stale]
+ * marks a list a change left in doubt (a send or removal that failed or stopped part-way) until the next read replaces it.
  * Bounded: one preference string, at most [MusicTransfer.SLOTS] entries (a TRACK also keeps its two playlist hashes; a listing saved before they existed decodes without them).
+ *
+ * The phone is the only writer of song slots in normal use (the band cannot delete files), so a [confirmed] listing stays valid with no time
+ * limit: commands plan from it and rely on their own checks on the band, made in the session right before each write (a send's destination is
+ * read again, a removal re-reads the slot header). Only a check that fails, a desync flag, a stale or missing list, or the user's Refresh reads
+ * the band's scan again.
  */
 object MusicBandCache {
     data class Snapshot(val slots: List<MusicBand.Slot>, val at: Long, val stale: Boolean = false)
     private const val PREFS = "music_band_snapshot"
+
+    /** Trusted without a new band read: present, not [Snapshot.stale] and the Music section not flagged ([DesyncStore], [desynced]). No time expiry. */
+    fun confirmed(s: Snapshot?, desynced: Boolean): Boolean = s != null && !s.stale && !desynced
+
+    /** "On the band" opened: read the band's scan quietly only when the list is not [confirmed], and at most once until a read replaces the list
+     * ([triedSinceRead]), so a band that does not answer is not polled on every page switch. */
+    fun refreshOnOpen(s: Snapshot?, desynced: Boolean, triedSinceRead: Boolean): Boolean = !confirmed(s, desynced) && !triedSinceRead
+
+    /**
+     * After a check in the session found a slot that is not as listed ([MusicBand.ListingChanged]; nothing was written to that slot): read the
+     * band's scan once and try again, only when the listing came from the cache ([listingWasFresh] false: a scan read for this command is
+     * already current) and no written song is still waiting for its check ([unverifiedWrites]; those slots' content is not known).
+     */
+    fun retryAfter(e: Throwable, listingWasFresh: Boolean, unverifiedWrites: Int): Boolean =
+        e is MusicBand.ListingChanged && !listingWasFresh && unverifiedWrites == 0
+
+    /**
+     * The first [count] destination slots for a queue from a listing (slot i at index i, as [MusicIndex.toSlots] and [MusicBand.list] give it),
+     * in the order of [MusicIndex.planFromFresh]: exact cleared markers first, then slots with no file (listed empty with no size, or past the last
+     * listed slot). Occupied, unplayable and unknown-state slots are never used. Not a reservation: each destination is read again in the session.
+     */
+    fun plan(slots: List<MusicBand.Slot>, count: Int): MusicIndex.Plan? {
+        require(count in 1..MusicTransfer.SLOTS)
+        val byNumber = slots.associateBy { it.slot }
+        val exact = slots.filter { it.state == MusicBand.State.EMPTY && it.fileBytes == MusicBand.TOMBSTONE.size.toLong() }.map { it.slot }.sorted()
+        val none = (0 until MusicTransfer.SLOTS).filter { n -> byNumber[n].let { it == null || (it.state == MusicBand.State.EMPTY && it.fileBytes == 0L) } }
+        val all = exact + none
+        return if (all.size >= count) MusicIndex.Plan(all.take(count), exact.toSet()) else null
+    }
 
     fun encode(s: Snapshot): String {
         require(s.at > 0 && s.slots.size <= MusicTransfer.SLOTS)

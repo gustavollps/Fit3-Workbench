@@ -23,6 +23,8 @@ parser.add_argument("--tick-test-out", type=Path, default=Path("build/watch/tick
 parser.add_argument("--tick-fault-out", type=Path, default=Path("build/watch/tick_fault.f3x"))
 parser.add_argument("--flag-probe-out", type=Path, default=Path("build/watch/flag_probe.f3x"))
 parser.add_argument("--list-probe-out", type=Path, default=Path("build/watch/list_probe.f3x"))
+parser.add_argument("--bt-probe-out", type=Path, default=Path("build/watch/bt_probe.f3x"))
+parser.add_argument("--fs-probe-out", type=Path, default=Path("build/watch/fs_probe.f3x"))
 parser.add_argument("--space-probe-out", type=Path, default=Path("build/watch/space_probe.f3x"))
 parser.add_argument("--opus-bench-out", type=Path, default=Path("build/watch/opus_bench.f3x"))
 parser.add_argument("--flag-arm-out", type=Path, default=Path("build/watch/flag_arm.f3x"))
@@ -38,12 +40,15 @@ APP_OUTPUTS = {
     "map_probe": "map_probe_out", "map_app": "map_app_out", "notice_probe": "notice_probe_out",
     "notice_dump": "notice_dump_out", "shortcuts": "shortcuts_out", "gps_pin_test": "gps_pin_test_out",
     "tick_test": "tick_test_out", "tick_fault": "tick_fault_out", "flag_probe": "flag_probe_out",
-    "list_probe": "list_probe_out", "space_probe": "space_probe_out", "flag_arm": "flag_arm_out",
+    "bt_probe": "bt_probe_out", "list_probe": "list_probe_out", "space_probe": "space_probe_out", "fs_probe": "fs_probe_out", "flag_arm": "flag_arm_out",
     "gps_pin_check": "gps_pin_check_out", "photo_app": "photo_out", "whatsapp_viewer": "whatsapp_viewer_out", "music_app": "music_out", "opus_bench": "opus_bench_out",
 }
 parser.add_argument("--only", choices=APP_OUTPUTS, help="build only this app (use the bundle filename stem)")
 parser.add_argument("--single-out", type=Path, help="output path for --only")
+parser.add_argument("--music-hash-probe", action="store_true", help="experimental local-only Music hash diagnostic; targeted Music build only")
 args = parser.parse_args()
+if args.music_hash_probe and args.only != "music_app":
+    parser.error("--music-hash-probe requires --only music_app")
 if args.single_out and not args.only:
     parser.error("--single-out requires --only")
 if args.single_out:
@@ -285,6 +290,42 @@ if not args.only or args.only == "space_probe":
     space_probe = Path(__file__).resolve().parent / "space_probe.c"
     subprocess.run(["python3", "-I", str(builder), str(space_probe), str(args.space_probe_out.resolve()), "--name", "Space probe", "--icon", str(icon)], check=True)
     subprocess.run(["python3", "-I", str(builder), "--check", str(args.space_probe_out.resolve())], check=True)
+# FS probe (test app, docs/fs-probe.md): validates the firmware directory/stat/unlink calls; writes /user/fsprobe.txt and one scratch file /user/fsprobe.tmp.
+if not args.only or args.only == "fs_probe":
+    icon = args.fs_probe_out.resolve().with_suffix(".png")
+    d = IconDraw()
+    d.ellipse((0, 0, 63, 63), fill=(70, 60, 110))
+    d.rectangle((14, 18, 49, 48), fill=(255, 255, 255))
+    d.rectangle((14, 12, 30, 20), fill=(255, 255, 255))
+    d.rectangle((18, 26, 45, 29), fill=(70, 60, 110))
+    d.rectangle((18, 34, 45, 37), fill=(70, 60, 110))
+    d.rectangle((18, 42, 38, 45), fill=(70, 60, 110))
+    d.save(icon)
+    fs_probe = Path(__file__).resolve().parent / "fs_probe.c"
+    subprocess.run(["python3", "-I", str(builder), str(fs_probe), str(args.fs_probe_out.resolve()), "--name", "FS probe", "--icon", str(icon)], check=True)
+    subprocess.run(["python3", "-I", str(builder), "--check", str(args.fs_probe_out.resolve())], check=True)
+# Classic Bluetooth inquiry experiment (test app, docs/bt-audio.md).
+if not args.only or args.only == "bt_probe":
+    icon = args.bt_probe_out.resolve().with_suffix(".png")
+    d = IconDraw()
+    d.ellipse((0, 0, 63, 63), fill=(30, 82, 144))
+    d.line((31, 12, 31, 51), fill=(255, 255, 255), width=4)
+    d.line((31, 12, 46, 23, 18, 43), fill=(255, 255, 255), width=4)
+    d.line((18, 21, 46, 41, 31, 51), fill=(255, 255, 255), width=4)
+    d.save(icon)
+    probe = Path(__file__).resolve().parent / "bt_probe.c"
+    subprocess.run(["python3", "-I", str(builder), str(probe), str(args.bt_probe_out.resolve()), "--name", "BT Discovery", "--icon", str(icon)], check=True)
+    subprocess.run(["python3", "-I", str(builder), "--check", str(args.bt_probe_out.resolve())], check=True)
+    # The resident copy has a tighter cap than the general Hub loader.
+    import struct
+    with args.bt_probe_out.open("rb") as f:
+        hdr = f.read(64)
+    image_size, _, reloc_len = struct.unpack_from("<III", hdr, 12)
+    limits = (Path(__file__).resolve().parent / "btprobe.h").read_text()
+    import re
+    def bp_limit(name):
+        return int(re.search(r"^#define " + name + r" (\d+)u$", limits, re.M).group(1))
+    assert image_size <= bp_limit("BP_IMAGE_MAX") and reloc_len <= bp_limit("BP_RELOC_MAX"), "BT probe resident image exceeds its budget"
 # Opus bench (diagnostic, docs/music-opus.md "Other codecs"): decodes a clip with the libopus plugin and times it. Icon and recipe as in watch/codec-study/build_bench.py.
 if not args.only or args.only == "opus_bench":
     icon = args.opus_bench_out.resolve().with_suffix(".png")
@@ -356,7 +397,8 @@ if not args.only or args.only == "music_app":
     d.polygon([(26, 14), (47, 10), (47, 17), (26, 21)], fill=(255, 255, 255))
     d.save(icon)
     music = Path(__file__).resolve().parent / "music_app.c"
-    subprocess.run(["python3", "-I", str(builder), str(music), str(args.music_out.resolve()), "--name", "Music", "--icon", str(icon)], check=True)
+    music_source = music.with_name("music_hash_probe.c") if args.music_hash_probe else music
+    subprocess.run(["python3", "-I", str(builder), str(music_source), str(args.music_out.resolve()), "--name", "Music", "--icon", str(icon)], check=True)
     subprocess.run(["python3", "-I", str(builder), "--check", str(args.music_out.resolve())], check=True)
     # The resident engine keeps an image copy; enforce the same allowance as its heap assertion.
     import re, struct

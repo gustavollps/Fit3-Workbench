@@ -42,7 +42,7 @@ object FirmwareJob {
 /**
  * Flashes a firmware package to the band: a connectedDevice foreground service holding a partial wake lock for the 20 to 40 minutes the PC procedure takes
  * ([FirmwareFlash]), so a frozen or killed background process cannot cut it short. It refuses to start unless [FirmwareRequirements] hold, and validates the package
- * itself before any byte goes to the band. Started by the Settings > Advanced > Firmware card, or from adb (`scripts/band-install flash`, guarded by DUMP).
+ * itself before any byte goes to the band. Started only by the Settings > Advanced > Firmware card (the service is not exported: the PC cannot start a flash).
  * Its state is kept in [BandInstallService.log] (so `band-install status` follows it) and in the [flashLog] shown by the card.
  *
  * Extras: task (id), file (a path inside the app's firmware folders), sha256 (hex of the file), confirm ("FLASH", as the PC tool asks you to type), start_update (default true), label.
@@ -88,9 +88,11 @@ class FirmwareFlashService : Service() {
         /** A file is flashable only from the app's own firmware folders (never an arbitrary path an intent names). */
         fun pathAllowed(c: Context, file: File): Boolean = runCatching { val f = file.canonicalFile; allowedDirs(c).any { f.parentFile == it } }.getOrDefault(false)
 
-        fun start(c: Context, task: String, file: File, sha256: String, startUpdate: Boolean = true) {
+        fun start(c: Context, task: String, file: File, sha256: String, startUpdate: Boolean = true, firstInstallBand: String? = null) {
+            require(firstInstallBand == null || !startUpdate) { "First installation requires the two-step UI flow." }
             val i = Intent(c, FirmwareFlashService::class.java).setAction(ACTION_FLASH).putExtra("task", task).putExtra("file", file.path)
                 .putExtra("sha256", sha256).putExtra("confirm", "FLASH").putExtra("start_update", startUpdate)
+            if (firstInstallBand != null) i.putExtra("first_install_band", firstInstallBand)
             c.startForegroundService(i)
         }
 
@@ -102,7 +104,7 @@ class FirmwareFlashService : Service() {
 
         fun stop(c: Context) { FirmwareJob.requestStop(); FirmwareJob.changed(); c.startService(Intent(c, FirmwareFlashService::class.java).setAction(ACTION_STOP)) }
 
-        /** The checks that need the phone, from the phone. The user's confirmations are not asked here: the screen has them, and the PC tool needs `--yes-flash`. */
+        /** The checks that need the phone, from the phone. The user's confirmations are not asked here: the screen has them, and a flash is never started from the PC. */
         fun phoneInputs(c: Context, linkFree: Boolean = !BandLink.busy): FirmwareRequirements.Inputs {
             val battery = c.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1; val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
@@ -139,10 +141,12 @@ class FirmwareFlashService : Service() {
         val task = intent?.getStringExtra("task")?.takeIf { TASK_ID.matches(it) }
         if (task == null) { if (!FirmwareJob.running.get()) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(startId) }; return START_NOT_STICKY }
         val updateOnly = intent.action == ACTION_UPDATE
+        val firstInstallBand = intent.getStringExtra("first_install_band")
         val file = intent.getStringExtra("file")?.let { File(it) }; val sha = intent.getStringExtra("sha256")?.lowercase()
         val reason = when {
             intent.action != ACTION_FLASH && !updateOnly -> "unknown action"
-            intent.getStringExtra("confirm") != "FLASH" -> "the flash was not confirmed (the PC tool needs --yes-flash)"
+            firstInstallBand != null && (updateOnly || intent.getBooleanExtra("start_update", true)) -> "first installation requires upload and verification before separate installation"
+            intent.getStringExtra("confirm") != "FLASH" -> "the flash was not confirmed"
             sha == null || !Regex("[0-9a-f]{64}").matches(sha) -> "missing file or sha256"
             updateOnly && verified(this)?.sha256 != sha -> "that package is not the verified upload waiting on the band: upload and verify it first"
             !updateOnly && (file == null || !pathAllowed(this, file)) -> if (file == null) "missing file or sha256" else "the file must be in the companion's firmware folder"
@@ -157,7 +161,7 @@ class FirmwareFlashService : Service() {
         flashLog(this).put(FlashRecord(task, sha!!, 0, intent.getStringExtra("label").orEmpty(), startUpdate, FirmwareFlash.Stage.VALIDATING.name, FlashOutcome.RUNNING, "", now))
         BandInstallService.log(this).put(TaskRecord(task, "FLASH", TaskState.QUEUED, "", now))
         FirmwareJob.changed()
-        worker.execute { run(task, file, sha, startUpdate, now, updateOnly) }
+        worker.execute { run(task, file, sha, startUpdate, now, updateOnly, firstInstallBand) }
         return START_NOT_STICKY
     }
 
@@ -168,7 +172,7 @@ class FirmwareFlashService : Service() {
         if (log.all().none { it.task == task }) log.put(TaskRecord(task, "FLASH", TaskState.REJECTED, why, now, now))
     }
 
-    private fun run(task: String, file: File?, sha: String, startUpdate: Boolean, started: Long, updateOnly: Boolean = false) {
+    private fun run(task: String, file: File?, sha: String, startUpdate: Boolean, started: Long, updateOnly: Boolean = false, firstInstallBand: String? = null) {
         val flog = flashLog(this); val tasks = BandInstallService.log(this)
         val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "fit3:firmware-flash")
         lock.acquire(WAKE_MS)
@@ -181,7 +185,12 @@ class FirmwareFlashService : Service() {
             tasks.put(TaskRecord(task, "FLASH", state, detail, started, finished))
         }
         var outcome = FlashOutcome.FAILED; var detail = ""
+        fun checkFirstInstallBand() {
+            if (firstInstallBand != null && !FirmwareRequirements.isSoleBand(firstInstallBand, BandLink.bands(this).map { it.address }))
+                throw IllegalStateException("The confirmed setup band is no longer the only paired Galaxy Fit3. Repeat the setup connection test.")
+        }
         try {
+            checkFirstInstallBand()
             tasks.put(TaskRecord(task, "FLASH", TaskState.RUNNING, "checking the package", started))
             val data: ByteArray?
             if (updateOnly) {
@@ -197,13 +206,16 @@ class FirmwareFlashService : Service() {
                 val info = FirmwarePackage.validate(bytes) { done, total -> update(FirmwareFlash.Stage.VALIDATING, done, total) }
                 if (info.sha256 != sha) throw IllegalStateException("the file hashes to ${info.sha256.take(16)}…, not the ${sha.take(16)}… that was announced: nothing was sent")
                 data = bytes; size = bytes.size; label = info.known?.file ?: "unlisted package"
-                val missing = FirmwareRequirements.uploadMissing(phoneInputs(this))
+                val missing = FirmwareRequirements.uploadMissing(phoneInputs(this).copy(firstInstall = firstInstallBand != null))
                 if (missing.isNotEmpty()) throw IllegalStateException("not ready: " + missing.joinToString(" "))
                 setVerified(this, null)          // the upload below overwrites the band's OTA file: whatever was verified there before is gone
                 save(FlashOutcome.RUNNING, "checked $label (${info.components} components)", TaskState.RUNNING)
             }
             val sessions = object : FirmwareFlash.Sessions {
-                override fun <T> run(who: String, timeoutMs: Long, idleMs: Long, work: (BandFiles) -> T): T = BandLink.use(this@FirmwareFlashService, timeoutMs, who = who, idleMs = idleMs, work = work)
+                override fun <T> run(who: String, timeoutMs: Long, idleMs: Long, work: (BandFiles) -> T): T {
+                    checkFirstInstallBand()
+                    return BandLink.use(this@FirmwareFlashService, timeoutMs, who = who, idleMs = idleMs, work = work)
+                }
             }
             val result = if (updateOnly) FirmwareFlash.sendUpdate(sessions, cancelled = { FirmwareJob.stopRequested.get() }, commit = FirmwareJob::commit, beforeCommand = { commandStarted = true; setVerified(this, null) },
                 trace = { Log.i(TAG, it) }, stage = { st, done, total ->
@@ -211,7 +223,7 @@ class FirmwareFlashService : Service() {
                     val now = System.currentTimeMillis()
                     if (st == FirmwareFlash.Stage.STARTING || now - lastSaved > 15_000) { lastSaved = now; save(FlashOutcome.RUNNING, progressText(st, done, total), TaskState.RUNNING) }
                 })
-            else FirmwareFlash.run(data!!, startUpdate, sessions, cancelled = { FirmwareJob.stopRequested.get() }, touch = BandLink::activity, commit = FirmwareJob::commit, beforeCommand = { commandStarted = true; setVerified(this, null) },
+            else FirmwareFlash.run(data!!, startUpdate, sessions, firstInstall = firstInstallBand != null, cancelled = { FirmwareJob.stopRequested.get() }, touch = BandLink::activity, commit = FirmwareJob::commit, beforeCommand = { commandStarted = true; setVerified(this, null) },
                 trace = { Log.i(TAG, it) }, stage = { st, done, total ->
                     stageName = st.name; update(st, done, total)
                     val now = System.currentTimeMillis()

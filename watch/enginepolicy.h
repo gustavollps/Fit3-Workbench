@@ -14,7 +14,7 @@ static inline uint32_t ep_stack_for(int plugin_present) { return plugin_present 
 static inline int ep_may_decode(uint32_t stack_bytes) { return stack_bytes >= THREAD_STACK_OPUS; }
 
 /* ---- the pump pacer thread (resident mode; docs/music-app.md "Background player"): the one poster of bt_pump once it runs ---- */
-#define THREAD_PRIO_PACER 45          /* above the stock GUI thread (41) so a screen on/off redraw cannot starve it, below the BT thread (46) that runs bt_pump; it does microseconds of work and no I/O, unlike the engine at 40 */
+#define THREAD_PRIO_PACER 45          /* above the stock GUI thread (41) so a screen on/off redraw cannot starve it, below the BT thread (46) that runs bt_pump; it does microseconds of work and no I/O, unlike the engine (music_app.c THREAD_PRIO, 42) */
 #define THREAD_STACK_PACER 0x1000u    /* 4 KiB (as the stock bt thread; a 2 KiB estimate from the decompiled bt_call leaves no margin for the assert/log path of a full queue): the thread only reads Engine fields and calls bt_call (mail alloc + put in ROM RTOS, small frames) and osDelay; inference from the decompiled stock bt_call, not measured */
 #define EP_PACE_RUN_MS 10u            /* connecting, streaming, a close in progress or deferred closes to run */
 #define EP_PACE_PAUSED_MS 100u
@@ -30,7 +30,7 @@ static inline uint32_t ep_pacer_period_ms(int fast, int paused, int close_pendin
     return fast || close_pending || reap_any ? EP_PACE_RUN_MS : paused ? EP_PACE_PAUSED_MS : EP_PACE_IDLE_MS;
 }
 
-/* The pacer must never spin: a priority-45 thread whose sleep returns early starves the GUI (the engine's one-time dly_calibrate, taken while the GUI builds a screen, can come out far too small; harmless at priority 10).
+/* The pacer must never spin: a priority-45 thread whose sleep returns early starves the GUI (the engine's one-time dly_calibrate, taken while the GUI builds a screen, can come out far too small; the engine thread itself keeps that calibration).
    So the pacer times each sleep (`got_ms` of lv_tick_get against `want_ms`) and corrects its units-per-ms: doubled when the sleep was under half the wanted time, halved when over twice. */
 #define EP_PACER_UNITS_MAX (1u << 17)
 static inline uint32_t ep_pacer_adapt(uint32_t units, uint32_t got_ms, uint32_t want_ms) {
@@ -38,6 +38,9 @@ static inline uint32_t ep_pacer_adapt(uint32_t units, uint32_t got_ms, uint32_t 
     if (got_ms > want_ms * 2u) return units > 1u ? units / 2u : 1u;
     return units;
 }
+
+/* Library work must not run while audio or teardown owns the engine. */
+static inline int ep_library_idle(int player_idle, int link_idle, int busy) { return player_idle && link_idle && !busy; }
 
 /* ---- reconnect after a change of stream group (S2, S3) ---- */
 #define EP_RECONN_DELAY_MS 400u       /* settle time after the old session is IDLE and its deferred channel closes have run (reap_now): the stack frees the fixed local CIDs asynchronously */

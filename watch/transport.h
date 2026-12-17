@@ -39,31 +39,31 @@ static __attribute__((unused)) int transport_open(Transport *t) {
     t->rec=(hc_u8 *)app_malloc(NT_REC_SIZE);
     return t->rec!=0;
 }
-static __attribute__((unused)) void transport_close(Transport *t) { if (t->rec) app_free(t->rec); t->rec=0; }
+static __attribute__((unused)) void transport_close(Transport *t) { if (t->rec) app_free(t->rec); t->rec=0; t->nt.active=0; }
 /* Replies to the companion's newest notice with the label of `device`. 0 when it did not go out (t->nt.why says why),
-   1 when the reply was queued and the companion will write a status. */
+   1 when the companion will write a status (current titles or legacy NT_NO_RESULTS), 2 when it went out and no status will come. */
 static __attribute__((unused)) int transport_post(Transport *t, hc_u8 device) {
-    hc_u32 seq=0; const char *label; NtStore st;
+    hc_u32 seq=0; int quiet=0; const char *label; NtStore st;
     transport_store(&st);
     if (!t->rec || device<1 || device>24) { t->nt.why=NT_BAD; return 0; }
     if (!nt_fw_linked()) { t->nt.why=NT_NO_PHONE; return 0; }
-    if (!nt_latest(&st, t->rec, &seq, &t->nt.scan)) { t->nt.why=NT_NO_NOTICE; return 0; }
+    if (!nt_latest(&st, t->rec, &seq, &quiet, &t->nt.scan)) { t->nt.why=NT_NO_NOTICE; return 0; }
     label=nt_label(device);
-    t->nt.why=NT_SENT;
+    t->nt.why=(hc_u8)(quiet ? NT_SENT_QUIET : NT_SENT);
     nt_fw_send(seq, label, nt_len(label));
-    return 1;
+    return quiet ? 1 : 2;
 }
 /* Replies to the companion's newest notice with a fixed command text (the Map app's NT_GPS_ON). Same result codes as transport_post
-   (0 not sent, t->nt.why says why; 1 sent). */
+   (0 not sent, t->nt.why says why; 1 or 2 sent). */
 static __attribute__((unused)) int transport_post_text(Transport *t, const char *text) {
-    hc_u32 seq=0; NtStore st;
+    hc_u32 seq=0; int quiet=0; NtStore st;
     transport_store(&st);
     if (!t->rec) { t->nt.why=NT_BAD; return 0; }
     if (!nt_fw_linked()) { t->nt.why=NT_NO_PHONE; return 0; }
-    if (!nt_latest(&st, t->rec, &seq, &t->nt.scan)) { t->nt.why=NT_NO_NOTICE; return 0; }
-    t->nt.why=NT_SENT;
+    if (!nt_latest(&st, t->rec, &seq, &quiet, &t->nt.scan)) { t->nt.why=NT_NO_NOTICE; return 0; }
+    t->nt.why=(hc_u8)(quiet ? NT_SENT_QUIET : NT_SENT);
     nt_fw_send(seq, text, nt_len(text));
-    return 1;
+    return quiet ? 1 : 2;
 }
 /* The companion's status file; 0 when it is not there yet. */
 static __attribute__((unused)) int transport_results(hc_u8 raw[NT_RESULT_SIZE]) { return blob_load(NT_RESULT_PATH, raw, NT_RESULT_SIZE) != 0; }

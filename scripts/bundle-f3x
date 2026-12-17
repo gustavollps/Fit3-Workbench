@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds every band app and bundles the .f3x files as companion assets (android/app/build-f3x, ignored by git). Runs in docker.
+# Builds every band app and the Music codec library as companion assets (android/app/build-f3x, ignored by git). Runs in docker.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 exec scripts/dev python3 scripts/bundle_f3x.py "$@"

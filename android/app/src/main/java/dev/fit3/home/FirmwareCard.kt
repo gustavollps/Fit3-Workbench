@@ -1,11 +1,13 @@
 package dev.fit3.home
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
@@ -49,10 +51,14 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     private lateinit var grantNearby: Button
     private lateinit var grantNotifications: Button
     private lateinit var removeBatteryOpt: Button
+    private lateinit var setupBluetooth: Button
+    private lateinit var setupSystemApps: Button
     private lateinit var setupProbe: Button
     private lateinit var setupProbeStatus: TextView
     @Volatile private var probingSetup = false
     private lateinit var batteryHint: TextView
+    private lateinit var cFirstInstall: CheckBox
+    private var setupTestedAddress: String? = null
     private lateinit var cSpace: CheckBox
     private lateinit var cPhone: CheckBox
     private lateinit var confirmHeading: TextView
@@ -71,11 +77,16 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         grantNearby = ui.secondary(act.getString(R.string.fw_allow_nearby)) { act.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2) }
         grantNotifications = ui.secondary(act.getString(R.string.fw_allow_notifications)) { act.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1) }
         removeBatteryOpt = ui.secondary(act.getString(R.string.fw_remove_battery_opt)) { requestBatteryExemption() }
+        setupBluetooth = ui.secondary(act.getString(R.string.setup_bluetooth)) { openSetupSystemSettings(act, Settings.ACTION_BLUETOOTH_SETTINGS) }
+        setupSystemApps = ui.secondary(act.getString(R.string.setup_system_apps)) { openSetupSystemSettings(act, Settings.ACTION_APPLICATION_SETTINGS) }
         setupProbeStatus = ui.muted("")
         setupProbe = ui.secondary(act.getString(R.string.fw_setup_probe)) { probeSetup() }
         batteryHint = ui.muted(act.getString(R.string.fw_battery_hint)).apply { setPadding(0, ui.dp(6), 0, 0) }
         fun check(label: Int) = CheckBox(act).apply { text = act.getString(label); textSize = 14f; setTextColor(ui.color(R.color.text)); setOnCheckedChangeListener { _, _ -> render() } }
         cSpace = CheckBox(act).apply { textSize = 14f; setOnCheckedChangeListener { _, _ -> render() } }
+        cFirstInstall = check(R.string.fw_first_install_confirm).apply {
+            setOnCheckedChangeListener { _, _ -> cSpace.isChecked = false; render() }
+        }
         cPhone = CheckBox(act).apply { textSize = 14f; setOnCheckedChangeListener { _, _ -> render() } }
         cVersion = check(R.string.fw_confirm_version); cCharger = check(R.string.fw_confirm_charger); cRisk = check(R.string.fw_confirm_risk)
         typed = ui.input(act.getString(R.string.fw_type_flash)).apply { addTextChangedListener(object : TextWatcher {
@@ -94,17 +105,17 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         stop = ui.secondary(act.getString(R.string.fw_stop)) { FirmwareFlashService.stop(act) }
         val body = ui.column().apply {
             addView(ui.muted(act.getString(R.string.fw_hint)))
-            addView(ui.text("WARNING: Leave at least 25 MiB free on the band before uploading firmware. Open Space probe on the band, then refresh Band storage in the companion. The reading is an estimate and may be old; recheck after changing files. The companion reads the probe file from the band immediately before uploading and blocks the upload if it is missing or below 25 MiB.", 17f, ui.color(R.color.danger), bold = true).apply { setPadding(0, ui.dp(12), 0, ui.dp(12)) })
+            addView(ui.text(act.getString(R.string.fw_storage_warning), 17f, ui.color(R.color.danger), bold = true).apply { setPadding(0, ui.dp(12), 0, ui.dp(12)) })
             addView(storageStatus)
             addView(ui.text(act.getString(R.string.fw_warning), 13f, ui.color(R.color.danger)).apply { setPadding(0, ui.dp(8), 0, ui.dp(8)) })
-            addView(ui.collapsible(act.getString(R.string.fw_setup_title), ui.muted(act.getString(R.string.fw_setup_steps)), setupProbe, setupProbeStatus).view)
+            addView(ui.collapsible(act.getString(R.string.fw_setup_title), ui.muted(act.getString(R.string.fw_setup_steps)), setupBluetooth, setupSystemApps, setupProbe, setupProbeStatus).view)
             addView(ui.text(act.getString(R.string.fw_requirements), 15f, bold = true))
             addView(ui.row(grantNearby, grantNotifications, removeBatteryOpt)); addView(batteryHint)
             addView(ui.text(act.getString(R.string.fw_step_package), 15f, bold = true).apply { setPadding(0, ui.dp(12), 0, 0) })
             addView(ui.row(stockButton).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL }); addView(versionStatus)
             addView(chooseButton); addView(fileStatus)
             confirmHeading = ui.text("Confirm before upload", 15f, bold = true).apply { setPadding(0, ui.dp(12), 0, 0) }; addView(confirmHeading)
-            addView(cSpace); addView(cPhone); addView(cVersion); addView(cCharger); addView(cRisk); addView(typed)
+            addView(cFirstInstall); addView(cSpace); addView(cPhone); addView(cVersion); addView(cCharger); addView(cRisk); addView(typed)
             addView(needed); addView(progress); addView(progressText); addView(ui.row(start, stop)); addView(verifiedText); addView(sendUpdate); addView(lastText)
             addView(ui.collapsible(act.getString(R.string.fw_details), fileDetails, ui.muted(act.getString(R.string.fw_pc_hint)).apply { setPadding(0, ui.dp(6), 0, 0) }).view)
         }
@@ -156,8 +167,21 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         }, "firmware-stock").start()
     }
 
+    @SuppressLint("MissingPermission")
+    private fun singleBandAddress(): String? = runCatching { BandLink.bands(act).singleOrNull()?.address }.getOrNull()
+
     private fun probeSetup() {
         if (probingSetup || FirmwareJob.running.get()) return
+        setupTestedAddress = null
+        if (!FirmwareFlashService.phoneInputs(act).nearbyPermission) {
+            setupProbeStatus.text = act.getString(R.string.fw_setup_nearby_first)
+            return
+        }
+        val address = singleBandAddress()
+        if (address == null) {
+            setupProbeStatus.text = act.getString(R.string.fw_setup_one_band)
+            return
+        }
         probingSetup = true
         setupProbeStatus.text = act.getString(R.string.fw_setup_testing)
         render()
@@ -166,6 +190,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
             act.runOnUiThread {
                 probingSetup = false
                 if (!act.isDestroyed && !act.isFinishing) {
+                    setupTestedAddress = address.takeIf { result.isSuccess && singleBandAddress() == address }
                     setupProbeStatus.text = result.fold(
                         { act.getString(R.string.fw_setup_ok, it) },
                         { act.getString(R.string.fw_setup_failed, it.message ?: it.javaClass.simpleName) }
@@ -235,20 +260,26 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         val info = staged?.info ?: return
         val file = staged?.file ?: return
         if (probingSetup || uploadMissing().isNotEmpty()) { render(); return }
-        val warning = ui.text("WARNING: Open Space probe on the band now and confirm at least 25 MiB free before uploading. The companion will read the probe's latest saved measurement from the band. Its age cannot be verified; check that the probe shows a valid reading now.", 17f, ui.color(R.color.danger), bold = true).apply { setPadding(ui.dp(24), ui.dp(12), ui.dp(24), ui.dp(12)) }
+        val firstInstallBand = if (cFirstInstall.isChecked) setupTestedAddress ?: return else null
+        val warning = ui.text(act.getString(if (firstInstallBand != null) R.string.fw_first_install_dialog else R.string.fw_storage_dialog), 17f, ui.color(R.color.danger), bold = true).apply { setPadding(ui.dp(24), ui.dp(12), ui.dp(24), ui.dp(12)) }
         AlertDialog.Builder(act).setTitle("Confirm band storage").setView(warning)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton("I checked; upload") { _, _ ->
-                if (probingSetup || uploadMissing().isNotEmpty() || staged?.info?.sha256 != info.sha256) { render(); return@setPositiveButton }
+                if (probingSetup || uploadMissing().isNotEmpty() || staged?.info?.sha256 != info.sha256 ||
+                    (if (cFirstInstall.isChecked) setupTestedAddress else null) != firstInstallBand) { render(); return@setPositiveButton }
                 val task = "fw-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-                try { FirmwareFlashService.start(act, task, file, info.sha256, startUpdate = false) }
+                try {
+                    FirmwareFlashService.start(act, task, file, info.sha256, startUpdate = false, firstInstallBand = firstInstallBand)
+                    cFirstInstall.isChecked = false; cSpace.isChecked = false; setupTestedAddress = null
+                }
                 catch (e: Exception) { lastText.text = act.getString(R.string.fw_file_bad, e.message ?: e.javaClass.simpleName) }
                 render()
             }.show()
     }
 
     private fun uploadMissing(): List<String> = FirmwareRequirements.uploadMissing(inputs()) +
-        (if (cSpace.isChecked) emptyList() else listOf("Confirm the band storage reading.")) +
+        (if (cFirstInstall.isChecked && !FirmwareRequirements.isSoleBand(setupTestedAddress, listOfNotNull(singleBandAddress()))) listOf(act.getString(R.string.fw_first_install_test_required)) else emptyList()) +
+        (if (cSpace.isChecked) emptyList() else listOf(act.getString(if (cFirstInstall.isChecked) R.string.fw_first_install_confirm_missing else R.string.fw_storage_confirm_missing))) +
         (if (cPhone.isChecked) emptyList() else listOf("Confirm the phone battery and charger."))
 
     /** Step two: only the update command, for the package verified on the band. Needs every confirmation and FLASH, afresh each time. */
@@ -268,7 +299,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         val base = FirmwareFlashService.phoneInputs(act)
         return if (forUpdate) base.copy(packageValid = FirmwareFlashService.verified(act) != null, confirmedVersion = cVersion.isChecked, confirmedCharger = cCharger.isChecked,
             confirmedRisk = cRisk.isChecked, typedFlash = typed.text.toString())
-        else base.copy(packageValid = info != null)
+        else base.copy(packageValid = info != null, firstInstall = cFirstInstall.isChecked)
     }
 
     private fun render() {
@@ -288,18 +319,20 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         fileDetails.visibility = if (info != null) View.VISIBLE else View.GONE
         fileStatus.setTextColor(ui.color(if (s?.error != null) R.color.danger else R.color.text_secondary))
         val inp = inputs(); val missing = uploadMissing()
-        storageStatus.text = inp.bandFreeBytes?.let { "Last band storage reading: ${BandSpace.size(it)} free (measurement age unknown)." }
-            ?: "No saved phone reading. Open Space probe before uploading; the companion will read the band directly."
+        storageStatus.text = if (inp.firstInstall) act.getString(R.string.fw_first_install_storage_status) else
+            inp.bandFreeBytes?.let { "Last band storage reading: ${BandSpace.size(it)} free (measurement age unknown)." }
+                ?: act.getString(R.string.fw_storage_no_reading)
         val ver = FirmwareFlashService.verified(act)
         val installMode = ver != null && FirmwareRequirements.matchesVerifiedSelection(info?.sha256, ver.sha256)
         confirmHeading.text = if (installMode) "Confirm before installation" else "Confirm before upload"
         val phoneOk = inp.phoneCharging && inp.phoneBatteryPercent >= FirmwareRequirements.MIN_PHONE_BATTERY
-        val spaceOk = inp.bandFreeBytes != null && inp.bandFreeBytes >= FirmwareRequirements.MIN_BAND_FREE
+        val spaceOk = inp.firstInstall || (inp.bandFreeBytes != null && inp.bandFreeBytes >= FirmwareRequirements.MIN_BAND_FREE)
         cPhone.text = "Phone battery: ${inp.phoneBatteryPercent}%${if (inp.phoneCharging) " (charging)" else " (not charging)"}. I confirm at least 30% and charging."
-        cSpace.text = "Band space: ${inp.bandFreeBytes?.let { BandSpace.size(it) } ?: "not read"}. I checked Space probe and confirm at least 25 MiB free."
+        cSpace.text = if (inp.firstInstall) act.getString(R.string.fw_first_install_space_confirm) else
+            act.getString(R.string.fw_storage_confirm, inp.bandFreeBytes?.let { BandSpace.size(it) } ?: act.getString(R.string.fw_storage_not_read))
         cPhone.setTextColor(ui.color(if (phoneOk) R.color.text else R.color.danger))
         cSpace.setTextColor(ui.color(if (spaceOk) R.color.text else R.color.danger))
-        listOf(cPhone, cSpace).forEach { it.visibility = if (installMode) View.GONE else View.VISIBLE }
+        listOf(cFirstInstall, cPhone, cSpace).forEach { it.visibility = if (installMode) View.GONE else View.VISIBLE }
         listOf<View>(cVersion, cCharger, cRisk, typed).forEach { it.visibility = if (installMode) View.VISIBLE else View.GONE }
         val missingUpdate = FirmwareRequirements.missing(inputs(forUpdate = true)) +
             if (ver != null && !FirmwareRequirements.matchesVerifiedSelection(info?.sha256, ver.sha256)) listOf("The selected file differs from the verified upload. Upload the selected file first, or clear the selection.") else emptyList()
@@ -311,6 +344,8 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         needed.visibility = if (running) View.GONE else View.VISIBLE
         needed.text = if (installMode) requirements("Send verified update:", missingUpdate) else requirements("Upload:", missing) + if (ver != null) "\n\n" + requirements("Send verified update:", missingUpdate) else ""
         needed.setTextColor(ui.color(if (if (installMode) missingUpdate.isEmpty() else missing.isEmpty()) R.color.success else R.color.text_secondary))
+        ui.enable(setupBluetooth, !running && !probingSetup)
+        ui.enable(setupSystemApps, !running && !probingSetup)
         ui.enable(setupProbe, !running && !probingSetup)
         ui.enable(start, !running && !checking && !probingSetup && missing.isEmpty())
         verifiedText.visibility = if (ver != null && !running) View.VISIBLE else View.GONE
@@ -320,7 +355,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         chooseButton.text = s?.sourceName ?: act.getString(R.string.fw_choose_file)
         ui.enable(chooseButton, !running && !checking)
         ui.enable(stockButton, !running && !checking)
-        listOf<View>(cVersion, cCharger, cRisk, typed, cPhone, cSpace).forEach { it.isEnabled = !running }
+        listOf<View>(cVersion, cCharger, cRisk, typed, cFirstInstall, cPhone, cSpace).forEach { it.isEnabled = !running }
         start.visibility = if (running || installMode) View.GONE else View.VISIBLE
         stop.visibility = if (running) View.VISIBLE else View.GONE
         ui.enable(stop, FirmwareJob.stoppable && !FirmwareJob.stopRequested.get())

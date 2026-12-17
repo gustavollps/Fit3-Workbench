@@ -9,10 +9,14 @@
 #define SW_WM ((const volatile u8 *)0x200fd404u)
 #define SW_ROOTS 8u
 
+/* Emil only wakes the LCD; unlike regular Sets it does not navigate. */
+static void sw_lcd_on(void) {
+    F(0x2c0c4ff8, u32, (u32,u32,u32,u32))(0x502u,3u,0u,0u);
+}
 /* The worker is the only producer. Repeating READY buzzes do not call this. */
 static void sw_request(SetsResident *r) {
     r->wake_seq++; SR_BARRIER();
-    F(0x2c0c4ff8, u32, (u32,u32,u32,u32))(0x502u,3u,0u,0u);
+    sw_lcd_on();
 }
 
 /* Roots are maintained only on the GUI thread, and removed before their
@@ -46,8 +50,10 @@ static int sw_slot_ok(SetsResident *r) {
 #endif
 }
 static void sw_tick(lv_timer_t *timer) {
-    SetsResident *r=(SetsResident *)timer_user_data(timer); SetsState m; u32 seq, current;
+    SetsResident *r=(SetsResident *)timer_user_data(timer); SetsState m; SrEmil emil; u32 seq, current;
     if (!r) return;
+    if (sr_emil_snapshot(r,&emil) && sr_emil_keep_awake(&emil,lv_tick_get()))
+        F(0x2c224f2c,void,(void))();
     seq=r->wake_seq; SR_BARRIER();
     if (seq!=r->wake_seen) { r->wake_seen=seq; r->wake_pending=1; r->wake_stage=0; r->wake_since=lv_tick_get(); }
     if (!r->wake_pending || r->wr!=r->rd || !sr_snapshot(r,&m) || r->wr!=r->rd) return;
@@ -74,7 +80,7 @@ static int sw_attach(SetsResident *r) {
     u32 run, diff;
     if (r->wake_timer) return 1;
     run=(u32)&f3x_app-r->app_off; diff=(u32)r->image-run;
-    r->wake_timer=lv_timer_create((void (*)(lv_timer_t *))((u32)sw_tick+diff),1000u,r);
+    r->wake_timer=lv_timer_create((void (*)(lv_timer_t *))((u32)sw_tick+diff),200u,r);
     return r->wake_timer!=0;
 #else
     (void)r; return 0;

@@ -40,18 +40,18 @@ object FirmwareFlash {
      */
     fun run(data: ByteArray, startUpdate: Boolean, sessions: Sessions, pause: (Long) -> Unit = { Thread.sleep(it) }, cancelled: () -> Boolean = { false },
             stage: (Stage, done: Int, total: Int) -> Unit = { _, _, _ -> }, trace: (String) -> Unit = {}, touch: () -> Unit = {},
-            commit: () -> Boolean = { true }, beforeCommand: () -> Unit = {}): Result {
+            commit: () -> Boolean = { true }, beforeCommand: () -> Unit = {}, firstInstall: Boolean = false): Result {
+        require(!firstInstall || !startUpdate) { "First installation requires separate installation after verification." }
         fun check() { if (cancelled()) throw Cancelled() }
         check()
         trace("upload ${data.size} bytes to ${BandFiles.OTA_PATH}")
         stage(Stage.UPLOADING, 0, data.size)
         sessions.run("Firmware upload", UPLOAD_TIMEOUT_MS, IDLE_MS) { f ->
-            // Read the probe file in the same session immediately before the first write.
-            // The file contains no timestamp: the user must open Space probe first.
-            val free = BandSpace.parse(f.read(BandSpace.PATH, BandSpace.MAX))?.user?.free
-                ?: throw IllegalStateException("No valid band storage reading. Open Space probe on the band and try again.")
-            if (free < FirmwareRequirements.MIN_BAND_FREE)
-                throw IllegalStateException("Band reports ${BandSpace.size(free)} free. Free at least 25 MiB and open Space probe again.")
+            // Only an explicitly confirmed first installation on a reset stock band may
+            // proceed without a probe file. A malformed file or a transport error is not absence.
+            val raw = f.read(BandSpace.PATH, BandSpace.MAX)
+            FirmwareRequirements.bandStorageProblem(raw, firstInstall)?.let { throw IllegalStateException(it) }
+            if (raw == null && firstInstall) trace("First installation: no storage measurement available; using the confirmed factory-reset assumption, not a measured value.")
             check()
             f.write(BandFiles.OTA_PATH, data) { sent, total -> check(); touch(); stage(Stage.UPLOADING, sent, total) }
         }
@@ -103,12 +103,29 @@ object FirmwareRequirements {
         val bandBonded: Boolean, val linkFree: Boolean, val phoneBatteryPercent: Int, val phoneCharging: Boolean,
         val packageValid: Boolean, val confirmedVersion: Boolean, val confirmedCharger: Boolean, val confirmedRisk: Boolean, val typedFlash: String,
         val bandFreeBytes: Long? = null,
+        val firstInstall: Boolean = false,
     )
 
-    fun uploadMissing(i: Inputs): List<String> = missing(i) + when {
-        i.bandFreeBytes == null -> listOf("Read band storage with Space probe before uploading.")
-        i.bandFreeBytes < MIN_BAND_FREE -> listOf("Free at least 25 MiB on the band and read Space probe again.")
-        else -> emptyList()
+    // The phone cache is not keyed by device or reset; in first-install mode the
+    // immediately preceding on-band read below is authoritative, not the old phone cache.
+    fun uploadMissing(i: Inputs): List<String> = missing(i) + if (i.firstInstall) emptyList() else
+        listOfNotNull(storageProblem(i.bandFreeBytes, false))
+
+    /** First-install mode is valid only while the tested band is still the one and only bonded Galaxy Fit3. */
+    fun isSoleBand(confirmed: String?, bonded: List<String>): Boolean = confirmed != null && bonded.singleOrNull() == confirmed
+
+    private fun storageProblem(free: Long?, firstInstall: Boolean): String? = when {
+        free == null && !firstInstall -> "Read band storage with Space probe before uploading."
+        free != null && free < MIN_BAND_FREE -> "Band reports ${BandSpace.size(free)} free. Free at least 25 MiB and read Space probe again."
+        else -> null
+    }
+
+    /** Only a generic file-open failure (null) may be treated as no measurement on a confirmed reset band. */
+    fun bandStorageProblem(raw: ByteArray?, firstInstall: Boolean): String? {
+        if (raw == null) return storageProblem(null, firstInstall)
+        val free = BandSpace.parse(raw)?.user?.free
+            ?: return "Invalid band storage reading. Check the band before uploading."
+        return storageProblem(free, false)
     }
 
     fun stagePercent(done: Int, total: Int): Int = if (total > 0) (done.toLong().coerceIn(0, total.toLong()) * 100 / total).toInt() else 0

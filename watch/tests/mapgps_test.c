@@ -32,7 +32,7 @@ int main(void) {
     feed(&t, 9, 2, MG_R_LOCATION_OFF, 4000); assert(mg_show(&t, 0, 4000) == MG_SHOW_UNAVAILABLE);
     assert(mg_show(&t, 1, 4000) == MG_SHOW_UNAVAILABLE); /* failure must not be hidden by an older dot */
     assert(!strcmp(mg_title(MG_SHOW_UNAVAILABLE), "GPS unavailable") && !strcmp(mg_detail(MG_SHOW_UNAVAILABLE, t.reason), "Location is off"));
-    assert(mg_show(&t, 0, 4000 + 30000u) == MG_SHOW_UNAVAILABLE && mg_show(&t, 0, 4001 + 30000u) == MG_SHOW_UNAVAILABLE);
+    assert(mg_show(&t, 0, 4000 + MG_UNAVAILABLE_LIVE_MS) == MG_SHOW_UNAVAILABLE && mg_show(&t, 0, 4001 + MG_UNAVAILABLE_LIVE_MS) == MG_SHOW_UNAVAILABLE);
     mg_dismiss(&t, MG_SHOW_UNAVAILABLE);
     assert(mg_show(&t, 0, 4100) == MG_SHOW_NONE);
     feed(&t, 10, 2, MG_R_LOCATION_OFF, 4200); /* identical heartbeat must not revive a dismissed card */
@@ -58,7 +58,7 @@ int main(void) {
     assert(mg_show(&t, 0, 10000 + MG_REQUEST_LIVE_MS) == MG_SHOW_NONE);
     feed(&t, 55, 2, MG_R_PERMISSION, 12000);                                                 /* first ever record is news, not a baseline */
     assert(mg_show(&t, 0, 12000) == MG_SHOW_UNAVAILABLE);
-    assert(mg_show(&t, 0, 12000 + 30000u + 1) == MG_SHOW_UNAVAILABLE);       /* keep a one-off failure until a new status/fix */
+    assert(mg_show(&t, 0, 12000 + MG_UNAVAILABLE_LIVE_MS + 1) == MG_SHOW_UNAVAILABLE);       /* keep a one-off failure until a new status/fix */
 
     /* a request with an old file on the band: the old record is the baseline, only a new sequence answers */
     memset(&t, 0, sizeof t); feed(&t, 5, 2, MG_R_TIMEOUT, 100); mg_request(&t, 1000);

@@ -109,6 +109,66 @@ class MusicTransferTest {
         }
     }
 
+    @Test fun expectEmptyRejectsShortAndZeroLengthFiles() {
+        for (existing in listOf(ByteArray(0), ByteArray(7), ByteArray(79))) {
+            val band = MockBand(mutableMapOf(MusicTransfer.path(2) to existing))
+            assertThrows(MusicBand.ListingChanged::class.java) { MusicTransfer.sendFiles(client(band), track(), 2, ADDR, expectEmpty = true) }
+            assertTrue(writes(band).isEmpty())
+            assertArrayEquals(existing, band.files[MusicTransfer.path(2)])
+        }
+    }
+
+    @Test fun strictClearedSlotRejectsMissingAndOtherShortData() {
+        for (existing in listOf<ByteArray?>(null, ByteArray(0), ByteArray(8))) {
+            val band = MockBand(mutableMapOf<String, ByteArray>().also { if (existing != null) it[MusicTransfer.path(2)] = existing })
+            var beforeRan = false
+            assertThrows(MusicBand.ListingChanged::class.java) {
+                MusicTransfer.sendFiles(client(band), track(), 2, ADDR, requireTombstone = true, before = { beforeRan = true })
+            }
+            assertFalse(beforeRan); assertTrue(writes(band).isEmpty())
+        }
+        val band = MockBand(mutableMapOf(MusicTransfer.path(2) to MusicBand.TOMBSTONE.copyOf()))
+        MusicTransfer.sendFiles(client(band), track(), 2, ADDR, requireTombstone = true)
+        assertArrayEquals(track(), band.files[MusicTransfer.path(2)])
+        assertEquals(2, band.log.count { it.startsWith("061" + MusicTransfer.path(2)) })
+    }
+
+    @Test fun queueCanSkipAlreadySynchronizedAddressButStillVerifiesSong() {
+        val band = MockBand(mutableMapOf(MusicTransfer.ADDRESS_PATH to MusicTransfer.addressBytes(ADDR)))
+        MusicTransfer.sendFiles(client(band), track(), 2, ADDR, syncAddress = false)
+        assertFalse(band.log.any { it.startsWith("061" + MusicTransfer.ADDRESS_PATH) })
+        assertTrue(band.log.any { it.startsWith("061" + MusicTransfer.path(2)) })
+        assertArrayEquals(track(), band.files[MusicTransfer.path(2)])
+    }
+
+    @Test fun consecutiveSongsReuseCompletedSessionAndStillCheckDestinations() {
+        val band = MockBand(mutableMapOf(MusicTransfer.path(1) to MusicBand.TOMBSTONE.copyOf()))
+        val files = client(band)
+        val tmp = java.io.File.createTempFile("music-batch", ".f3sb")
+        try {
+            tmp.writeBytes(track())
+            MusicTransfer.sendInSession(files, tmp, 0, ADDR, {}, true, activity = {}) {}
+            MusicTransfer.sendInSession(files, tmp, 1, ADDR, {}, false, activity = {}) {}
+            assertArrayEquals(track(), band.files[MusicTransfer.path(0)])
+            assertArrayEquals(track(), band.files[MusicTransfer.path(1)])
+            for (slot in 0..1) assertEquals(2, band.log.count { it.startsWith("061" + MusicTransfer.path(slot)) })
+            val before = writes(band).size
+            assertThrows(MusicBand.ListingChanged::class.java) {
+                MusicTransfer.sendInSession(files, tmp, 1, ADDR, {}, false, activity = {}) {}
+            }
+            assertEquals(before, writes(band).size)
+        } finally { tmp.delete() }
+    }
+
+    @Test fun refreshHintUsesOnlyOneFixedBoundedFile() {
+        val band = MockBand()
+        val token = ByteArray(8) { it.toByte() }
+        MusicTransfer.requestRefreshFiles(client(band), token)
+        assertArrayEquals("MRF1".toByteArray() + token, band.files[MusicTransfer.REFRESH_PATH])
+        assertEquals(1, writes(band).size)
+        assertThrows(IllegalArgumentException::class.java) { MusicTransfer.requestRefreshFiles(client(band), ByteArray(7)) }
+    }
+
     @Test fun withoutExpectEmptyAnExistingSongIsOverwrittenAsBefore() {
         val band = MockBand(mutableMapOf("/user/music002.f3sb" to trackHeader("Old") + ByteArray(900)))
         send(band)
@@ -148,5 +208,51 @@ class MusicTransferTest {
         val other = MockBand(mutableMapOf(MusicTransfer.ADDRESS_PATH to "00:00:00:00:00:00".toByteArray()))
         send(other)
         assertEquals(2, writes(other).size); assertArrayEquals("AB:CD:EF:12:34:56".toByteArray(), other.files[MusicTransfer.ADDRESS_PATH])
+    }
+
+    // ---- hybrid check: band hash with read-back fallback ----
+    private class FakeClock { var t = 0L; fun now() = t; fun sleep(ms: Long) { t += ms } }
+    private fun hybrid(band: MockBand, slot: Int): MusicHashVerify.Batch {
+        val batch = MusicHashVerify.Batch(byteArrayOf(5, 6, 7, 8))
+        MusicTransfer.sendFiles(client(band), track(), slot, ADDR, checkSpace = false, hash = batch)
+        return batch
+    }
+
+    @Test fun hybridSendWritesRequestAndSkipsReadBackWhenTheBandHashMatches() {
+        val band = MockBand()
+        val batch = hybrid(band, 2)
+        assertArrayEquals(track(), band.files[MusicTransfer.path(2)])
+        assertArrayEquals(MusicHashVerify.buildRequest(batch.token(1), listOf(2)), band.files[MusicHashVerify.REQUEST_PATH])
+        band.files[MusicHashVerify.RESULT_PATH] = bandHashResult(batch.token(1), listOf(Triple(2, MusicHashVerify.Status.DONE, track())))
+        val c = FakeClock()
+        val r = MusicTransfer.settleBatch(client(band), batch, now = c::now, sleep = c::sleep)
+        assertEquals(listOf(2), r.byHash); assertTrue(r.byReadBack.isEmpty()); assertNull(r.failure())
+        assertEquals(0, band.log.count { it.startsWith("061" + MusicTransfer.path(2)) })   // no read-back of the song
+        assertEquals(0L, c.t)
+    }
+
+    @Test fun hybridMismatchIsAFailureAndNeverReadBack() {
+        val band = MockBand()
+        val batch = hybrid(band, 2)
+        band.files[MusicHashVerify.RESULT_PATH] = bandHashResult(batch.token(1), listOf(Triple(2, MusicHashVerify.Status.DONE, track().copyOf(100))))
+        val r = MusicTransfer.settleBatch(client(band), batch, now = FakeClock()::now, sleep = {})
+        assertTrue(r.verified.isEmpty())
+        assertTrue(r.mismatches[2] is MusicHashVerify.SlotOutcome.SizeMismatch)
+        assertNotNull(r.failure())
+        assertEquals(0, band.log.count { it.startsWith("061" + MusicTransfer.path(2)) })
+    }
+
+    @Test fun hybridFallsBackToReadBackWithoutAnAnswer() {
+        val band = MockBand(mutableMapOf(MusicHashVerify.RESULT_PATH to bandHashResult(byteArrayOf(1, 1, 1, 1, 1, 0, 0, 0), emptyList())))   // an older batch's file
+        val batch = hybrid(band, 4)
+        val c = FakeClock()
+        val r = MusicTransfer.settleBatch(client(band), batch, now = c::now, sleep = c::sleep)
+        assertEquals(listOf(4), r.byReadBack); assertTrue(r.byHash.isEmpty())
+        assertEquals(1, band.log.count { it.startsWith("061" + MusicTransfer.path(4)) })
+        assertEquals(MusicHashVerify.Settle.ACK_MS, c.t)
+        // a corrupted stored file fails the read-back
+        val bad = MockBand(); val b2 = hybrid(bad, 4); bad.files[MusicTransfer.path(4)] = track().also { it[90] = 0x55 }
+        bad.files[MusicHashVerify.RESULT_PATH] = bandHashResult(b2.token(1), listOf(Triple(4, MusicHashVerify.Status.FAILED, null)))
+        assertThrows(BandFiles.BandException::class.java) { MusicTransfer.settleBatch(client(bad), b2, now = FakeClock()::now, sleep = {}) }
     }
 }

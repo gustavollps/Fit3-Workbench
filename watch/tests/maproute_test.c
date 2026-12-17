@@ -103,6 +103,28 @@ static void test_parse(void) {
       far[2] = 0; far[3] = -129; n = rec(b, 1, 5, 1, far, 2, 1); assert(!mr_parse(1, b, n, &r));
       far[0] = -32768; far[1] = 32767; far[2] = 32767; far[3] = -32768; n = rec(b, 1, 5, 1, far, 2, 1); assert(!mr_parse(1, b, n, &r)); }   /* extreme jumps never reach the renderer */
 }
+static void test_overlay_progress(void) {
+    md_u8 b[MR_MAX_BYTES]; MrRec r; md_u32 pct, rem, n;
+    short pts[] = {0,0,100,0,200,0,300,0,400,0};
+    n = rec(b, 7, 0x11223344u, 1, pts, 5, 800);
+    assert(mr_confirmed(1,b,n,7,0x11223344u,&r));
+    assert(!mr_confirmed(1,b,n,8,0x11223344u,&r));
+    assert(!mr_confirmed(1,b,n,7,0x11223345u,&r));
+    assert(!mr_confirmed(1,b,n-1,7,0x11223344u,&r));
+    assert(mr_confirmed(1,b,n,7,0x11223344u,&r));
+    assert(mr_project(r.pts,r.n,1,r.length_m,0,0,5,0,0,&pct,&rem) && pct==0 && rem==800);
+    assert(mr_project(r.pts,r.n,1,r.length_m,100*16,0,5,1,0,&pct,&rem) && pct==25 && rem==600);
+    assert(mr_project(r.pts,r.n,1,r.length_m,200*16,0,5,1,25,&pct,&rem) && pct==50 && rem==400);
+    assert(mr_project(r.pts,r.n,1,r.length_m,400*16,0,5,1,75,&pct,&rem) && pct==100 && rem==0);
+    assert(!mr_project(r.pts,r.n,1,r.length_m,200*16,101*16,5,1,25,&pct,&rem));
+    assert(!mr_project(r.pts,r.n,1,r.length_m,200*16,0,51,1,25,&pct,&rem));
+    /* An out-and-back crossing prefers the leg consistent with previous progress. */
+    { short loop[] = {0,0,100,0,200,0,100,0,0,0};
+      n=rec(b,8,1,1,loop,5,400); assert(mr_parse(1,b,n,&r));
+      assert(mr_project(r.pts,r.n,1,r.length_m,100*16,0,5,1,10,&pct,&rem) && pct==25);
+      assert(mr_project(r.pts,r.n,1,r.length_m,100*16,0,5,1,60,&pct,&rem) && pct==75);
+    }
+}
 static md_u32 ans(md_u8 *raw, md_u32 n, md_u32 seq0, md_u32 *code, md_u32 *seq) { return (md_u32)mr_answer(raw, n, seq0, code, seq); }
 static void test_answer(void) {
     md_u8 raw[8]; md_u32 code = 0, seq = 0, c, n;
@@ -144,6 +166,7 @@ static void test_draw(void) {
     { int xm, ym; assert(mf_unscreen_m(&v, W, H, sx, sy, &xm, &ym) && xm >= -1 && xm <= 1 && ym >= 29 && ym <= 31); }
 }
 int main(void) {
+    test_overlay_progress();
     test_inverse(); test_known_pin(); test_bounds(); test_units(); test_text(); test_parse(); test_answer(); test_draw();
     puts("maproute_test ok");
     return 0;

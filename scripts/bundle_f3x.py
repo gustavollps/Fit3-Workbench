@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Builds every band app and bundles the .f3x files for the companion (run inside docker: scripts/bundle-f3x).
+"""Builds every band app and the Music Opus codec library for the companion (run inside docker: scripts/bundle-f3x).
 
-Writes android/app/build-f3x/assets/f3x/<file>.f3x plus index.json (file, name, size, sha256, kind app|test, version; "bundled": false on test apps); Gradle packages it as APK assets.
+Writes android/app/build-f3x/assets/f3x/<file>.f3x plus index.json (file, name, size, sha256, kind app|test, version; "bundled": false on test apps), and assets/libs/opuscodec.f3lb plus its verified index; Gradle packages them as APK assets.
 Only apps of kind "app" are copied next to the index (the test apps keep just their icon block in icons/<stem>.icon): the optional test apps stay catalogued (the companion lists them, detects their state and versions) but their .f3x is not in the APK;
 they are installed on demand from the PC (docs/install.md, "Private band-app updates"). Their built files stay in build/f3x-stage/.
 Sources: watch/build.py (this repo) and the toolkit's demo apps (src/watch/apps/*.c). Each file is checked with the toolkit's parser
@@ -24,7 +24,7 @@ VERSIONS = root / "watch/app-versions.json"
 # (file in stage, kind). The names come from the .f3x headers.
 REPO_APPS = [("home_controls", "app"), ("map_app", "app"), ("todo", "app"), ("shortcuts", "app"), ("sets_timer", "app"), ("level", "app"), ("photo_app", "app"), ("music_app", "app"), ("whatsapp_viewer", "app"),
              ("sensor_probe", "test"), ("step_probe", "test"), ("map_probe", "test"), ("notice_probe", "test"), ("notice_dump", "test"),
-             ("gps_pin_test", "test"), ("tick_test", "test"), ("tick_fault", "test"), ("flag_probe", "test"), ("flag_arm", "test"), ("list_probe", "test"), ("space_probe", "app"), ("gps_pin_check", "test"), ("opus_bench", "test")]
+             ("gps_pin_test", "test"), ("tick_test", "test"), ("tick_fault", "test"), ("flag_probe", "test"), ("flag_arm", "test"), ("list_probe", "test"), ("space_probe", "app"), ("fs_probe", "test"), ("gps_pin_check", "test"), ("opus_bench", "test"), ("bt_probe", "test")]
 TOOLKIT_APPS = ["counter", "dice", "tennis", "mars"]
 
 
@@ -110,7 +110,7 @@ def main():
         "--map-probe-out", files["map_probe"], "--map-app-out", files["map_app"], "--todo-out", files["todo"], "--notice-probe-out", files["notice_probe"],
         "--notice-dump-out", files["notice_dump"], "--shortcuts-out", files["shortcuts"],
         "--gps-pin-test-out", files["gps_pin_test"], "--tick-test-out", files["tick_test"], "--tick-fault-out", files["tick_fault"],
-        "--flag-probe-out", files["flag_probe"], "--flag-arm-out", files["flag_arm"], "--list-probe-out", files["list_probe"], "--space-probe-out", files["space_probe"], "--gps-pin-check-out", files["gps_pin_check"], "--sets-out", files["sets_timer"], "--photo-out", files["photo_app"], "--whatsapp-viewer-out", files["whatsapp_viewer"], "--music-out", files["music_app"], "--opus-bench-out", files["opus_bench"])
+        "--flag-probe-out", files["flag_probe"], "--flag-arm-out", files["flag_arm"], "--list-probe-out", files["list_probe"], "--space-probe-out", files["space_probe"], "--fs-probe-out", files["fs_probe"], "--gps-pin-check-out", files["gps_pin_check"], "--sets-out", files["sets_timer"], "--photo-out", files["photo_app"], "--whatsapp-viewer-out", files["whatsapp_viewer"], "--music-out", files["music_app"], "--opus-bench-out", files["opus_bench"], "--bt-probe-out", files["bt_probe"])
     sources = [(n, k, files[n]) for n, k in REPO_APPS]
     for a in TOOLKIT_APPS:
         dest = stage / f"{a}.f3x"

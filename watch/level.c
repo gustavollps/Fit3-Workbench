@@ -32,6 +32,7 @@
 #define LEVEL_RATE_FALLBACK 100
 #define LEVEL_PATH "/user/level.sav"
 #define LEVEL_MAGIC 0x324c564cu                      /* "LVL2": calibration + still limit + hold time */
+#define LEVEL_MAGIC1 0x314c564cu                     /* "LVL1": calibration only (older file) */
 typedef struct { u32 magic, cal_ok; i32 ox, oy, thr; u32 need; } LevelFile;
 
 /* mailbox: [0] marker, [1] seq (odd while the callback writes), [2] n, [3..5] sums of x, y, z in thousandths */
@@ -215,7 +216,9 @@ static void *level_create(lv_obj_t *root) {
     MBW(0) = 0x4d424f58u;
     f.thr = LV_THR_DEFAULT; f.need = LV_NEED_DEFAULT;
     if (blob_load(LEVEL_PATH, &f, sizeof f) && f.magic == LEVEL_MAGIC) { }
+    else if (blob_load(LEVEL_PATH, &f, 16) && f.magic == LEVEL_MAGIC1) { f.thr = LV_THR_DEFAULT; f.need = LV_NEED_DEFAULT; }
     else { f.magic = 0; f.cal_ok = 0; f.thr = LV_THR_DEFAULT; f.need = LV_NEED_DEFAULT; }
+    if (f.magic == LEVEL_MAGIC && f.need <= 100u) f.need *= 100u;      /* the first LVL2 files stored blocks of 100 ms, not ms */
     ok = f.magic != 0 && f.cal_ok;
     lv_init(&s->m, ok, ok ? f.ox : 0, ok ? f.oy : 0);
     lv_set_still(&s->m, f.thr, f.need);

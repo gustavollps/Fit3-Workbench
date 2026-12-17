@@ -193,6 +193,11 @@ class MainActivity : Activity() {
     private fun renderLinkOverlay() {
         if (!::linkOverlay.isInitialized) return
         val holder = BandLink.holder
+        BandPrepare.shownFor(holder)?.let { text ->
+            // A band wait (Music index scan) polls in short sessions: one steady line instead of each session appearing and vanishing.
+            linkOverlay.text = text; linkOverlay.contentDescription = text; linkOverlay.visibility = View.VISIBLE
+            linkProgress.visibility = View.GONE; return
+        }
         val job = MusicImportJob.state
         if (holder == null && job != null) {
             linkOverlay.text = getString(R.string.music_import_progress, job.index + 1, job.total, job.percent)
@@ -320,8 +325,8 @@ class MainActivity : Activity() {
         labelsView = screen; labelsOpen = true
     }
 
-    override fun onStart() { super.onStart(); NoticeRecovery.reconcile(this); BandLink.listeners.add(linkListener); MusicImportJob.listeners.add(linkListener); BandUiJobs.observe(linkJobListener); renderLinkOverlay(); mapTab.start(); settings.start() }
-    override fun onStop() { BandLink.listeners.remove(linkListener); MusicImportJob.listeners.remove(linkListener); BandUiJobs.remove(linkJobListener); mapTab.stop(); musicTab.stop(); settings.stop(); window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); super.onStop() }
+    override fun onStart() { super.onStart(); NoticeRecovery.reconcile(this); BandLink.listeners.add(linkListener); MusicImportJob.listeners.add(linkListener); BandPrepare.listeners.add(linkListener); BandUiJobs.observe(linkJobListener); renderLinkOverlay(); mapTab.start(); settings.start() }
+    override fun onStop() { BandLink.listeners.remove(linkListener); MusicImportJob.listeners.remove(linkListener); BandPrepare.listeners.remove(linkListener); BandUiJobs.remove(linkJobListener); mapTab.stop(); musicTab.stop(); settings.stop(); window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); super.onStop() }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         musicTab.onPermissionResult(requestCode)

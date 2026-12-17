@@ -19,6 +19,27 @@ typedef struct { u32 magic; u32 total; u32 rest_s; u32 work_s; u32 side_rest_s; 
 #include "rtos.h"
 #define SR_OS_NEW RT_OS_NEW
 #define SR_OS_DELAY RT_OS_DELAY
+/* AZA3 stock callers: 2c26a1b8 creates (1,0), 2c099b98 acquires
+   with a finite timeout, 2c099c70 releases. Guard the ROM veneers. */
+#define SR_SEM_NEW 0x2c2bd588u
+#define SR_SEM_TAKE 0x2c2bd648u
+#define SR_SEM_GIVE 0x2c2bd848u
+#define SR_GUI_MS 50u
+static int sr_signal_supported(void) {
+    return rt_veneer(SR_SEM_NEW,0x002d41a9u) && rt_veneer(SR_SEM_TAKE,0x002d4235u) && rt_veneer(SR_SEM_GIVE,0x002d42c5u);
+}
+/* Publish first, then signal. A binary semaphore latches a signal sent
+   before the worker waits; an already-full semaphore needs no extra token. */
+static int sr_post_checked(SetsResident *r,u32 op,u32 now,const SetsState *initial,u32 emil_key) {
+    void *signal;
+    if (!sr_send_checked(r,op,now,initial,emil_key)) return 0;
+    SR_BARRIER(); signal=r->signal;
+    if (signal) F(SR_SEM_GIVE,i32,(void *))(signal);
+    return 1;
+}
+static int sr_post(SetsResident *r,u32 op,u32 now,const SetsState *initial) {
+    return sr_post_checked(r,op,now,initial,0);
+}
 static int sr_supported(void) {
     return rt_supported() && *(const volatile u32 *)SR_SLOT_FLASH==0;
 }
@@ -52,17 +73,48 @@ static void *sr_load(u32 *diff, SetsResident *r) {
     return 0;
 }
 static void sr_thread(void *arg) {
-    SetsResident *r=(SetsResident *)arg; u32 units=1u;
+    SetsResident *r=(SetsResident *)arg; u32 units=1u, sem_units=1u;
+    if (!r->signal_initialized) {
+        if (sr_signal_supported()) r->signal=F(SR_SEM_NEW,void *,(u32,u32,const void *))(1u,0u,0);
+        SR_BARRIER(); r->signal_initialized=1;
+    }
     for (;;) {
-        u32 t0, elapsed; int alert=sr_step(r,lv_tick_get());
-        if (alert) motor_once(4,1);
+        u32 t0, elapsed, period; int alert=sr_step(r,lv_tick_get());
+        /* One native pattern 4 request, not overlapping motor requests.
+           Prefer interval expiry over a short cue if a late tick crossed both. */
+        if (alert & SR_EMIL_EX_END) motor_once(8,1); /* native 500 ms single pulse */
+        else if (alert & (SR_TIMED_ALERT|SR_REPEAT_ALERT|SR_EMIL_END|SR_EMIL_LOAD_END)) motor_once(4,1);
+        else if (alert & SR_EMIL_SHORT) motor_once(1,1);
         if (alert & SR_TIMED_ALERT) sw_request(r);
-        /* Target one check per second; osDelay's unit is firmware-dependent
-           (music_app.c). Adapt from measured sleep, never from an oversleep. */
-        t0=lv_tick_get(); F(SR_OS_DELAY,u32,(u32))(1000u*units);
+        else if (alert & SR_EMIL_WAKE) sw_lcd_on();
+        /* Sample Emil more frequently to avoid skipping second boundaries.
+           Retain the normal one-second cadence when Emil is inactive. */
+        period=(r->emil.running && !r->emil.paused)?200u:1000u;
+        /* If a command arrived during processing, don't wait at all. A
+           concurrent post after this check is caught by the semaphore. */
+        if (r->wr!=r->rd) continue;
+        if (r->signal) {
+            i32 status;
+            t0=lv_tick_get();
+            status=F(SR_SEM_TAKE,i32,(void *,u32))(r->signal,period*sem_units);
+            elapsed=lv_tick_get()-t0;
+            if (!status) continue; /* command, not a calibration sample */
+            if (status==-2) { /* CMSIS osErrorTimeout */
+                if (elapsed<period*9u/10u && sem_units<4096u) {
+                    u32 next=elapsed ? (period*sem_units+elapsed-1u)/elapsed : sem_units*2u;
+                    sem_units=next>4096u ? 4096u : next;
+                }
+                continue;
+            }
+            /* Unexpected status: do not spin on a failed RTOS primitive. */
+            r->signal=0; SR_BARRIER();
+        }
+        /* Conservative fallback if the semaphore is unavailable. */
+        period=SR_GUI_MS;
+        t0=lv_tick_get(); F(SR_OS_DELAY,u32,(u32))(period*units);
         elapsed=lv_tick_get()-t0;
-        if (elapsed<900u && units<4096u) {
-            u32 next=elapsed ? (1000u*units+elapsed-1u)/elapsed : units*2u;
+        if (elapsed<period*9u/10u && units<4096u) {
+            u32 next=elapsed ? (period*units+elapsed-1u)/elapsed : units*2u;
             units=next>4096u ? 4096u : next;
         }
     }
@@ -101,19 +153,156 @@ typedef struct {
     SetsState m;
     SetsResident *resident;
     int resident_error;
-    lv_obj_t *setup, *run, *wake_root;
+    lv_obj_t *setup, *run, *wake_root, *scroll_root;
+    i32 page_h;
+    u8 page, last_exercise, exercise_highlight, exercise_long;
     lv_obj_t *sr_minus, *sr_plus, *sw_minus, *sw_plus, *l_side_rest, *l_side_work;
     lv_obj_t *s_minus, *s_plus, *r_minus, *r_plus, *w_minus, *w_plus, *start, *l_series, *l_rest, *l_work;
     lv_obj_t *value_hit[5][2];
-    lv_obj_t *title, *big, *sub, *action, *l_action, *stop, *setup_title;
+    lv_obj_t *title, *big, *sub, *action, *action_hit, *l_action, *stop, *stop_hit, *setup_title;
     lv_timer_t *timer;
     u8 big_small;                          /* 1 while the big time uses FT_POINT (done screen) */
+    lv_obj_t *exercise_page, *exercise_set, *exercise_name, *exercise_count, *exercise_time, *exercise_action, *l_exercise_action, *exercise_stop, *ex_action_hit, *ex_stop_hit;
+    lv_obj_t *exercise_label;
+    u8 exercise, repetition, exercise_phase, exercise_running, exercise_paused, exercise_done;
+    u32 exercise_started, exercise_left, rendered_second;
     char t_side_rest[TXT_MAX], t_side_work[TXT_MAX], t_series[TXT_MAX], t_rest[TXT_MAX], t_work[TXT_MAX], t_title[TXT_MAX], t_big[TXT_MAX], t_sub[TXT_MAX], t_action[TXT_MAX];
+    char t_ex_set[TXT_MAX], t_ex_name[TXT_MAX], t_ex_count[TXT_MAX], t_ex_time[TXT_MAX], t_ex_label[TXT_MAX], t_ex_action[TXT_MAX];
 } Sets;
 
+/* The climbing routine is 20 repetitions total: 20 x (10 s load + 20 s rest).
+   Keep its clock independent of the configurable Sets workout above. */
+static const char *const exercise_names[6]={
+    "Four-finger\nhalf crimp", "Three-finger drag",
+    "Index and middle\n2-finger drag", "Middle and ring\n2-finger drag",
+    "Index and middle\n2-finger half crimp", "Middle and ring\n2-finger half crimp"
+};
+/* Explicit line breaks keep the next-exercise preview in the same
+   two-line, 24 px name area. Compact finger-pair names leave room for Next. */
+static const char *const exercise_next_names[5]={
+    "Next: 3-finger\ndrag", "Next: Index/middle\n2-finger drag",
+    "Next: Middle/ring\n2-finger drag", "Next: Index/middle\n2-finger half crimp",
+    "Next: Middle/ring\n2-finger half crimp"
+};
+static const u8 exercise_sets[6]={6,6,2,2,2,2};
+static void exercise_tick(Sets *s,u32 now);
+static int exercise_refresh(Sets *s,u32 now);
+static void set_ex_name(Sets *s, u8 idx) {
+    if (s->last_exercise!=idx) {
+        s->last_exercise=idx;
+        lv_label_set_text(s->exercise_name,idx<6 ? exercise_names[idx] : exercise_next_names[idx-6]);
+    }
+}
+static void exercise_render(Sets *s) {
+    char b[TXT_MAX], *p;
+    if (s->exercise_highlight!=s->exercise_running) {
+        s->exercise_highlight=s->exercise_running;
+        set_text_color(s->exercise_name,s->exercise_running ? SETS_CYAN : C_WHITE);
+    }
+    if (s->exercise_done) {
+        set_txt(s->exercise_set,s->t_ex_set,"Set 2 of 2");
+        set_ex_name(s,5);
+        set_txt(s->exercise_count,s->t_ex_count,"Exercise 6 of 6");
+        set_txt(s->exercise_time,s->t_ex_time,"0:00");
+        set_txt(s->exercise_label,s->t_ex_label,"Complete");
+        set_txt(s->l_exercise_action,s->t_ex_action,"Again");
+        return;
+    }
+    if (!s->exercise_running) {
+        set_txt(s->exercise_set,s->t_ex_set,"Set 1 of 6");
+        set_ex_name(s,0);
+        set_txt(s->exercise_count,s->t_ex_count,"Exercise 1 of 6");
+        set_txt(s->exercise_time,s->t_ex_time,"0:10");
+        set_txt(s->exercise_label,s->t_ex_label,"Load 10s, rest 20s");
+        set_txt(s->l_exercise_action,s->t_ex_action,s->exercise_paused?"Resume":"Start");
+        return;
+    }
+    /* Preview only: retain the actual interval identity for pause/skip. */
+    {
+        u8 next=(s->exercise_phase==1 && s->exercise<5 &&
+                 s->repetition+1==exercise_sets[s->exercise]);
+        u8 ex=s->exercise+next, rep=next?0:s->repetition;
+        p=put(b,"Set "); p=putn(p,rep+1,1); p=put(p," of "); putn(p,exercise_sets[ex],1);
+        set_txt(s->exercise_set,s->t_ex_set,b);
+        set_ex_name(s,next ? 6+s->exercise : s->exercise);
+        p=put(b,"Exercise "); p=putn(p,ex+1,1); put(p," of 6"); set_txt(s->exercise_count,s->t_ex_count,b);
+    }
+    fmt_dur(b,(s->exercise_left+999u)/1000u); set_txt(s->exercise_time,s->t_ex_time,b);
+    set_txt(s->exercise_label,s->t_ex_label,s->exercise_phase==2?"Preparing":s->exercise_phase?"Rest":"Loading");
+    set_txt(s->l_exercise_action,s->t_ex_action,s->exercise_paused?"Resume":"Pause");
+}
+static void exercise_stop_click(lv_event_t *e) {
+    Sets *s=(Sets *)lv_event_get_user_data(e);
+    if (lv_event_get_code(e)!=EV_CLICKED) return;
+    if (!exercise_refresh(s,lv_tick_get())) return;
+    if (!sr_post(s->resident,SR_EMIL_STOP,lv_tick_get(),0)) return;
+    motor_once(1,1);
+    exercise_tick(s,lv_tick_get());
+    exercise_render(s);
+}
+static void sets_scroll_cb(lv_event_t *e) {
+    Sets *s=(Sets *)lv_event_get_user_data(e);
+    i32 y;
+    if (lv_event_get_code(e)!=10 || !s->page_h) return; /* 10 = LV_EVENT_SCROLL_END */
+    y=F(0x2c27b6c6, i32, (lv_obj_t *))(s->scroll_root); /* lv_obj_get_scroll_y */
+    if (y<=0 || y>=s->page_h) { s->page=(y>=s->page_h)?1:0; return; }
+    if (s->page==0) s->page=(y>30)?1:0;
+    else s->page=(y<s->page_h-30)?0:1;
+    lv_obj_scroll_to_y(s->scroll_root, s->page?s->page_h:0, 1);
+}
+static void exercise_click(lv_event_t *e) {
+    Sets *s=(Sets *)lv_event_get_user_data(e); u32 now=lv_tick_get();
+    if (lv_event_get_code(e)!=EV_CLICKED) return;
+    u8 running=s->exercise_running, paused=s->exercise_paused, done=s->exercise_done;
+    if (!exercise_refresh(s,now)) return;
+    /* Do not reinterpret a second tap against a state not yet displayed. */
+    if (running!=s->exercise_running || paused!=s->exercise_paused || done!=s->exercise_done) { exercise_render(s); return; }
+    if (!sr_post(s->resident,s->exercise_running&&!s->exercise_paused?SR_EMIL_PAUSE:SR_EMIL_START,now,0)) return;
+    /* The initial countdown cue doubles as Start/Again touch feedback. */
+    if (running) motor_once(1,1);
+    exercise_tick(s,now);
+    exercise_render(s);
+}
+/* Same LVGL long-press/release convention as Shortcuts. Only the blue
+   action and its extended hit area use this handler, not the timer label. */
+static void exercise_action_event(lv_event_t *e) {
+    Sets *s=(Sets *)lv_event_get_user_data(e); u32 code=lv_event_get_code(e);
+    if (code==EV_PRESSED) { s->exercise_long=0; return; }
+    if (code==EV_LONG_PRESSED) {
+        u32 now=lv_tick_get();
+        if (s->exercise_long) return;
+        s->exercise_long=1;
+        if (!exercise_refresh(s,now) || !s->exercise_running) return;
+        /* Worker emits the appropriate transition vibration immediately on wake. */
+        sr_post_checked(s->resident,SR_EMIL_SKIP,now,0,sr_emil_key(s->exercise,s->repetition,s->exercise_phase));
+        return;
+    }
+    if (code!=EV_CLICKED) return;
+    if (s->exercise_long) { s->exercise_long=0; return; }
+    exercise_click(e);
+}
+static int exercise_refresh(Sets *s,u32 now) {
+    SrEmil e; u32 gone;
+    if (!s->resident || s->resident->wr!=s->resident->rd || !sr_emil_snapshot(s->resident,&e) || s->resident->wr!=s->resident->rd) return 0;
+    s->exercise_running=e.running; s->exercise_paused=e.paused; s->exercise_done=e.done;
+    s->exercise=e.exercise; s->repetition=e.repetition; s->exercise_phase=e.preparing?2:e.rest;
+    gone=(e.running&&!e.paused&&(int)(now-e.started)>=0)?now-e.started:0;
+    s->exercise_left=(gone>=e.left)?0:e.left-gone;
+    return 1;
+}
+static void exercise_tick(Sets *s,u32 now) { (void)exercise_refresh(s,now); }
+
+static u32 sets_second(const SetsState *m,u32 now) {
+    if (m->phase==ST_REST) return st_rest_left(m,now);
+    if (m->phase==ST_READY) return st_overrun(m,now);
+    if (m->phase==ST_WORK && st_current_work(m)) return st_work_left(m,now);
+    return st_elapsed(m,now);
+}
 static void sets_render(Sets *s) {
     char b[TXT_MAX], *p; u32 now=lv_tick_get(); u8 small;
+    s->rendered_second=sets_second(&s->m,now);
     if (s->m.phase==ST_SETUP) {
+        lv_obj_add_flag(s->scroll_root, FL_SCROLLABLE);
         lv_obj_clear_flag(s->setup, FL_HIDDEN); lv_obj_add_flag(s->run, FL_HIDDEN);
         fmt_dur(b, s->m.side_rest_s); set_txt(s->l_side_rest, s->t_side_rest, b);
         fmt_dur(b, s->m.side_work_s); set_txt(s->l_side_work, s->t_side_work, b);
@@ -135,6 +324,8 @@ static void sets_render(Sets *s) {
         set_bg_color(s->r_plus, s->m.rest_s<ST_REST_MAX ? SETS_ADJUST : SETS_ADJUST_OFF);
         return;
     }
+    lv_obj_clear_flag(s->scroll_root, FL_SCROLLABLE);
+    if (s->page) { s->page=0; lv_obj_scroll_to_y(s->scroll_root, 0, 0); }
     lv_obj_add_flag(s->setup, FL_HIDDEN); lv_obj_clear_flag(s->run, FL_HIDDEN);
     /* FT_HUGE (86 px, digits and ":-/" only, so no "+") fits "59:59" in 256 px; a
        workout total or a forgotten READY overrun can reach "1:02:00", so those use
@@ -147,31 +338,30 @@ static void sets_render(Sets *s) {
     if (s->m.phase==ST_DONE) {
         set_txt(s->title, s->t_title, "Workout done");
         fmt_dur(b, st_elapsed(&s->m, now)); set_txt(s->big, s->t_big, b);
-        p=putn(b, s->m.total, 1); put(p, " series done");
-        set_txt(s->sub, s->t_sub, b);
+        p=putn(b, s->m.total, 1); put(p, s->m.total==1 ? " set done" : " sets done");
+        set_txt(s->sub, s->t_sub, "Workout complete");
         set_text_color(s->big, C_WHITE);
         set_txt(s->l_action, s->t_action, "Again"); set_bg_color(s->action, SETS_CYAN);
         return;
     }
-    p=put(b, "Series "); p=putn(p, s->m.series+(s->m.phase==ST_READY && (s->m.side || !s->m.side_work_s) ? 1u : 0u), 1); p=put(p, " of "); putn(p, s->m.total, 1);
+    p=put(b, "Set "); p=putn(p, s->m.series+(s->m.phase==ST_READY && (s->m.side || !s->m.side_work_s) ? 1u : 0u), 1); p=put(p, " of "); putn(p, s->m.total, 1);
     set_txt(s->title, s->t_title, b);
     if (s->m.phase==ST_WORK) {
         fmt_dur(b, st_current_work(&s->m) ? st_work_left(&s->m, now) : st_elapsed(&s->m, now)); set_txt(s->big, s->t_big, b);
         set_text_color(s->big, C_WHITE);
-        set_txt(s->sub, s->t_sub, s->m.side_work_s ? (s->m.side ? "Side 2" : "Side 1") : (s->m.work_s ? "Time left" : "Working"));
+        if (s->m.side_work_s) set_txt(s->sub, s->t_sub, s->m.side ? "Working: side 2" : "Working: side 1");
+        else set_txt(s->sub, s->t_sub, "Working");
         set_txt(s->l_action, s->t_action, (!s->m.side && s->m.side_work_s) ? "Next side" : (s->m.series>=s->m.total ? "Finish" : "Rest"));
         set_bg_color(s->action, SETS_CYAN);
     } else if (s->m.phase==ST_READY) {
         fmt_dur(b, st_overrun(&s->m, now)); set_txt(s->big, s->t_big, b);   /* time past the rest */
         set_text_color(s->big, SETS_CYAN);
-        set_txt(s->sub, s->t_sub, (!s->m.side && s->m.side_work_s) ? "Next: side 2" : "Tap Working");
+        set_txt(s->sub, s->t_sub, (!s->m.side && s->m.side_work_s) ? "Ready for side 2" : "Ready to work");
         set_txt(s->l_action, s->t_action, "Working"); set_bg_color(s->action, SETS_CYAN);
     } else {
         fmt_dur(b, st_rest_left(&s->m, now)); set_txt(s->big, s->t_big, b);
         set_text_color(s->big, C_WHITE);
-        if (!s->m.side && s->m.side_work_s) put(b, "Next: side 2");
-        else { p=put(b, "Next: series "); putn(p, s->m.series+1u, 1); }
-        set_txt(s->sub, s->t_sub, b);
+        set_txt(s->sub, s->t_sub, (!s->m.side && s->m.side_work_s) ? "Resting between sides" : "Resting between sets");
         set_txt(s->l_action, s->t_action, "Skip rest"); set_bg_color(s->action, SETS_CYAN);
     }
 }
@@ -188,7 +378,7 @@ static void sets_apply(Sets *s, lv_obj_t *t) {
     SetsState shown=s->m;
     if (s->resident && !sets_refresh(s)) return;
     /* The button's meaning belongs to the interval that was rendered. */
-    if (t==s->action && !sr_same_interval(&shown,&s->m)) { sets_render(s); return; }
+    if ((t==s->action || t==s->action_hit || t==s->big) && !sr_same_interval(&shown,&s->m)) { sets_render(s); return; }
     if (t==s->s_minus) st_series_add(&s->m, -1);
     else if (t==s->s_plus) st_series_add(&s->m, 1);
     else if (t==s->r_minus) st_rest_add(&s->m, -1);
@@ -201,13 +391,13 @@ static void sets_apply(Sets *s, lv_obj_t *t) {
     else if (t==s->sw_plus) st_side_add(&s->m, 1, 1);
     else if (t==s->start) {
         SetsFile f;
-        if (!s->resident || s->m.phase!=ST_SETUP || !sr_send(s->resident,SR_START,now,&s->m)) { sets_render(s); return; }
+        if (!s->resident || s->m.phase!=ST_SETUP || !sr_post(s->resident,SR_START,now,&s->m)) { sets_render(s); return; }
         f.magic=SETS_MAGIC; f.total=s->m.total; f.rest_s=s->m.rest_s; f.work_s=s->m.work_s; f.side_rest_s=s->m.side_rest_s; f.side_work_s=s->m.side_work_s;
         blob_save(SETS_PATH, &f, sizeof f);
-    } else if (t==s->stop) {
-        if (!s->resident || s->m.phase==ST_SETUP || !sr_send(s->resident,SR_STOP,now,0)) { sets_render(s); return; }
-    } else if (t==s->action) {
-        if (!s->resident || s->m.phase==ST_SETUP || !sr_send(s->resident,SR_ACTION,now,&s->m)) { sets_render(s); return; }
+    } else if (t==s->stop || t==s->stop_hit) {
+        if (!s->resident || s->m.phase==ST_SETUP || !sr_post(s->resident,SR_STOP,now,0)) { sets_render(s); return; }
+    } else if (t==s->action || t==s->action_hit || t==s->big) {
+        if (!s->resident || s->m.phase==ST_SETUP || !sr_post(s->resident,SR_ACTION,now,&s->m)) { sets_render(s); return; }
     }
     motor_once(1, 1);
     sets_render(s);
@@ -227,9 +417,12 @@ static void sets_value_click(lv_event_t *e) {
 }
 /* Always redraw a transition into setup as well as the live workout. */
 static void sets_tick(lv_timer_t *t) {
-    Sets *s=(Sets *)timer_user_data(t); u8 old=s->m.phase;
+    Sets *s=(Sets *)timer_user_data(t); SetsState old=s->m; u32 now=lv_tick_get();
+    exercise_tick(s,now);
+    exercise_render(s); /* cached text and highlight; no unchanged writes */
     sets_refresh(s);
-    if (s->m.phase!=ST_SETUP || old!=s->m.phase) sets_render(s);
+    if (!sr_same_interval(&old,&s->m) ||
+        (s->m.phase!=ST_SETUP && sets_second(&s->m,now)!=s->rendered_second)) sets_render(s);
 }
 static lv_obj_t *sets_value_row(Sets *s, lv_obj_t *parent, i32 y, unsigned index, const char *name, lv_obj_t **minus, lv_obj_t **plus, lv_obj_t **value) {
     lv_obj_t *row=mk_box(parent, 6, y, 244, 52, 18, C_CARD);
@@ -246,11 +439,15 @@ static lv_obj_t *sets_value_row(Sets *s, lv_obj_t *parent, i32 y, unsigned index
     return *value;
 }
 static void *sets_create(lv_obj_t *root) {
-    Sets *s=(Sets *)app_malloc(sizeof(Sets)); SetsFile f; lv_obj_t *wake_root=root, *card; int tl; i32 h, py;
+    Sets *s=(Sets *)app_malloc(sizeof(Sets)); SetsFile f; lv_obj_t *wake_root=root, *card, *pages; int tl; i32 h, py;
     if (!s) return 0;
     fill8(s, 0, sizeof(Sets));
     tl=in_tile(root); root=tile_root(root);            /* in a tile: clear of the carousel page dots */
     h=SCREEN_H-(tl ? TILE_TOP_PAD : 0); py=tl ? 318 : 330;     /* a tile's frame is 382 px tall: the bottom pill ends at frame y 369 there (Hub layout unchanged) */
+    s->scroll_root=root; s->page_h=h; s->page=0; s->last_exercise=0xff;
+    lv_obj_set_size(root,SCREEN_W,h); lv_obj_add_flag(root,FL_SCROLLABLE); lv_obj_clear_flag(root,FL_SCROLL_ELASTIC|FL_SCROLL_MOMENTUM); lv_obj_set_scroll_dir(root,12); lv_obj_set_scrollbar_mode(root,0);
+    lv_obj_add_event_cb(root, sets_scroll_cb, 0, s);
+    pages=mk_box(root,0,0,SCREEN_W,h*2,0,C_BLACK); lv_obj_clear_flag(pages,FL_SCROLLABLE|FL_CLICKABLE); set_pad_all(pages,0);
     if (blob_load(SETS_PATH, &f, sizeof f) && f.magic==SETS_MAGIC) {
         st_init(&s->m, (st_u8)(f.total<=255 ? f.total : 0), (st_u16)(f.rest_s<=0xffff ? f.rest_s : 0));
         st_set_work(&s->m, f.work_s); st_set_side(&s->m, f.side_rest_s, f.side_work_s);
@@ -261,25 +458,54 @@ static void *sets_create(lv_obj_t *root) {
         else s->resident_error=3;
     }
     if (s->resident) { SetsState m; if (sr_snapshot(s->resident,&m) && m.phase!=ST_SETUP) s->m=m; }
-    s->setup=mk_box(root, 0, 0, 256, h, 0, C_BLACK);
+    s->setup=mk_box(pages, 0, 0, 256, h, 0, C_BLACK);
     s->setup_title=mk_text(s->setup, 0, 2, 256, FT_SMALL, C_WHITE, ALIGN_CENTER, "Sets timer");
-    sets_value_row(s, s->setup, 30, 0, "Series", &s->s_minus, &s->s_plus, &s->l_series);
+    sets_value_row(s, s->setup, 30, 0, "Set", &s->s_minus, &s->s_plus, &s->l_series);
     sets_value_row(s, s->setup, 86, 1, "Set rest", &s->r_minus, &s->r_plus, &s->l_rest);
     sets_value_row(s, s->setup, 142, 2, "Side 1", &s->w_minus, &s->w_plus, &s->l_work);
     sets_value_row(s, s->setup, 198, 3, "Side rest", &s->sr_minus, &s->sr_plus, &s->l_side_rest);
     sets_value_row(s, s->setup, 254, 4, "Side 2", &s->sw_minus, &s->sw_plus, &s->l_side_work);
     s->start=mk_pill(s->setup, 6, py, 244, "Start", 0, sets_click, s);
-    s->run=mk_box(root, 0, 0, 256, h, 0, C_BLACK);
+    s->run=mk_box(pages, 0, 0, 256, h, 0, C_BLACK);
     card=mk_box(s->run, 6, 24, 244, 264, 18, C_CARD);
     lv_obj_clear_flag(card, FL_CLICKABLE);
     s->title=mk_text(card, 0, 16, 244, FT_NAME, C_WHITE, ALIGN_CENTER, "");
     s->big=mk_text(card, 0, 86, 244, FT_HUGE, C_WHITE, ALIGN_CENTER, "0:00");
+    lv_obj_add_event_cb(s->big, sets_click, 0, s);
     s->sub=mk_text(card, 0, 216, 244, FT_SMALL, C_MUTED, ALIGN_CENTER, "");
     s->action=mk_pill(s->run, 6, py, 154, "", &s->l_action, sets_click, s);
     s->stop=mk_pill(s->run, 166, py, 84, "Stop", 0, sets_click, s);
     set_bg_color(s->stop, C_CARD);
-    s->timer=lv_timer_create(sets_tick, 200, s);
+    /* Transparent bottom hit zones reach both frame edges and its bottom edge. */
+    s->action_hit=mk_box(s->run, 0, py, 164, h-py, 0, C_BLACK); set_bg_opa(s->action_hit, 0);
+    s->stop_hit=mk_box(s->run, 164, py, SCREEN_W-164, h-py, 0, C_BLACK); set_bg_opa(s->stop_hit, 0);
+    lv_obj_add_event_cb(s->action_hit, sets_click, 0, s);
+    lv_obj_add_event_cb(s->stop_hit, sets_click, 0, s);
+    s->exercise_page=mk_box(pages,0,h,256,h,0,C_BLACK);
+    mk_text(s->exercise_page,0,0,256,FT_SMALL,C_MUTED,ALIGN_CENTER,"Emil's Sub-Max");
+    card=mk_box(s->exercise_page,6,24,244,284,18,C_CARD);
+    lv_obj_clear_flag(card,FL_CLICKABLE);
+    s->exercise_set=mk_text(card,0,10,244,FT_NAME,C_WHITE,ALIGN_CENTER,"");
+    s->exercise_count=mk_text(card,0,46,244,FT_SMALL,C_MUTED,ALIGN_CENTER,"");
+    s->exercise_time=mk_text(card,0,82,244,FT_HUGE,C_WHITE,ALIGN_CENTER,"0:10");
+    lv_obj_add_event_cb(s->exercise_time,exercise_click,0,s);
+    s->exercise_name=mk_text(card,4,174,236,FT_SMALL,C_WHITE,ALIGN_CENTER,"");
+    s->exercise_label=mk_text(card,4,246,240,FT_SMALL,C_MUTED,ALIGN_CENTER,"");
+    s->exercise_action=mk_pill(s->exercise_page,6,py,154,"Start",&s->l_exercise_action,exercise_action_event,s);
+    set_bg_color(s->exercise_action,SETS_CYAN);
+    s->exercise_stop=mk_pill(s->exercise_page,166,py,84,"Stop",0,exercise_stop_click,s);
+    set_bg_color(s->exercise_stop,C_CARD);
+    s->ex_action_hit=mk_box(s->exercise_page,0,py,164,h-py,0,C_BLACK); set_bg_opa(s->ex_action_hit,0);
+    s->ex_stop_hit=mk_box(s->exercise_page,164,py,SCREEN_W-164,h-py,0,C_BLACK); set_bg_opa(s->ex_stop_hit,0);
+    lv_obj_add_event_cb(s->ex_action_hit,exercise_action_event,0,s);
+    lv_obj_add_event_cb(s->ex_stop_hit,exercise_stop_click,0,s);
+    exercise_tick(s,lv_tick_get());
+    exercise_render(s);
+    s->timer=lv_timer_create(sets_tick, SR_GUI_MS, s);
     sets_render(s);
+    if (s->m.phase==ST_SETUP && s->exercise_running) {
+        s->page=1; lv_obj_scroll_to_y(s->scroll_root,s->page_h,0);
+    }
     return s;
 }
 static int sets_back(void *state) {

@@ -32,6 +32,10 @@ class Ui(val ctx: Context) {
     fun setStatus(view: TextView, text: CharSequence, error: Boolean = false) {
         view.text = text; view.setTextColor(if (error) color(R.color.danger) else statusColor); view.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
     }
+    /** A short result that does not belong to one panel line: shown briefly, longer for a failure so it can be read. Main thread. */
+    fun toast(text: CharSequence, error: Boolean = false) {
+        if (text.isNotEmpty()) android.widget.Toast.makeText(ctx, text, if (error) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT).show()
+    }
 
     // ---- Band command feedback: coloured result line plus a glowing outline on the button that sent it ----
     enum class Outcome { PENDING, OK, FAIL }

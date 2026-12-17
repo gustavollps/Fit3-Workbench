@@ -53,11 +53,12 @@ class BandDataCheck(private val caches: Caches, private val between: (BandFiles?
         BandSection.MAPS to 3, BandSection.FACE to 10, BandSection.LIBS to 12)
 
     /**
-     * Checks [sections] (the music songs first, in as many sessions as [MusicBand.list] asks for; every other section in one session). [band] runs a block
-     * on one connected session. [progress] gets the overall percent and a short text. Never throws for a band problem: it is in the report.
+     * Checks [sections] (the music songs first; every other section in one session). [band] runs a block on one connected session. [music] supplies the
+     * band's songs (the app: the band's fresh index scan, [MusicIndexFetch]); null reads every slot header itself in as many sessions as [MusicBand.list]
+     * asks for. [progress] gets the overall percent and a short text. Never throws for a band problem: it is in the report.
      */
     fun run(sections: Collection<BandSection>, band: (work: (BandFiles) -> Unit) -> Unit, progress: (percent: Int, text: String) -> Unit = { _, _ -> },
-            pause: (Long) -> Unit = { Thread.sleep(it) }): Result {
+            pause: (Long) -> Unit = { Thread.sleep(it) }, music: (() -> List<MusicBand.Slot>)? = null): Result {
         val wanted = BandSection.values().filter { it in sections }
         val total = wanted.sumOf { weights.getValue(it) }.coerceAtLeast(1)
         val start = HashMap<BandSection, Int>()
@@ -88,7 +89,7 @@ class BandDataCheck(private val caches: Caches, private val between: (BandFiles?
         try {
             if (BandSection.MUSIC in wanted) guarded(BandSection.MUSIC) {
                 val onSlot = range(BandSection.MUSIC, "Checking music songs…")
-                val list = MusicBand.list(band, pause) { n -> between(null); onSlot(n, MusicTransfer.SLOTS) }
+                val list = music?.let { between(null); it() } ?: MusicBand.list(band, pause) { n -> between(null); onSlot(n, MusicTransfer.SLOTS) }
                 freshSongs = list
                 checkMusic(list)
             }

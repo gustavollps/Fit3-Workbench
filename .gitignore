@@ -1,5 +1,6 @@
 .research/
 .cache/
+.idea/
 build/
 **/build/
 **/.gradle/
@@ -15,6 +16,8 @@ __pycache__/
 
 # Kotlin compiler project state
 /android/.kotlin/
+
+/android/.idea
 
 # Band apps bundled into the companion (scripts/bundle-f3x)
 /android/app/build-f3x/

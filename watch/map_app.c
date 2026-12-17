@@ -54,6 +54,8 @@ extern const App f3x_app;
 #define screen_off_disable(on)    F(0x2c224d60, void, (int))(on)
 #define lv_obj_invalidate(o)      F(0x2c2782a8, void, (lv_obj_t *))(o)          /* symbols.csv "likely"; works on the band (probe) */
 #define lv_indev_get_point(i, p)  F(0x2c279310, void, (lv_indev_t *, void *))(i, p)   /* writes {i32 x, i32 y} */
+#define map_label_width(o) F(0x2c277d68, i32, (lv_obj_t *))(o)
+#define map_label_height(o) F(0x2c277d90, i32, (lv_obj_t *))(o)
 #define lv_label_set_long_mode(o, m) F(0x2c28eb48, void, (lv_obj_t *, u32))(o, m)
 #define FL_GESTURE_BUBBLE         (1u << 15)                                   /* inferred; confirmed on the band by the probe's Own mode */
 
@@ -142,6 +144,8 @@ typedef struct {
     MoTrack offline; MoSteps steps; u32 stride, off_mode, speed, pace_s, pace_local, pace_view, off_t, lap;   /* in this order: the checkpoint's body (MsState t .. lap); lap = the route lap, 1 first */
     MoSeed gps_seed; u32 off_on, off_draw, step_save_t;
     u32 big, toast_until, toast_on, alert_s, buzz2_at, buzz2; char toast1[TXT_MAX];   /* run alerts (docs/map-app.md "Run alerts"): big top box, strip end, strip seconds (mc_alerts), the pending second lap vibration */
+    lv_obj_t *big_label, *alert_num, *alert_unit;
+    char big_cache[TXT_MAX], alert_cache[TXT_MAX];
     MaCfg acfg; MaState ast;                     /* the alert settings (mc_alerts, mc_alert_m) and, with no resident worker, the alert state (else the worker's r->st) */
     MapResident *mr; u32 mr_err, mr_seen, mr_pub_t, mr_cfg_new, mr_reset;   /* the resident alert worker (0 = none; mr_err 1 unsupported, 2 another build: "Restart band"), the worker evaluations taken back, last publish, pending rebase/reset */
     u32 drew_full;                               /* the last frame was a full one (mapmode.h) */
@@ -292,9 +296,10 @@ static void draw_refs(MapApp *a) {
         if (mf_screen16(&a->view, a->refs[i].x * 16, a->refs[i].y * 16, (int)MAP_W, (int)a->mh, &sx, &sy)) {
             if (sx < -14 || sx >= (int)MAP_W + 14 || sy < 0 || sy >= (int)a->mh + 30) continue;
             mu_ref_pin(&a->cv, sx, sy);
-            if (!a->pop && !a->menu && a->ref_label[i] && mu_ref_labels_visible(a->view.zoom) &&
+            if (!a->pop && !a->menu && a->g_shown == MG_SHOW_NONE && a->ref_label[i] && mu_ref_labels_visible(a->view.zoom) &&
                 (u32)sx < MAP_W && (u32)sy < a->mh &&
-                mu_ref_label((int)a->mh, sx, sy, labels, placed, &labels[placed])) {
+                mu_ref_label((int)a->mh, sx, sy, labels, placed, &labels[placed]) &&
+                (!a->toast_on || labels[placed].y >= CARD_Y1 || labels[placed].y + MU_REF_LABEL_H <= CARD_Y0)) {
                 lv_obj_set_pos(a->ref_label[i], labels[placed].x, IMG_Y + labels[placed].y);
                 lv_obj_clear_flag(a->ref_label[i], FL_HIDDEN);
                 placed++;
@@ -307,13 +312,17 @@ static void draw_refs(MapApp *a) {
    while a popup is present; popup-owned labels remain above the surface. */
 static void popup_hide_root_labels(MapApp *a) {
     u32 i;
+    if (a->big_label) lv_obj_add_flag(a->big_label, FL_HIDDEN);
+    if (a->alert_num) lv_obj_add_flag(a->alert_num, FL_HIDDEN);
+    if (a->alert_unit) lv_obj_add_flag(a->alert_unit, FL_HIDDEN);
+    a->big_cache[0] = a->alert_cache[0] = 0;
     if (a->l_total) lv_obj_add_flag(a->l_total,FL_HIDDEN);
     if (a->l_pace) lv_obj_add_flag(a->l_pace,FL_HIDDEN);
     if (a->l_scale) lv_obj_add_flag(a->l_scale,FL_HIDDEN);
     if (a->g_box) lv_obj_add_flag(a->g_box,FL_HIDDEN);
     if (a->slot_warning) lv_obj_add_flag(a->slot_warning,FL_HIDDEN);
     for (i=0; i<4u; i++) if (a->l_sh[i]) lv_obj_add_flag(a->l_sh[i],FL_HIDDEN);
-    for (i=0; i<7u; i++) if (a->l_controls[i]) lv_obj_add_flag(a->l_controls[i],FL_HIDDEN);
+    for (i=0; i<7u; i++) if (a->l_controls[i] && !(a->pop_kind == 1 && i < 4u)) lv_obj_add_flag(a->l_controls[i],FL_HIDDEN);
     for (i=0; i<8u; i++) if (a->l_settings[i]) lv_obj_add_flag(a->l_settings[i],FL_HIDDEN);
     for (i=0; i<16u; i++) if (a->ref_label[i]) lv_obj_add_flag(a->ref_label[i],FL_HIDDEN);
 }
@@ -339,6 +348,88 @@ static void draw_dot(MapApp *a) {
 static u32 clk(void) { return lv_tick_get(); }
 static int music_streaming(void);
 static void ring_text(MapApp *a, char *b);
+/* Content-sized, non-interactive labels: the image still owns every gesture.
+   FT_HUGE is digits-only (plus :-/); never assign arbitrary text to that font. */
+static lv_obj_t *map_number_label(lv_obj_t *root) {
+    lv_obj_t *l = lv_label_create(root);
+    set_text_color(l, C_WHITE);
+    lv_obj_clear_flag(l, FL_CLICKABLE | FL_SCROLLABLE);
+    lv_label_set_text(l, "-");
+    set_text_font(l, FT_SMALL);
+    lv_obj_add_flag(l, FL_HIDDEN);
+    return l;
+}
+static void map_number_font(lv_obj_t *l, const char *text, const void *font) {
+    /* Reset to a glyph shared by all candidate fonts before switching. */
+    lv_label_set_text(l, "-");
+    set_text_font(l, font);
+    lv_label_set_text(l, text);
+    lv_obj_clear_flag(l, FL_HIDDEN);
+    lv_obj_update_layout(l);
+}
+static void map_number_fit(lv_obj_t *l, const char *text, int maxw, int maxh) {
+    int slot;
+    for (slot = 1; slot <= 10; slot++) {
+        const void *font = ROBOTO_MEDIUM(slot);
+        if (!font) continue;
+        map_number_font(l, text, font);
+        if (map_label_width(l) <= maxw && map_label_height(l) <= maxh) break;
+    }
+}
+static int map_number_changed(char *cache, const char *text) {
+    int i = 0;
+    while (cache[i] && cache[i] == text[i]) i++;
+    if (cache[i] == text[i]) return 0;
+    put(cache, text); return 1;
+}
+static void map_number_hide(lv_obj_t *l, char *cache) {
+    if (l) lv_obj_add_flag(l, FL_HIDDEN);
+    cache[0] = 0;
+}
+static void map_number_center(lv_obj_t *l, int cx, int cy) {
+    lv_obj_set_pos(l, cx - map_label_width(l) / 2, IMG_Y + cy - map_label_height(l) / 2);
+}
+static void map_number_overlays(MapApp *a) {
+    char text[TXT_MAX];
+    if (!a->big_label || !a->alert_num || !a->alert_unit) return;
+    if (!a->menu && !a->pop && !a->slot_overlay && a->big && a->fix.has_progress) {
+        ring_text(a, text);
+        if (map_number_changed(a->big_cache, text)) {
+            map_number_fit(a->big_label, text, 112, 64);
+            map_number_center(a->big_label, 128, (MU_BAR_H + MU_HEAD_H) / 2 - 1);
+        }
+    } else map_number_hide(a->big_label, a->big_cache);
+    if (a->menu || a->pop || a->slot_overlay || a->g_shown != MG_SHOW_NONE || !a->toast_on) {
+        map_number_hide(a->alert_num, a->alert_cache);
+        lv_obj_add_flag(a->alert_unit, FL_HIDDEN);
+        return;
+    }
+    if (map_number_changed(a->alert_cache, a->toast1)) {
+        int n = 0, w, uw, cy = (CARD_Y0 + CARD_Y1) / 2;
+        while (a->toast1[n] >= '0' && a->toast1[n] <= '9') n++;
+        lv_obj_add_flag(a->alert_unit, FL_HIDDEN);
+        /* Integers with a unit use the Sets timer font. Decimal distances and
+           lap captions use a complete Roboto string, fitted to the strip. */
+        if (n && n <= 3 && a->toast1[n] != '.' && FT_HUGE) {
+            mcopy(text, a->toast1, (u32)n); text[n] = 0;
+            map_number_font(a->alert_num, text, FT_HUGE);
+            w = map_label_width(a->alert_num);
+            if (a->toast1[n]) {
+                map_number_fit(a->alert_unit, a->toast1 + n, 100, 64);
+                uw = map_label_width(a->alert_unit);
+            } else uw = 0;
+            if (w + uw + (uw ? 4 : 0) <= 236 && map_label_height(a->alert_num) <= CARD_Y1 - CARD_Y0 - 6) {
+                int x = (256 - w - uw - (uw ? 4 : 0)) / 2;
+                lv_obj_set_pos(a->alert_num, x, IMG_Y + cy - map_label_height(a->alert_num) / 2);
+                if (uw) lv_obj_set_pos(a->alert_unit, x + w + 4, IMG_Y + cy - map_label_height(a->alert_unit) / 2);
+                return;
+            }
+            lv_obj_add_flag(a->alert_unit, FL_HIDDEN);
+        }
+        map_number_fit(a->alert_num, a->toast1, 236, CARD_Y1 - CARD_Y0 - 6);
+        map_number_center(a->alert_num, 128, cy);
+    }
+}
 static void render(MapApp *a) {
     u32 px, t0 = lv_tick_get(), st[3], t3, dt;
     int full = mm_full(music_streaming(), a->music_route_only, lv_tick_get() - a->t_touch);
@@ -351,10 +442,10 @@ static void render(MapApp *a) {
     mf_scale(a->view.zoom, a->view.sh, 100u, &px);           /* the controls and the scale bar are drawn into the picture (mapui.h); their labels are lv labels */
     mu_draw_ex(&a->cv, (int)a->menu, a->view.angle, a->fix.percent, (int)a->fix.has_progress, px, (int)a->follow, (int)off_row(a));
     if (!a->menu && off_row(a)) mu_play_btn(&a->cv, (int)a->mh, (int)a->offline.playing);
-    if (!a->menu && a->big && a->fix.has_progress) { char tb[TXT_MAX]; ring_text(a, tb); mu_top_big(&a->cv, tb); }
-    if (!a->menu && a->toast_on) mu_strip(&a->cv, CARD_Y0, CARD_Y1, a->toast1);
+    if (!a->menu && a->big && a->fix.has_progress) mu_top_big(&a->cv);
+    if (!a->menu && a->toast_on && a->g_shown == MG_SHOW_NONE) mu_strip(&a->cv, CARD_Y0, CARD_Y1);
     if (a->menu == 2 && !off_row(a)) mu_track_disabled(&a->cv);
-    if (a->g_shown != MG_SHOW_NONE) mu_gps_card(&a->cv);
+    if (!a->pop && a->g_shown != MG_SHOW_NONE) mu_gps_card(&a->cv);
     if (a->menu == 2 && a->offline.playing && off_row(a)) {
         int y = MU_BOTTOM((int)a->mh) + 38;
         mu_rbox_col(&a->cv, 70, MU_BOTTOM((int)a->mh), 124, (int)a->mh - 12, 18, MU_CYAN);
@@ -370,6 +461,7 @@ static void render(MapApp *a) {
     a->rt_sum += dt; if (dt > PACE_MS) a->rt_late++;
     if (dt >= a->rt_max) { a->rt_max = dt; a->rt_st[0] = st[0] - t0; a->rt_st[1] = st[1] - st[0]; a->rt_st[2] = st[2] - st[1]; a->rt_st[3] = t3 - st[2]; }
     a->made++;
+    map_number_overlays(a);
     if (a->img) lv_obj_invalidate(a->img);
 }
 static void total_text(char *b, u32 m);
@@ -378,12 +470,14 @@ static void total_text(char *b, u32 m);
    is "No reply from phone", and any new request clears the route shown, so a stale route is never kept. ---- */
 /* the route the position runs along: a found route when there is one (the phone then reports progress along it), else the map's own */
 static const MfMap *route_map(const MapApp *a, MfMap *tmp) {
-    if (!a->rt_len || a->rt.n < 2u) return &a->map;
+    if (a->off_on || !a->rt_len || a->rt.n < 2u) return &a->map;
     mcopy(tmp, &a->map, sizeof *tmp); tmp->buf = a->rt.pts; tmp->route_off = 0; tmp->nroute = a->rt.n; tmp->length_m = a->rt.length_m;
     return tmp;
 }
 static void focus_fix(MapApp *a);
 static void rt_card(MapApp *a, const char *t, const char *d, u32 now, u32 ms) { a->rt_title = t; a->rt_detail = d; a->rt_msg_until = now + ms; a->rt_msg_ver++; a->dirty = 1; }
+static void reset_lap(MapApp *a, u32 now);
+static void step_clear(void);
 static void rt_clear(MapApp *a) { a->rt_len = 0; a->rt.n = 0; a->rt.pts = 0; a->rt_pending = 0; a->rt_msg_until = 0; a->dirty = 1; }
 /* the status file's sequence when it differs from seq0 (0 when unreadable or unchanged) and its code */
 static u32 rt_status(u32 seq0, u32 *code) {
@@ -393,16 +487,31 @@ static u32 rt_status(u32 seq0, u32 *code) {
 }
 /* the overlay announced by an answer: 1 when it is a whole route of this map with the answer's sequence, and it is installed */
 static int rt_install(MapApp *a, u32 seq) {
-    u8 *b = (u8 *)app_malloc(MR_MAX_BYTES + 1u); i32 fd; u32 n = 0; MrRec r; int ok = 0;
-    if (!b) return 0;
+    u8 *b = a->rt_buf; i32 fd; u32 n = 0; MrRec r; int ok = 0;
+    if (!b || a->rt_len || !a->slot_valid) return 0;
     fd = f_open(MR_PATH, "r");
     if (fd >= 0) { i32 k = f_read(fd, b, MR_MAX_BYTES + 1u); if (k > 0) n = (u32)k; f_close(fd); }
-    if (n && mr_parse(a->map.scale, b, n, &r) && r.crc == a->map_crc && r.seq == seq && a->slot_valid && a->rt_buf) {
-        mcopy(a->rt_buf, b, n);
+    if (n && mr_confirmed(a->map.scale, b, n, seq, a->map_crc, &r)) {
         a->rt.pts = a->rt_buf + MR_HEADER; a->rt.n = r.n; a->rt.length_m = r.length_m; a->rt.seq = r.seq; a->rt.crc = r.crc; a->rt_len = n; ok = 1; a->dirty = 1;
     }
-    app_free(b);
     return ok;
+}
+/* Restore only the latest confirmed route for the selected map. */
+/* Invalidate the existing fixed overlay file, without touching the phone's
+   answer sequence. A tombstone cannot pass mr_confirmed on reopen. */
+static int rt_forget(void) {
+    static const u8 gone[4] = {'R','T','E','0'};
+    i32 fd = f_open(MR_PATH, "r"), n;
+    if (fd < 0) return 1;
+    f_close(fd);
+    fd = f_open(MR_PATH, "w");
+    if (fd < 0) return 0;
+    n = f_write(fd, gone, sizeof gone); f_close(fd);
+    return n == (i32)sizeof gone;
+}
+static void rt_restore(MapApp *a) {
+    u32 code = 0, seq = rt_status(0, &code);
+    if (seq && code == MR_OK && rt_install(a, seq)) a->rt_seq = seq;
 }
 static void rt_poll(MapApp *a, u32 now) {
     u32 code = 0, seq;
@@ -413,7 +522,7 @@ static void rt_poll(MapApp *a, u32 now) {
     if (!seq) return;
     a->rt_pending = 0; a->rt_seq = seq;
     if (code == MR_OK) {
-        if (rt_install(a, seq)) { if (a->fix.has_pos && !a->off_on) { a->fix.has_progress = 0; focus_fix(a); a->ui_dirty = 1; } total_text(a->rt_dbuf, a->rt.length_m); rt_card(a, mr_title(MR_OK), a->rt_dbuf, now, RT_CARD_OK_MS); }
+        if (rt_install(a, seq)) { if (a->off_on) { a->off_on = 0; a->offline.playing = 0; a->fix.has_pos = 0; step_clear(); } a->fix.has_progress = 0; reset_lap(a, now); if (a->fix.has_pos) { focus_fix(a); a->ui_dirty = 1; } total_text(a->rt_dbuf, a->rt.length_m); rt_card(a, mr_title(MR_OK), a->rt_dbuf, now, RT_CARD_OK_MS); }
         else rt_card(a, mr_title(MR_E_FILE), mr_detail(MR_E_FILE), now, RT_CARD_FAIL_MS);
     } else rt_card(a, mr_title(code), mr_detail(code), now, RT_CARD_FAIL_MS);
 }
@@ -461,6 +570,7 @@ static void settings_show(MapApp *a) {
 static void show(MapApp *a) {
     char b[TXT_MAX], *q; u32 px, len = mf_scale(a->view.zoom, a->view.sh, 100u, &px);
     if (a->pop) { popup_hide_root_labels(a); return; }
+    if (!a->dirty) map_number_overlays(a);
     if (len >= 1000u) { q = putn(b, len / 1000u, 1); put(q, " km"); } else { q = putn(b, len, 1); put(q, " m"); }
     set_txt(a->l_scale, a->cs, b);
     { u32 k; for (k = 0; k < 4u; k++) if (a->l_sh[k]) set_txt(a->l_sh[k], a->csh[k], b); }
@@ -488,6 +598,15 @@ static void show(MapApp *a) {
       if (a->l_controls[0]) lv_label_set_text(a->l_controls[0],a->menu == 4 ? "Settings" : a->menu == 5 ? "Screen timeout" : a->menu == 6 ? "Music playing" : "Controls");
     }
     settings_show(a);
+    /* Status surface is rasterized below LVGL labels. Keep the header and tabs,
+       but hide the potentially overlapping settings/pace text while it is up. */
+    if (a->g_shown != MG_SHOW_NONE) {
+        u32 k;
+        for (k=4; k<7; k++) if (a->l_controls[k]) lv_obj_add_flag(a->l_controls[k], FL_HIDDEN);
+        for (k=0; k<8; k++) if (a->l_settings[k]) lv_obj_add_flag(a->l_settings[k], FL_HIDDEN);
+        if (a->l_pace) lv_obj_add_flag(a->l_pace, FL_HIDDEN);
+        if (a->slot_warning) lv_obj_add_flag(a->slot_warning, FL_HIDDEN);
+    } else if (a->slot_warning && !a->slot_valid) lv_obj_clear_flag(a->slot_warning, FL_HIDDEN);
 }
 /* the route's length for the ring: "850 m", "4.2km", "12km" */
 static void total_text(char *b, u32 m) {
@@ -537,7 +656,7 @@ static void img_ev(lv_event_t *e) {
         if (!a->drift && z != MU_DEAD && a->g_shown != MG_SHOW_NONE) {
             if (a->g_shown == MR_SHOW_CARD) a->rt_msg_until = 0;
             mg_dismiss(&a->mg, a->g_shown); a->g_shown = MG_SHOW_NONE;
-            lv_obj_add_flag(a->g_box, FL_HIDDEN); a->dirty = 1;
+            lv_obj_add_flag(a->g_box, FL_HIDDEN); a->dirty = a->ui_dirty = 1;
         }
         if (!a->drift && z == MU_NONE && (a->menu == 1 || a->menu == 2)) { a->menu = 0; a->dirty = 1; a->ui_dirty = 1; }   /* a tap on the map closes the menu */
         else if (!a->drift && z == MU_NONE && lv_tick_get() - a->t0 >= EXIT_GUARD_MS && pin_at(a, a->pt[0], a->pt[1] - IMG_Y) >= 0) route_popup(a);   /* a tap on a pin: its name and the route choices */
@@ -875,7 +994,8 @@ static MapResident *mr_attach(u32 *err) {
         *err = 2;
         if (!msv_ptr_ok(p)) return 0;
         r = (MapResident *)p;
-        if (r->magic != MR_MAGIC || r->abi != MR_ABI || r->size != sizeof *r) return 0;
+        if (r->magic != MR_MAGIC) return 0;
+        if (r->abi != MR_ABI || r->size != sizeof *r) { r->armed = 0; return 0; }
         if (!mr_same_code(r, lo, hi)) { r->armed = 0; return 0; }   /* the copy of another Map build: silence it, the app vibrates itself */
         *err = 0; return r;
     }
@@ -897,8 +1017,13 @@ static MapResident *mr_attach(u32 *err) {
    current settings and feed. */
 static void mr_takeback(MapApp *a) {
     MapResident *r = a->mr;
+    if (a->mr_reset) { /* local run/map reset wins over stale resident state, before any evaluation */
+        a->mr_reset = 0; a->mr_seen = r->wevals; ma_init(&r->st, a->lap); r->buzz2 = 0;
+        return;
+    }
     if (r->wevals != a->mr_seen) {
         a->mr_seen = r->wevals;
+        if (!a->off_on && !a->mg.stop && r->feed == MR_FEED_GPS && (!a->pos_last || (i32)(r->pos_last - a->pos_last) > 0)) { a->pos_seq = r->pos_seq; a->pos_last = r->pos_last; }
         if (a->off_on && r->st.lap != a->lap && (r->feed == MR_FEED_TIME || r->feed == MR_FEED_STEPS)) a->lap_snap = 1;
         if (a->off_on && (r->feed == MR_FEED_TIME || r->feed == MR_FEED_STEPS)) { mcopy(&a->offline, &r->off, sizeof a->offline); mcopy(&a->steps, &r->steps, sizeof a->steps); a->off_t = r->off_t; }
     }
@@ -906,14 +1031,19 @@ static void mr_takeback(MapApp *a) {
 }
 static void mr_publish(MapApp *a) {
     MapResident *r = a->mr; MfMap rm;
-    if (a->mr_reset) { a->mr_reset = 0; ma_init(&r->st, a->lap); }
     if (a->mr_cfg_new) { a->mr_cfg_new = 0; ma_rebase(&r->st, &a->acfg); }
     r->cfg = a->acfg;
     /* GPS only while the phone's feed delivers (a new fix within MR_GPS_FRESH_MS): a closed Map with no feed reads no file */
     r->feed = a->err ? MR_FEED_NONE : a->off_on ? (a->off_mode == MC_MODE_STEPS ? MR_FEED_STEPS : MR_FEED_TIME)
-            : a->slot_valid && a->pos_last && lv_tick_get() - a->pos_last < MR_GPS_FRESH_MS ? MR_FEED_GPS : MR_FEED_NONE;
-    r->map_crc = a->map_crc; r->need_crc = a->manifest != 0u; r->route_m = route_map(a, &rm)->length_m; r->total16 = mo_total(&a->map);
-    r->speed = a->speed; r->stride = a->stride; r->off_t = a->off_t; r->pos_seq = a->pos_seq;
+            : !a->rt_pending && !a->mg.stop && a->slot_valid && a->pos_last && lv_tick_get() - a->pos_last < MR_GPS_FRESH_MS ? MR_FEED_GPS : MR_FEED_NONE;
+    if (a->rt_len && !a->off_on && a->slot_valid) {
+        if (r->overlay_seq != a->rt.seq || r->map_crc != a->map_crc || r->overlay_n != a->rt.n) {
+            mcopy(r->overlay_pts, a->rt.pts, a->rt.n * 4u);
+            r->overlay_seq = a->rt.seq; r->overlay_n = a->rt.n; r->overlay_scale = a->map.scale;
+        }
+    } else { r->overlay_seq = 0; r->overlay_n = 0; }
+    r->map_crc = a->map_crc; r->need_crc = a->manifest != 0u; r->route_m = a->off_on ? a->map.length_m : route_map(a, &rm)->length_m; r->total16 = mo_total(&a->map);
+    r->speed = a->speed; r->stride = a->stride; r->off_t = a->off_t; r->pos_seq = a->pos_seq; r->pos_last = a->pos_last;
     mcopy(&r->off, &a->offline, sizeof r->off); mcopy(&r->steps, &a->steps, sizeof r->steps);
 }
 /* Every tick: the heartbeat that keeps the worker quiet, and four times a second the hand-over (never waits for the lock). */
@@ -921,9 +1051,16 @@ static void mr_sync(MapApp *a, u32 now, int force) {
     MapResident *r = a->mr;
     if (!r) return;
     r->beat = now;
-    if (!force && now - a->mr_pub_t < 250u) return;
+    if (!force && !a->mr_reset && now - a->mr_pub_t < 250u) return;
     if (!mr_try_lock(r, MR_LOCK_APP)) return;
     mr_takeback(a); mr_publish(a); mr_unlock(r); a->mr_pub_t = now;
+}
+/* Stop and successful map selection end the run, unlike pause or close. */
+static void reset_lap(MapApp *a, u32 now) {
+    a->lap = 1; a->lap_snap = 0; a->toast_on = 0; a->buzz2 = 0;
+    ma_init(&a->ast, 1u);
+    if (a->mr) { a->mr_reset = 1; mr_sync(a, now, 1); }
+    a->dirty = a->ui_dirty = 1;
 }
 static void alert_show(MapApp *a, u32 now, int ev, u32 value) {      /* the strip for alert_s seconds and, when set, one vibration (two for a lap) */
     char *q = a->toast1; u32 n = ma_buzzes(&a->acfg, ev);
@@ -1007,8 +1144,21 @@ static void poll_pos(MapApp *a, u32 now) {
             m.accuracy_m = f.accuracy_m; m.has_pos = 1; m.x16 = f.x16; m.y16 = f.y16; m.has_progress = f.has_progress; m.percent = f.percent; m.remaining_m = f.remaining_m;
             a->pos_seq = f.seq; a->pos_last = now; a->pos_ok = 1;
             if (!a->pos_seen++) log_save(a);                   /* once: the first fix is on record for the capture */
-            mo_seed_record(&a->gps_seed, f.has_progress, f.percent);
-            if (a->off_on) step_clear();
+            if (a->off_on) {
+                step_clear(); a->off_on = 0; a->offline.playing = 0; mo_steps_rebase(&a->steps);
+                if (a->rt_len) { a->fix.has_progress = 0; reset_lap(a, now); }
+            }
+            if (a->rt_len) {
+                u32 prev_valid = a->fix.has_progress, prev_pct = a->fix.percent;
+                if (a->mr && !a->mr_reset && mr_try_lock(a->mr, MR_LOCK_APP)) {
+                    prev_valid = a->mr->st.has_prev; prev_pct = a->mr->st.prev_pct; mr_unlock(a->mr);
+                }
+                m.has_progress = mr_project(a->rt.pts, a->rt.n, a->map.scale, a->rt.length_m,
+                                            m.x16, m.y16, m.accuracy_m, prev_valid, prev_pct,
+                                            &m.percent, &m.remaining_m);
+                if (!m.has_progress) m.percent = m.remaining_m = 0;
+            } else if (a->rt_pending) { m.has_progress = m.percent = m.remaining_m = 0; }
+            mo_seed_record(&a->gps_seed, !a->rt_len && !a->rt_pending && f.has_progress, f.percent);
             a->off_on = 0; a->offline.playing = 0; mo_steps_rebase(&a->steps);
             map_set_fix(a, &m); a->dirty = 1;
         }
@@ -1020,7 +1170,7 @@ static void poll_pos(MapApp *a, u32 now) {
 /* ---- the drawn controls: each tap is ignored in the first EXIT_GUARD_MS (the tap that opened the app releases on the picture) ---- */
 static void set_zoom(MapApp *a, u32 zl) { if (zl < a->zmin) zl = a->zmin; a->vw_on = 0; a->zl = zl; mf_level(&a->view, zl); md_view_update(&a->view); changed(a); }
 static void leave(MapApp *a) {
-    if (a->mr) a->mr->armed = 0;                 /* the Map's own Exit ends the run: no more background alerts (closing any other way keeps them) */
+    if (a->mr && !(a->rt_len && !a->off_on && !a->mg.stop && a->pos_last && lv_tick_get() - a->pos_last < MR_GPS_FRESH_MS)) a->mr->armed = 0; /* Exit keeps an active calculated GPS route running */
     log_save(a);
     wm_open(3, -1, 0, BACK_ANIM);                /* the Hub's own "back": the map keeps its swipes, so this is the way out */
 }
@@ -1042,7 +1192,7 @@ static void gps_btn(lv_event_t *e) {
     if (!transport_open(&a->tr)) { gps_end(a, "Not enough memory", "Reopen the map"); return; }
     if (transport_post_text(&a->tr, a->pop_disable ? NT_GPS_OFF : NT_GPS_ON)) {
         if (a->pop_disable) {      /* the band goes to its no-GPS state at once; the phone's answer comes later as a card (gps_status) */
-            MapFix none; fill8(&none, 0, sizeof none); a->gps_pan = 0; mg_stop(&a->mg, lv_tick_get()); map_set_fix(a, &none);
+            MapFix none; fill8(&none, 0, sizeof none); a->gps_pan = 0; a->pos_last = 0; mg_stop(&a->mg, lv_tick_get()); map_set_fix(a, &none); mr_sync(a, lv_tick_get(), 1);
             gps_end(a, "Request sent", "Stopping GPS"); a->pop_close = lv_tick_get() + STOP_SENT_MS;
         }
         else { mg_request(&a->mg, lv_tick_get()); a->gps_pan = 1; a->gps_pan_t = lv_tick_get(); a->pop_close = lv_tick_get() + 1u; }
@@ -1066,10 +1216,10 @@ static void gps_status(MapApp *a, u32 now) {
     if (sc) { mg_stop_done(&a->mg); if (sc == 1) rt_card(a, "GPS stopped", "Phone confirmed", now, RT_CARD_OK_MS); else rt_card(a, "No reply from phone", "Check phone app", now, RT_CARD_FAIL_MS); }
     show = mg_show(&a->mg, (int)a->fix.has_pos, now);
     if (a->rt_msg_until && (i32)(now - a->rt_msg_until) < 0) show = MR_SHOW_CARD; else a->rt_msg_until = 0;
-    if (a->menu) show = MG_SHOW_NONE;
+    if (a->pop) show = MG_SHOW_NONE; /* confirmation dialogs take precedence, not the Controls menu */
     reason = a->mg.reason;
     if (show == a->g_shown && (show != MG_SHOW_UNAVAILABLE || reason == a->g_reason) && (show != MR_SHOW_CARD || a->rt_msg_ver == a->rt_msg_shown)) return;
-    a->g_shown = show; a->g_reason = reason; a->dirty = 1;
+    a->g_shown = show; a->g_reason = reason; a->dirty = 1; a->ui_dirty = 1;
     if (show == MG_SHOW_NONE) { lv_obj_add_flag(a->g_box, FL_HIDDEN); return; }
     if (show == MR_SHOW_CARD) { a->rt_msg_shown = a->rt_msg_ver; set_txt(a->g_t1, a->g_c1, a->rt_title); set_txt(a->g_t2, a->g_c2, a->rt_detail); }
     else { set_txt(a->g_t1, a->g_c1, mg_title(show)); set_txt(a->g_t2, a->g_c2, mg_detail(show, reason)); }
@@ -1095,7 +1245,7 @@ static void route_send(MapApp *a, u32 mode) {
     mr_text(text, mode, a->rt_x, a->rt_y, a->map_crc);
     if (!transport_open(&a->tr)) { rt_card(a, "Not enough memory", "Reopen the map", now, RT_CARD_FAIL_MS); return; }
     { u32 c0 = 0; a->rt_seq = rt_status(0, &c0); }   /* the sequence now there: only a different one is the answer */
-    if (transport_post_text(&a->tr, text)) { rt_clear(a); a->rt_pending = 1; a->rt_t_req = now; a->rt_t_poll = now; rt_card(a, "Finding route...", "Waiting for phone", now, RT_REPLY_MS); }
+    if (transport_post_text(&a->tr, text)) { rt_clear(a); a->rt_pending = 1; a->rt_t_req = now; a->rt_t_poll = now; if (!a->off_on) { a->fix.has_progress = 0; reset_lap(a, now); } rt_card(a, "Finding route...", "Waiting for phone", now, RT_REPLY_MS); }
     else if (a->tr.nt.why == NT_NO_PHONE) rt_card(a, "Phone disconnected", "Reconnect the phone", now, RT_CARD_FAIL_MS);
     else if (a->tr.nt.why == NT_NO_NOTICE) rt_card(a, "Restore the link", "through companion app", now, RT_CARD_FAIL_MS);
     else rt_card(a, "Request failed", "Try again", now, RT_CARD_FAIL_MS);
@@ -1167,6 +1317,7 @@ static void slot_btn(lv_event_t *e) {
     if(i==MLS_COUNT) return;
     st=slots_read(a->slots); if(st==0 && a->manifest) st=-1; if(st>0 && !a->manifest) multi_guard(); a->manifest=st>0?1u:st<0?2u:0u;
     if(st<0 || (st==0 && i!=0) || (st>0 && !a->slots[i].name[0])) { set_txt(a->pop_txt,a->cp,"Slot unavailable"); return; }
+    if (a->rt_pending) { set_txt(a->pop_txt,a->cp,"Wait for route reply"); return; }
     view_save(a); old=a->slot;
     st=load(a,i);
     if(st!=MF_OK) {
@@ -1185,8 +1336,9 @@ static void slot_btn(lv_event_t *e) {
     }
     fill8(&a->fix,0,sizeof a->fix); fill8(&a->offline,0,sizeof a->offline); fill8(&a->gps_seed,0,sizeof a->gps_seed); fill8(&a->steps,0,sizeof a->steps);
     a->off_on=0; a->follow=0; a->vw_on=0; a->ang_on=0; a->loc_fit=0; a->pos_base=0; a->pos_seen=0; a->pos_last=0;
-    if(a->mr) a->mr_reset=1; else ma_init(&a->ast,a->lap);            /* another map: its first fix is a baseline */
-    rt_clear(a);
+    step_clear(); rt_clear(a);
+    if (!rt_forget()) rt_card(a, "Route clear failed", "Reload map to retry", lv_tick_get(), RT_CARD_FAIL_MS);
+    reset_lap(a, lv_tick_get());                       /* another map: a new run, not the previous checkpoint */
     a->zmin=mf_zmin(&a->map,FIT_PX); a->zl=mf_fit(&a->map,&a->view,FIT_PX); a->dirty=1; a->ui_dirty=1;
     active_save(a->slot,a->map_crc); a->pop_close=lv_tick_get()+1u;
     if(a->slot_warning) lv_obj_add_flag(a->slot_warning,FL_HIDDEN);
@@ -1298,7 +1450,7 @@ static void act(MapApp *a, u32 zone, int repeating) {
             MapFix none; fill8(&none, 0, sizeof none);
             a->offline.playing = 0; a->offline.distance16 = a->offline.rem = a->steps.rem = 0; mo_steps_rebase(&a->steps);
             step_clear();
-            a->off_on = 0; a->lap_snap = 0; a->follow = 0; a->vw_on = 0; a->loc_fit = 0; map_set_fix(a, &none); changed(a); return;
+            a->off_on = 0; a->lap_snap = 0; a->follow = 0; a->vw_on = 0; a->loc_fit = 0; reset_lap(a, now); map_set_fix(a, &none); changed(a); return;
         }
         if (!a->off_on) { mo_start(&a->offline, &a->gps_seed, total); a->off_on = 1; a->off_t = now; }
         offline_tick(a, now, 0);
@@ -1356,7 +1508,8 @@ static void *map_create(lv_obj_t *root) {
     if (!a->err) {
         md_canvas(&a->cv, a->pix, MAP_W, a->mh, 16);
         if(a->slot_valid) load_refs(a);
-        a->rt_buf = (u8 *)app_malloc(MR_MAX_BYTES + 1u);   /* no route is shown from an earlier visit: only an answer to a request of this visit installs one */
+        a->rt_buf = (u8 *)app_malloc(MR_MAX_BYTES + 1u);
+        rt_restore(a);
         a->zmin = mf_zmin(&a->map, FIT_PX); a->zl = mf_fit(&a->map, &a->view, FIT_PX);
         { md_u8 b[MU_VIEW_BYTES]; md_u32 zl, ang; int cx, cy;      /* the view the map was left in, if it is for this map */
           if (blob_load(VIEW_PATH, b, MU_VIEW_BYTES) && mu_view_unpack(b, mu_map_key(&a->map, a->fsize) ^ a->map_crc, &zl, &ang, &cx, &cy)) {
@@ -1379,6 +1532,9 @@ static void *map_create(lv_obj_t *root) {
         a->l_total = mk_text(root, MU_TBOX_X0, IMG_Y + MU_HY - 10, MU_TBOX_X1 - MU_TBOX_X0, FT_SMALL, C_WHITE, ALIGN_CENTER, "-");
         { static const short off[4][2] = { { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } }; u32 k;
           for (k = 0; k < 4u; k++) a->l_sh[k] = mk_text(root, 128 + off[k][0], IMG_Y + MU_SCALE_Y((i32)a->mh) - 34 + off[k][1], MU_SCALE_RIGHT - 128, FT_SMALL, C_BLACK, 3, "-"); }
+        a->big_label = map_number_label(root);
+        a->alert_num = map_number_label(root);
+        a->alert_unit = map_number_label(root);
         a->lap = 1; a->acfg.pct = MC_DEF_ALERT_PCT; a->acfg.metres = 0; a->alert_s = MC_DEF_ALERT_S; a->acfg.flags = MC_F_ALL; ma_init(&a->ast, 1u);
         a->l_pace = mk_text(root, 20, IMG_Y + MU_PACE_VALUE((int)a->mh) + (a->mh < 336 ? 1 : 2), 216, a->mh < 336 ? FT_SMALL : ROBOTO_MEDIUM(1), C_WHITE, ALIGN_CENTER, "-"); lv_obj_add_flag(a->l_pace, FL_HIDDEN);
         a->l_controls[0] = mk_text(root, 50, IMG_Y + 20, 170, FT_BTN, C_WHITE, ALIGN_LEFT, "Controls");
@@ -1409,7 +1565,10 @@ static void *map_create(lv_obj_t *root) {
         a->mr = mr_attach(&a->mr_err);                               /* the resident alert worker: armed while the run goes on, also after a close */
         if (a->mr) {
             MapResident *r = a->mr;
-            if (r->armed && r->map_crc == a->map_crc) a->mr_seen = r->wevals + 1u;   /* a run that went on while closed: take its estimate and lap back */
+            if (r->armed && r->map_crc == a->map_crc && r->overlay_seq == (a->rt_len && !a->off_on ? a->rt.seq : 0u) && (a->off_on || r->feed == MR_FEED_GPS)) {
+                a->mr_seen = r->wevals + 1u;
+                if (r->feed == MR_FEED_GPS) { a->pos_base = 1; a->pos_seq = r->pos_seq; a->pos_last = r->pos_last; }
+            }   /* a run that went on while closed: take its estimate and lap back */
             else a->mr_reset = 1;                                   /* a new run: the lap of the checkpoint, the first fix is a baseline */
             r->armed = 1; mr_sync(a, a->t0, 1);
         }

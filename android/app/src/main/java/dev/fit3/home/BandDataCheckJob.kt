@@ -126,7 +126,11 @@ object BandDataCheckJob {
                 drains = true, idleMs = 120_000L, cancelled = { cancelled.get() }) { files -> work(files) }
         }
         val result = try {
-            check.run(which, band, progress = { p, text -> percent = p; message = text; BandLink.reportProgress(p); changed() })
+            // The songs come from the band's own scan after this request (seconds), not from reading all 255 slot headers (about a minute).
+            check.run(which, band, progress = { p, text -> percent = p; message = text; BandLink.reportProgress(p); changed() }, music = {
+                val snap = try { MusicIndexFetch.fresh(ctx) { cancelled.get() } } catch (_: java.util.concurrent.CancellationException) { throw BandDataCheck.Cancelled() }
+                MusicIndex.toSlots(snap ?: throw BandFiles.BandException("the band did not publish a fresh music index; open Music on the band once"))
+            })
         } catch (e: Exception) {
             BandDataCheck.Result(which.map { BandDataCheck.Report(it, BandDataCheck.Verdict.FAILED, "the check stopped (${e.message ?: e.javaClass.simpleName})") })
         }

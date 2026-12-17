@@ -58,11 +58,10 @@ class SetupGuide(
                 setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(key, checked).apply() }
             }, LinearLayout.LayoutParams(-1, -2))
             when (index) {
+                0 -> action(R.string.setup_permissions_button, requestPermissions)
                 1 -> {
-                    action(R.string.setup_bluetooth) {
-                        runCatching { act.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
-                            .onFailure { Toast.makeText(act, R.string.setup_action_unavailable, Toast.LENGTH_LONG).show() }
-                    }
+                    action(R.string.setup_bluetooth) { openSetupSystemSettings(act, Settings.ACTION_BLUETOOTH_SETTINGS) }
+                    action(R.string.setup_system_apps) { openSetupSystemSettings(act, Settings.ACTION_APPLICATION_SETTINGS) }
                     action(R.string.setup_firmware_button) { navigate(openFirmware) }
                 }
                 2 -> action(R.string.setup_wearable_button) { navigate(openWearable) }
@@ -125,4 +124,10 @@ class SetupGuide(
         dialog.show()
         handler.postDelayed(updatePing, 1000)
     }
+}
+
+/** Open only a system settings page; the user chooses whether to change anything. */
+internal fun openSetupSystemSettings(act: Activity, action: String) {
+    runCatching { act.startActivity(Intent(action)) }
+        .onFailure { Toast.makeText(act, R.string.setup_action_unavailable, Toast.LENGTH_LONG).show() }
 }

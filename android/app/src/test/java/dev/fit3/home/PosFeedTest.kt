@@ -11,7 +11,7 @@ class PosFeedTest {
     private class Clock { var t = 0L }
     private fun band(clk: Clock, b: MockBand, extra: Long = 0) = BandFiles(b.input, b.output) { clk.t += it + (if (it == 250L) extra else 0L) }
     private fun feed(clk: Clock, src: FixSource, cancel: () -> Boolean, st: MutableList<PosFeed.Status> = ArrayList(), backoff: List<Long> = listOf(2000, 4000)) =
-        PosFeed(src, { clk.t }, { clk.t += it }, cancel, { st += it }, 1000, backoff, mapForSession = { FeedMap(route.first(), route, 111) })
+        PosFeed(route, src, { clk.t }, { clk.t += it }, cancel, { st += it }, 1000, backoff)
     private fun rec(b: MockBand) = MapPos.decode(b.files[MapPos.PATH]!!)!!
 
     @Test fun replaySourceWalksTheRouteAtWalkingSpeed() {
@@ -88,11 +88,10 @@ class PosFeedTest {
         val clk = Clock(); val b = MockBand()
         val bytes = MapBuilder.buildArea(MapBounds(47.095, 8.095, 47.105, 8.105), emptyList()).bytes
         b.files[MapSend.PATH] = bytes
-        val f = PosFeed({ Fix(47.101, 8.102, 5.0) }, { clk.t }, { clk.t += it }, { clk.t >= 1500 },
+        val f = PosFeed(emptyList(), { Fix(47.101, 8.102, 5.0) }, { clk.t }, { clk.t += it }, { clk.t >= 1500 },
             mapForSession = { files -> FeedMap.fromBand(files.read(MapSend.PATH, MapFile.BUDGET_BYTES)!!, bytes, route) })
         f.session(band(clk, b))
         val r = rec(b)
-        assertEquals(MapSlots.crc(bytes), r.mapCrc)
         val expected = LocalFrame(LatLon(47.1, 8.1)).toLocal(LatLon(47.101, 8.102))
         assertEquals(expected.x, r.x / 16.0, 0.1); assertEquals(expected.y, r.y / 16.0, 0.1)
         assertNull(r.percent); assertNull(r.remainingM)
@@ -109,12 +108,12 @@ class PosFeedTest {
         val clk = Clock(); val b = MockBand()
         val map = FeedMap(LatLon(47.0, 8.0), route, 111)
         val found = listOf(LatLon(47.001, 8.0), LatLon(47.002, 8.0))            // 111 m, the fix is at its start
-        val f = PosFeed({ Fix(47.001, 8.0, 5.0) }, { clk.t }, { clk.t += it }, { clk.t >= 1500 },
+        val f = PosFeed(emptyList(), { Fix(47.001, 8.0, 5.0) }, { clk.t }, { clk.t += it }, { clk.t >= 1500 },
             mapForTick = { map }, foundRoute = { FoundRoute(111, found, 1) })
         f.session(band(clk, b))
         val r = rec(b)
         assertEquals(111.0, r.remainingM!!.toDouble(), 3.0)                       // along the found route, not the 1.6 km map route
-        val other = PosFeed({ Fix(47.001, 8.0, 5.0) }, { clk.t }, { clk.t += it }, { clk.t >= 3000 },
+        val other = PosFeed(emptyList(), { Fix(47.001, 8.0, 5.0) }, { clk.t }, { clk.t += it }, { clk.t >= 3000 },
             mapForTick = { map }, foundRoute = { FoundRoute(222, found, 1) })
         other.session(band(clk, b))
         assertTrue(rec(b).remainingM!! > 1000)                                    // a route for another map is ignored
@@ -124,7 +123,7 @@ class PosFeedTest {
         val clk = Clock(); val b = MockBand(); var cycle = 0
         val a = FeedMap(LatLon(47.0, 8.0), route, 111)
         val c = FeedMap(LatLon(47.1, 8.1), null, 222)
-        val f = PosFeed({ Fix(47.101, 8.102, 5.0) }, { clk.t }, { clk.t += it }, { clk.t >= 3500 },
+        val f = PosFeed(emptyList(), { Fix(47.101, 8.102, 5.0) }, { clk.t }, { clk.t += it }, { clk.t >= 3500 },
             mapForTick = { cycle++; when (cycle) { 1 -> a; 2 -> null; else -> c } })
         f.session(band(clk, b))
         val result = rec(b)
@@ -136,16 +135,9 @@ class PosFeedTest {
         assertEquals(3, result.seq) // invalid active record suppressed the second cycle
     }
 
-    @Test fun aSessionWithoutABandMapCannotWritePositions() {
+    @Test fun noActiveMapWritesNothingInTheRouteStartFrame() {
         val clk = Clock(); val b = MockBand()
-        val f = PosFeed({ Fix(47.001, 8.0, 5.0) }, { clk.t }, { clk.t += it }, { clk.t >= 1500 })
-        assertThrows(IllegalStateException::class.java) { f.session(band(clk, b)) }
-        assertNull(b.files[MapPos.PATH])
-    }
-
-    @Test fun noActiveMapWritesNoPositions() {
-        val clk = Clock(); val b = MockBand()
-        val f = PosFeed({ Fix(47.001, 8.0, 5.0) }, { clk.t }, { clk.t += it }, { clk.t >= 3500 }, mapForTick = { null })
+        val f = PosFeed(route, { Fix(47.001, 8.0, 5.0) }, { clk.t }, { clk.t += it }, { clk.t >= 3500 }, mapForTick = { null })
         f.session(band(clk, b))
         assertNull(b.files[MapPos.PATH])
     }
@@ -164,7 +156,7 @@ class PosFeedTest {
         val files = BandFiles(b.input, b.output) { clk.t += it; if (clk.t > 4200) stop = true }
         f.session(files)
         assertTrue(clk.t < 6000)
-        assertEquals(MapPos.SIZE, b.files[MapPos.PATH]!!.size)
+        assertEquals(24, b.files[MapPos.PATH]!!.size)
     }
 
     @Test fun superviseReconnectsWithBackoffAndKeepsSequence() {
@@ -188,7 +180,7 @@ class PosFeedTest {
 
     @Test fun cancelDuringBackoffEndsSupervise() {
         val clk = Clock(); var stop = false
-        val f = PosFeed({ null }, { clk.t }, { clk.t += it; if (clk.t > 500) stop = true }, { stop }, {}, 1000, listOf(60_000))
+        val f = PosFeed(route, { null }, { clk.t }, { clk.t += it; if (clk.t > 500) stop = true }, { stop }, {}, 1000, listOf(60_000))
         f.supervise { throw java.io.IOException("down") }
         assertTrue(clk.t < 1000)
     }
@@ -211,7 +203,7 @@ class PosFeedTest {
 
     @Test fun stopWhileWaitingAfterYieldEndsPromptly() {
         val clk = Clock(); var calls = 0; var stop = false
-        val f = PosFeed({ null }, { clk.t }, { clk.t += it; stop = true }, { stop })
+        val f = PosFeed(route, { null }, { clk.t }, { clk.t += it; stop = true }, { stop })
         f.supervise { if (++calls == 1) throw LinkGate.Yield() else throw LinkException(SyncError.BAND_BUSY, "busy") }
         assertEquals(2, calls)
         assertTrue(clk.t <= 100)
@@ -219,7 +211,7 @@ class PosFeedTest {
 
     @Test fun settingsAreWrittenAtSessionStartAndWhenTheyChange() {
         val clk = Clock(); val b = MockBand(); var cfg = MapCfg(60)
-        val f = PosFeed({ Fix(47.001, 8.0, 5.0) }, { clk.t }, { clk.t += it; if (clk.t > 1500) cfg = MapCfg(0) }, { clk.t >= 3500 }, {}, 1000, listOf(2000), { cfg }, mapForSession = { FeedMap(route.first(), route, 111) })
+        val f = PosFeed(route, { Fix(47.001, 8.0, 5.0) }, { clk.t }, { clk.t += it; if (clk.t > 1500) cfg = MapCfg(0) }, { clk.t >= 3500 }, {}, 1000, listOf(2000), { cfg })
         f.session(band(clk, b))
         assertEquals(MapCfg(0), MapCfg.decode(b.files[MapCfg.PATH]!!))
         assertNotNull(b.files[MapPos.PATH])
@@ -233,7 +225,7 @@ class PosFeedTest {
 
     @Test fun aNewSessionWritesTheSettingsAgain() {
         val clk = Clock(); val b = MockBand()
-        fun run(until: Long) { PosFeed({ Fix(47.001, 8.0, 5.0) }, { clk.t }, { clk.t += it }, { clk.t >= until }, {}, 1000, listOf(2000), { MapCfg(30) }, mapForSession = { FeedMap(route.first(), route, 111) }).session(band(clk, b)) }
+        fun run(until: Long) { PosFeed(route, { Fix(47.001, 8.0, 5.0) }, { clk.t }, { clk.t += it }, { clk.t >= until }, {}, 1000, listOf(2000), { MapCfg(30) }).session(band(clk, b)) }
         run(1500); b.files.remove(MapCfg.PATH); run(3000)
         assertEquals(MapCfg(30), MapCfg.decode(b.files[MapCfg.PATH]!!))
     }

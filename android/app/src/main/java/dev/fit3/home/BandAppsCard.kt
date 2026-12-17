@@ -79,6 +79,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         "main" -> mainButton
         "opuscodec" -> opusCodecButton
         "order" -> if (::saveOrder.isInitialized) saveOrder else null
+        "mkdir" -> null
         null -> null
         else -> { val n = k.removePrefix("rm").toInt(); rowButtons[n] ?: uninstallButton.takeIf { uninstallSlot == n } }
     }
@@ -180,6 +181,12 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         if (e == null) { read.setBackgroundResource(R.drawable.bg_button_secondary); read.setTextColor(ui.color(R.color.text)) }
         (buttons + read).forEach { ui.enable(it, !working) }
         if (e == null) ui.enable(saveOrder, !working && orderDirty)
+    }
+
+    /** Opens the detail (install) page of the catalog app called [name] the next time the screen renders; false if the catalog has none. */
+    fun select(name: String): Boolean {
+        val e = BandApps.visibleEntries(index, table).firstOrNull { it.name == name && it.discoveredSlot == null } ?: return false
+        selected = e; return true
     }
 
     fun back(): Boolean {
@@ -566,6 +573,11 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
                                   else done ?: "", false, key != null)
                     }.onFailure { e ->
                         val full = e as? BandInstall.NoFreeSlotException
+                        if (e is BandFiles.HubFolderMissing) {
+                            BandUiJobs.finish(act.getString(R.string.bandapps_mkdir_title), true, key != null)
+                            AlertDialog.Builder(act).setTitle(R.string.bandapps_mkdir_title).setMessage(R.string.bandapps_mkdir_message)
+                                .setPositiveButton(R.string.bandapps_mkdir_button) { _, _ -> createHubFolder() }.setNegativeButton(R.string.cancel, null).show()
+                        } else
                         if (full != null && entry != null) { table = full.table; BandUiJobs.appTable = full.table; BandUiJobs.replacement = entry to full.table; BandUiJobs.finish(act.getString(R.string.bandapps_full_status)) }
                         else {
                             // An install, removal or order save that failed after its write began leaves a slot or hub.ord in an unknown state.
@@ -576,6 +588,15 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
                 }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) { BandUiJobs.finish(act.getString(R.string.busy), true) }
+    }
+
+    /** After the user confirmed the dialog: one session that sends the fixed MKDIR command and nothing else. */
+    private fun createHubFolder() {
+        val kept = table ?: List(BandInstall.SLOTS) { null }
+        start(act.getString(R.string.bandapps_mkdir_busy), act.getString(R.string.bandapps_mkdir_done), key = "mkdir", refreshTable = false) { files ->
+            files.createHubFolder()
+            BandApps.Outcome(null, kept, fresh = false)
+        }
     }
 
     private fun errorText(e: Throwable): String = when {

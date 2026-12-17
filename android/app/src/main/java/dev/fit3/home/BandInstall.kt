@@ -190,6 +190,7 @@ object BandInstall {
 
     private fun writeChecked(files: BandFiles, path: String, data: ByteArray, progress: (InstallProgress.Step) -> Unit = {}) {
         try { files.write(path, data) { sent, total -> progress(InstallProgress.Step(InstallProgress.Phase.WRITE, sent, total)) } }
+        catch (e: BandFiles.HubFolderMissing) { throw e }
         catch (e: BandFiles.WriteNotStarted) { throw InstallException("the band did not accept the write (${e.message}); nothing was sent and $path is untouched. Run the same command again.") }
         catch (e: java.io.IOException) { throw WriteFailed("transfer failed (${e.message}). " + afterFailedWrite(path)) }
         val back = try { files.read(path, READ_LIMIT) { done, total -> progress(InstallProgress.Step(InstallProgress.Phase.VERIFY, done, total)) } } catch (e: java.io.IOException) { throw WriteFailed("written but the read-back failed (${e.message}). " + afterFailedWrite(path)) }

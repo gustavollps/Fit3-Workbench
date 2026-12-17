@@ -30,9 +30,10 @@ enum { M_GRID = 0, M_PICK = 1, M_APP = 2 };
 
 typedef struct { Icon icon; u8 data[F3X_ICON_SIZE]; } ScIcon;
 typedef struct {
-    lv_obj_t *root, *frame, *pick, *inner, *bar, *cell[SC_N], *prow[SC_SLOTS];   /* the host's container, the grid, the picker's scrolling list, the inner app's container, the tile's back strip, the cells, the picker rows */
+    lv_obj_t *root, *frame, *pick, *inner, *note, *cell[SC_N], *prow[SC_SLOTS];   /* the host's container, the grid, the picker's scrolling list, the inner app's container, the "open the Hub once" notice, the cells, the picker rows */
     ScIcon *ic[SC_N], *pic[SC_SLOTS];                           /* the icons of the filled cells and of the picker rows (0 = none) */
     const App *ia; void *ist, *blk;                             /* the open inner app, its state and its loaded code block */
+    TileSwipe sw;                                               /* tile_app.h: the right swipe in a tile */
     u8 slot[SC_N], pslot[SC_SLOTS], tile, mode, target, lp;      /* the cells' slots; the slot of each picker row; in a tile; M_*; the cell the picker fills; a long press happened since the last press */
 } Sc;
 
@@ -159,7 +160,6 @@ static void sc_show(Sc *t, int mode) {
     if (mode == M_GRID) lv_obj_clear_flag(t->frame, FL_HIDDEN); else lv_obj_add_flag(t->frame, FL_HIDDEN);
     if (mode == M_PICK) lv_obj_clear_flag(t->pick, FL_HIDDEN); else lv_obj_add_flag(t->pick, FL_HIDDEN);
     if (mode == M_APP) lv_obj_clear_flag(t->inner, FL_HIDDEN); else lv_obj_add_flag(t->inner, FL_HIDDEN);
-    if (t->bar) { if (mode == M_GRID) lv_obj_add_flag(t->bar, FL_HIDDEN); else lv_obj_clear_flag(t->bar, FL_HIDDEN); }
 }
 
 /* ---- the picker ---- */
@@ -219,20 +219,23 @@ static void sc_open(Sc *t, int slot) {
     t->ia = a; t->ist = st; t->blk = blk;
 }
 /* In a tile an app opens in the Hub's own app window (hub.c HOST_MODE: window HOST_ID, param 0x100 + slot), full screen with the stock slide, no back strip and no carousel swipe over it (a map can be dragged).
-   The record of that window is filled by hub.c host_register once per boot (the Hub's window, or tile_host.c); until then its create pointer (word 7) is 0 and the app falls back to opening inside the tile. */
+   The record of that window is filled by hub.c host_register once per boot (the Hub's window, or tile_host.c); until then its create pointer (word 7) is 0 and a tap only shows a notice (an app is never opened inside the tile). */
 #define SC_HOST_ID 0x10
+#define SC_HUB_WIN 0x2b                                         /* the replaced World clock window = the Hub's "Applications" window */
 #define SC_HOST_REC ((const u32 *)(0x200fb4e4u + SC_HOST_ID * 0x30u))
 static int sc_host_open(Sc *t, int slot) {
-    char nm[24];
-    if (!t->tile || !SC_HOST_REC[7] || !sc_peek(slot, nm, 0) || sc_same(nm, SC_NAME)) return 0;
-    wm_open(2, SC_HOST_ID, 0x100 + slot, 0xf);
+    char nm[24]; int op = 2;
+    if (!t->tile || !sc_peek(slot, nm, 0) || sc_same(nm, SC_NAME)) return 0;
+    if (!SC_HOST_REC[7]) { wm_open(2, SC_HUB_WIN, 0, 0xf); op = 0; }          /* the Hub's own window registers the app window when it is created (hub.c world_create); a non-Samsung phone cannot open it from the app list */
+    if (!SC_HOST_REC[7]) return 0;
+    wm_open(op, SC_HOST_ID, 0x100 + slot, 0xf);                   /* op 0 (switch) replaces the Hub's list just pushed; op 2 (push) when the record was there already */
     return 1;
 }
 static void sc_cell(lv_event_t *e) {
     Sc *t = (Sc *)lv_event_get_user_data(e); lv_obj_t *o = lv_event_get_target(e); u32 code = lv_event_get_code(e); int i;
     for (i = 0; i < SC_N && t->cell[i] != o; i++) { }
     if (i == SC_N) return;
-    if (code == EV_PRESSED) { t->lp = 0; return; }
+    if (code == EV_PRESSED) { t->lp = 0; if (t->note) lv_obj_add_flag(t->note, FL_HIDDEN); return; }
     if (code == EV_LONG_PRESSED) {                              /* the cell is emptied in place (its widget stays: it is the object being pressed) */
         t->lp = 1;                                              /* also on an empty cell: its release must not open the picker */
         if (t->slot[i] != SC_NONE) { motor_once(1, 1); sc_set(t, i, SC_NONE); }
@@ -241,7 +244,11 @@ static void sc_cell(lv_event_t *e) {
     if (code != EV_CLICKED) return;
     if (t->lp) { t->lp = 0; return; }                           /* the release of a long press is a click too */
     if (t->slot[i] == SC_NONE) sc_pick_open(t, i);
-    else { motor_once(1, 1); if (!sc_host_open(t, t->slot[i])) sc_open(t, t->slot[i]); }
+    else {
+        motor_once(1, 1);
+        if (!t->tile) sc_open(t, t->slot[i]);
+        else if (!sc_host_open(t, t->slot[i]) && t->note) lv_obj_clear_flag(t->note, FL_HIDDEN);   /* never inside the tile: a map there would lose its drags to the carousel */
+    }
 }
 /* what leaves the current screen: the inner app, or the picker. 1 when there was something to leave */
 static int sc_leave(Sc *t) {
@@ -249,11 +256,7 @@ static int sc_leave(Sc *t) {
     if (t->mode == M_PICK) { sc_pick_close(t); return 1; }
     return 0;
 }
-/* in a tile nobody calls back(): the window manager owns the swipe. The strip above the app (TILE_TOP_PAD px, where apps do not build) leaves whatever screen is open. */
-static void sc_bar(lv_event_t *e) {
-    Sc *t = (Sc *)lv_event_get_user_data(e);
-    if (lv_event_get_code(e) == EV_CLICKED) { motor_once(1, 1); sc_leave(t); }
-}
+static int sc_back(void *state);
 static void *sc_create(lv_obj_t *root) {
     Sc *t = (Sc *)app_malloc(sizeof(Sc)); int i; lv_obj_t *base; i32 h;
     if (!t) return 0;
@@ -269,12 +272,15 @@ static void *sc_create(lv_obj_t *root) {
         lv_obj_add_event_cb(t->cell[i], sc_cell, 0, t);
         sc_cell_fill(t, i);
     }
+    if (t->tile) {
+        t->note = mk_box(t->frame, 12, 150, SCREEN_W - 24, 78, 16, C_BTN); lv_obj_add_flag(t->note, FL_HIDDEN);
+        mk_text(t->note, 6, 12, SCREEN_W - 36, FT_BTN, C_WHITE, ALIGN_CENTER, "Cannot open the app window");
+    }
     t->inner = mk_root(root); lv_obj_add_flag(t->inner, FL_HIDDEN);   /* created here, before the glue's sentinel; the inner app sees the same host kind as this app */
     if (t->tile) {
         *(u32 *)((u8 *)t->inner + 0x10) = TILE_HOST_MARK;
-        t->bar = mk_box(root, 0, 0, SCREEN_W, TILE_TOP_PAD, 0, C_BTN); lv_obj_add_flag(t->bar, FL_HIDDEN);
-        lv_obj_add_event_cb(t->bar, sc_bar, 0, t);
-        mk_text(t->bar, 0, 0, SCREEN_W, FT_SMALL, C_WHITE, ALIGN_CENTER, "<");
+        tile_swipe_back(root, &t->sw, sc_back, t);              /* a right swipe goes back (inner app, then picker) and never slides to the neighbouring tile there; on the grid it still slides */
+        lv_obj_set_scrollbar_mode(root, 0);                     /* the screen became scrollable (left only): no scrollbar */
     }
     return t;
 }

@@ -135,7 +135,9 @@ object BandLink {
                 }
             }
             if (cancelled()) throw InterruptedException("Band session cancelled")
-            return work(BandFiles(socket.inputStream, socket.outputStream))
+            val avail = socket.inputStream.available()
+            android.util.Log.i(LOG, "[$who] session start: phone ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE}), band bond=${device.bondState} type=${device.type}, $avail unsolicited B waiting right after connect")
+            return work(BandFiles(socket.inputStream, socket.outputStream).also { f -> f.trace = { android.util.Log.i("BandFiles", "[$who] $it") } })
         } catch (e: java.io.IOException) {
             // A failure here after a good connect is not retried; log how far into the session it happened.
             if (connectedAt != 0L) android.util.Log.w(LOG, "[$who] failed ${android.os.SystemClock.elapsedRealtime() - connectedAt} ms after connect (timedOut=${timedOut.get()}): $e")

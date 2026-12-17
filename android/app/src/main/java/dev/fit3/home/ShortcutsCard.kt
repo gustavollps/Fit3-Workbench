@@ -13,7 +13,7 @@ import org.json.JSONArray
  * Tap a cell to pick an installed app not used in another cell, move the cell (swap with its neighbour) or clear it.
  * Read from band loads the 16 app slots and the file in one band session; Save to band writes and reads back in one session.
  */
-class ShortcutsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.Listener {
+class ShortcutsCard(private val act: Activity, private val ui: Ui, private val openInstallPage: () -> Unit = {}) : BandUiJobs.Listener {
     private val prefs = act.getSharedPreferences("shortcuts", android.content.Context.MODE_PRIVATE)
     private var cells = ShortcutsModel.decodeSaved(prefs.getString("selection", null)) ?: ShortcutsModel.EMPTY
     private var names: List<String?> = loadNames()
@@ -24,6 +24,8 @@ class ShortcutsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.
     private lateinit var draft: TextView
     private lateinit var read: Button
     private lateinit var save: Button
+    private lateinit var notice: TextView
+    private lateinit var gridFrame: LinearLayout
 
     private fun loadNames(): List<String?> = runCatching {
         val a = JSONArray(prefs.getString("names", null) ?: return@runCatching List<String?>(BandInstall.SLOTS) { null })
@@ -62,7 +64,7 @@ class ShortcutsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.
         status = ui.status()
         buttons.clear()
         // The band-shaped 2 x 4 grid (prototype .bandgrid: 174 x 273, #090909, 5dp #444 border, radius 23).
-        val grid = ui.column().apply {
+        val grid = ui.column().also { gridFrame = it }.apply {
             background = android.graphics.drawable.GradientDrawable().apply { setColor(0xFF090909.toInt()); setStroke(ui.dp(5), 0xFF444444.toInt()); cornerRadius = ui.dp(23).toFloat() }
             setPadding(ui.dp(13), ui.dp(18), ui.dp(13), ui.dp(18)); clipChildren = false
         }
@@ -82,6 +84,8 @@ class ShortcutsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.
         }, ui::dp).install()
         val page = ui.column().apply { gravity = android.view.Gravity.CENTER_HORIZONTAL; clipChildren = false }
         page.addView(DesyncChip(act, ui, setOf(BandSection.SHORTCUTS, BandSection.APPS)).view)
+        notice = ui.muted(act.getString(R.string.shortcuts_not_installed)).apply { gravity = android.view.Gravity.CENTER; visibility = View.GONE; setPadding(0, ui.dp(8), 0, 0); setOnClickListener { openInstallPage() } }
+        page.addView(notice)
         page.addView(grid, LinearLayout.LayoutParams(ui.dp(174), ui.dp(273)).apply { topMargin = ui.dp(18); bottomMargin = ui.dp(10) })
         draft = ui.muted("").apply { gravity = android.view.Gravity.CENTER }
         read = ui.secondary(act.getString(R.string.shortcuts_read)) { confirmRead() }
@@ -107,9 +111,27 @@ class ShortcutsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.
         }
         draft.text = if (dirty) "Unsaved changes" else "No changes"
         val busy = working
-        buttons.forEach { it.isEnabled = !busy; it.alpha = if (busy) .5f else 1f }
-        listOf(read, save).forEach { ui.enable(it, !busy) }
+        // The band was read and has no Shortcuts app: the grid is greyed out and tapping it opens the app's install page.
+        val missing = missing()
+        notice.visibility = if (missing) View.VISIBLE else View.GONE
+        gridFrame.isClickable = missing; gridFrame.setOnClickListener(if (missing) View.OnClickListener { openInstallPage() } else null)
+        gridFrame.background = android.graphics.drawable.GradientDrawable().apply { setColor(if (missing) 0xFF2A2A2A.toInt() else 0xFF090909.toInt()); setStroke(ui.dp(5), 0xFF444444.toInt()); cornerRadius = ui.dp(23).toFloat() }
+        buttons.forEach {
+            it.isEnabled = !busy; it.alpha = if (busy) .5f else 1f
+            if (missing) it.background = ui.rounded(0xFF3A3A3A.toInt(), 10) else it.setBackgroundResource(R.drawable.bg_cell)
+            it.greyIcons(missing)
+        }
+        ui.enable(read, !busy && !missing); ui.enable(save, !busy && !missing)
     }
+
+    /** Greys a cell and its icon (black and white, lighter background) while the Shortcuts app is missing. */
+    private fun LinearLayout.greyIcons(grey: Boolean) {
+        val paint = if (grey) android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) }) else null
+        for (k in 0 until childCount) (getChildAt(k) as? ImageView)?.colorFilter = paint
+    }
+
+    /** The band was read and has no Shortcuts app (before any read nothing is known, so the grid stays usable). */
+    private fun missing() = names.any { it != null } && ShortcutsModel.APP_NAME !in names
 
     private fun label(slot: Int): String = when {
         slot == ShortcutsModel.NONE -> act.getString(R.string.shortcuts_empty)
@@ -120,6 +142,7 @@ class ShortcutsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.
     /** The cell picker (prototype "Cell N"): move buttons and Clear on top, then the apps not used in another cell. */
     private fun choose(cell: Int) {
         if (working) return
+        if (missing()) { openInstallPage(); return }
         val slots = ShortcutsModel.options(names, cells, cell).let { base -> if (cells[cell] != ShortcutsModel.NONE && cells[cell] !in base) base + cells[cell] else base }
         val list = ui.column().apply { setPadding(ui.dp(20), ui.dp(4), ui.dp(20), ui.dp(8)) }
         val dialog = AlertDialog.Builder(act).setTitle(act.getString(R.string.shortcuts_pick, cell + 1))

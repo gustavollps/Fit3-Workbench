@@ -18,7 +18,9 @@ import org.json.JSONArray
  */
 class TilesCard(private val act: Activity, private val ui: Ui) : BandUiJobs.Listener {
     private val prefs = act.getSharedPreferences("tiles", android.content.Context.MODE_PRIVATE)
-    private val tileNames = intArrayOf(R.string.tile_world, R.string.tile_together, R.string.tile_stress, R.string.tile_steps, R.string.tile_food)
+    /** World clock and Together exist only on the Samsung phone's stock tile set; on other phones the carousel starts at the third tile ([first] hides the leading two). */
+    private val first = if (android.os.Build.MANUFACTURER.equals("samsung", ignoreCase = true)) 0 else 2
+    private val tileNames = intArrayOf(R.string.tile_world, R.string.tile_together, R.string.tile_stress, R.string.tile_steps, R.string.tile_food).drop(first).toIntArray()
     private var selection = TilesModel.decodeSaved(prefs.getString("selection", null)) ?: BandInstall.TILE_DEFAULTS
     private var names: List<String?> = loadNames()
     private val working get() = BandUiJobs.running
@@ -100,10 +102,10 @@ class TilesCard(private val act: Activity, private val ui: Ui) : BandUiJobs.List
         draft = ui.muted("")
         read = ui.secondary(act.getString(R.string.tiles_read)) { confirmRead() }
         save = ui.primary(act.getString(R.string.tiles_save)) { run(true) }
-        val bottom = ui.column().apply { setPadding(0, ui.dp(14), 0, 0) }
+        val bottom = ui.column().apply { setPadding(0, ui.dp(14), 0, ui.dp(14)) }
         bottom.addView(ui.titleRow(draft, null, ui.row(read, save, gravity = android.view.Gravity.END)))
         bottom.addView(status)
-        val page = ui.column(); page.addView(DesyncChip(act, ui, setOf(BandSection.TILES, BandSection.APPS)).view); page.addView(card); page.addView(panel); page.addView(bottom)
+        val page = ui.column(); page.addView(DesyncChip(act, ui, setOf(BandSection.TILES, BandSection.APPS)).view); page.addView(card); page.addView(bottom); page.addView(panel)
         bandJobChanged()
         return page
     }
@@ -115,7 +117,7 @@ class TilesCard(private val act: Activity, private val ui: Ui) : BandUiJobs.List
         if (installed != names) { names = installed; remember() }
         previews.removeAllViews()
         tileNames.indices.forEach { index ->
-            val slot = selection[index]
+            val slot = selection[index + first]
             val item = ui.column().apply { gravity = Gravity.CENTER; isClickable = true; setOnClickListener { carousel.select(index, true) } }
             item.addView(BandPicker.framedTile(ui, names.getOrNull(slot), if (slot == BandInstall.TILE_NONE) act.getString(tileNames[index]) else if (slot == BandInstall.TILE_ORIGINAL) "Original ${act.getString(tileNames[index])}" else null, 150))
             previews.addView(item, LinearLayout.LayoutParams(ui.dp(170), -1))
@@ -127,7 +129,7 @@ class TilesCard(private val act: Activity, private val ui: Ui) : BandUiJobs.List
     }
 
     private fun updateSelection() {
-        val slot = selection[position]
+        val slot = selection[position + first]
         counter.text = "${position + 1} / ${tileNames.size}"
         tileTitle.text = act.getString(tileNames[position])
         assigned.text = when (slot) { BandInstall.TILE_NONE -> "No app assigned"; BandInstall.TILE_ORIGINAL -> "Original tile"; else -> "Custom app assigned" }
@@ -191,11 +193,11 @@ class TilesCard(private val act: Activity, private val ui: Ui) : BandUiJobs.List
 
     private fun renderCatalog() {
         catalog.removeAllViews()
-        val slots = TilesModel.optionsFor(names, selection[position], position)
+        val slots = TilesModel.optionsFor(names, selection[position + first], position + first)
         if (names.all { it == null }) catalog.addView(ui.muted("Read from band to see installed apps.").apply { setPadding(0, ui.dp(12), 0, 0) })
         val grid = Ui.FlowRow(act, ui.dp(8), ui.dp(12), Gravity.START).apply { setPadding(0, ui.dp(14), 0, 0) }
         slots.forEach { slot ->
-            val selected = slot == selection[position]
+            val selected = slot == selection[position + first]
             val item = ui.column().apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 isEnabled = !working
@@ -203,8 +205,8 @@ class TilesCard(private val act: Activity, private val ui: Ui) : BandUiJobs.List
                 contentDescription = "${label(slot)}${if (selected) ", selected" else ""}"
                 isClickable = true
                 setOnClickListener {
-                    if (!working && selection[position] != slot) {
-                        selection = selection.toMutableList().also { it[position] = slot }; dirty = true
+                    if (!working && selection[position + first] != slot) {
+                        selection = selection.toMutableList().also { it[position + first] = slot }; dirty = true
                         prefs.edit().putBoolean("dirty", true).apply(); remember(); render()
                     }
                 }

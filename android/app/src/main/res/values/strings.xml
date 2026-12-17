@@ -99,6 +99,7 @@
     <string name="shortcuts_title">Shortcuts</string>
     <string name="shortcuts_body">Eight cells (2 columns, 4 rows) for the Shortcuts band app. Tap a cell to pick an installed app, move it or clear it. Read from band first to see the installed apps.</string>
     <string name="shortcuts_empty">+</string>
+    <string name="shortcuts_not_installed">The Shortcuts app is not installed on the band. Tap to install it.</string>
     <string name="shortcuts_unknown">Slot %1$d</string>
     <string name="shortcuts_pick">Cell %1$d</string>
     <string name="shortcuts_clear">Clear</string>
@@ -183,6 +184,11 @@
     <string name="bandapps_remove_message">The app will be removed from your band.</string>
     <string name="bandapps_full_title">No free slot for %1$s</string>
     <string name="bandapps_full_message">All 16 slots are used. Pick the app to delete and replace.</string>
+    <string name="bandapps_mkdir_title">Create the hub folder on the band?</string>
+    <string name="bandapps_mkdir_message">This band has no /user/hub folder (a freshly reset band does not have it, and phones other than Samsung never open the window that creates it). Nothing was written. The companion can create it by sending the band one fixed factory command, 01FI^MKDIR=/user/hub, which only makes that folder (it does nothing if it exists). Then run the install again.</string>
+    <string name="bandapps_mkdir_button">Create folder</string>
+    <string name="bandapps_mkdir_busy">Creating the hub folder…</string>
+    <string name="bandapps_mkdir_done">Hub folder command sent. Run the install again; if it fails the same way, the band did not create it.</string>
     <string name="bandapps_full_status">All 16 slots are used. Pick an app to replace.</string>
     <string name="bandapps_replace_title">Replace %1$s?</string>
     <string name="bandapps_replace_message">This deletes \"%1$s\" from slot %2$d and installs \"%3$s\" there.</string>

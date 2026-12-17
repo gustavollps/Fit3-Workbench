@@ -13,33 +13,60 @@ import java.util.zip.CRC32
 class BandFiles(private val input: InputStream, private val output: OutputStream, private val pause: (Long) -> Unit = { Thread.sleep(it) }) {
     open class BandException(message: String) : IOException(message)
     /** The band did not accept the write command (the "300" or "33bin" step): no data was sent and nothing on the band changed. */
-    class WriteNotStarted(message: String) : BandException(message)
+    open class WriteNotStarted(message: String) : BandException(message)
+    /** The band answered the `33bin` of a /user/hub/ file with its text "open error:-2": the folder does not exist (a freshly reset band; the hub window creates it, but non-Samsung phones never offer that window). Nothing was sent. Only [createHubFolder], called on the user's confirmation, repairs it. */
+    class HubFolderMissing : WriteNotStarted("the band has no $HUB_DIR folder (a freshly reset band does not create it until the Application Hub runs once). Open the companion's Band apps tab and confirm Create folder")
 
     /** Cumulative `write` timing of this link session, in nanoseconds: reading the source and its CRC, handing the block to the socket, waiting for the band's `310`, and the closing `32`/`34` steps. For measurement only. */
     class WriteStats { @Volatile var sourceNs = 0L; @Volatile var sendNs = 0L; @Volatile var ackNs = 0L; @Volatile var closeNs = 0L; @Volatile var blocks = 0
         fun copy() = WriteStats().also { it.sourceNs = sourceNs; it.sendNs = sendNs; it.ackNs = ackNs; it.closeNs = closeNs; it.blocks = blocks } }
     val writeStats = WriteStats()
 
+    /** Diagnostic sink: records transfer sizes and timing without logging paths or file contents. */
+    var trace: ((String) -> Unit)? = null
+    private val t0 = System.nanoTime()
+    private fun ms() = (System.nanoTime() - t0) / 1_000_000
+    private fun dump(b: ByteArray, len: Int = b.size): String {
+        return "$len B [redacted]"
+    }
+
     private fun send(text: String) = send(text.toByteArray(Charsets.ISO_8859_1))
-    private fun send(data: ByteArray) { output.write(data); output.flush() }
+    private fun send(data: ByteArray) { if (data.size <= 64) trace?.invoke("+${ms()}ms TX ${dump(data)}"); output.write(data); output.flush() }
     private fun take(n: Int): ByteArray {
         val buf = ByteArray(n); var got = 0
-        while (got < n) { val r = input.read(buf, got, n - got); if (r < 0) throw BandException("the band closed the connection"); got += r }
+        while (got < n) { val r = input.read(buf, got, n - got); if (r < 0) { trace?.invoke("+${ms()}ms RX closed after $got of $n B"); throw BandException("the band closed the connection") }; got += r }
+        if (n <= 64) trace?.invoke("+${ms()}ms RX ${dump(buf)}")
         return buf
     }
-    private fun expectStart(text: String) { try { expect(text) } catch (e: BandException) { throw WriteNotStarted(e.message ?: "the band did not accept the write") } }
-    private fun drain() { while (input.available() > 0) input.skip(input.available().toLong()) }
+    /** Everything the band said instead of the expected text (the wrong reply plus its tail), as text; empty when the last [expect] matched. */
+    private var lastReply = ""
+    private fun expectStart(text: String, path: String = "") {
+        try { expect(text) } catch (e: BandException) {
+            if (text == "330" && path.startsWith("$HUB_DIR/") && lastReply.startsWith("open error:-2")) throw HubFolderMissing()
+            throw WriteNotStarted(e.message ?: "the band did not accept the write")
+        }
+    }
+    /** Throws away whatever is buffered; the discarded bytes are traced, because anything here is a reply nobody asked for. */
+    private fun drain() { val n = input.available(); if (n > 0) { val b = ByteArray(minOf(n, 64)); val r = input.read(b); trace?.invoke("+${ms()}ms DRAIN dropped $n B, first ${dump(b, maxOf(r, 0))}"); if (n > r) input.skip((n - r).toLong()) } }
     /** Waits until nothing has arrived for [quietMs] (the toolkit's f3_link does the same, 0.3 s): a reply can still be on its way over RFCOMM when [available] is 0. */
     private fun drainQuiet(quietMs: Long = 300) {
-        var quiet = 0L
+        var quiet = 0L; var dropped = 0; var first: ByteArray? = null
         while (quiet < quietMs) {
             val n = input.available()
-            if (n > 0) { input.skip(n.toLong()); quiet = 0 } else { pause(50); quiet += 50 }
+            if (n > 0) { val b = ByteArray(minOf(n, 64)); val r = input.read(b); if (first == null && r > 0) first = b.copyOf(r); dropped += n; if (n > r) input.skip((n - r).toLong()); quiet = 0 } else { pause(50); quiet += 50 }
         }
+        trace?.invoke("+${ms()}ms DRAINQUIET dropped $dropped B" + (first?.let { ", first ${dump(it)}" } ?: ""))
     }
     private fun expect(text: String) {
         val got = take(text.length)
-        if (!got.contentEquals(text.toByteArray(Charsets.ISO_8859_1))) throw BandException("the band rejected the transfer: expected \"$text\", got ${got.joinToString("") { "%02x".format(it) }}")
+        if (!got.contentEquals(text.toByteArray(Charsets.ISO_8859_1))) {
+            // Show what else follows the wrong reply (a late tail, a banner, a text error), so the log says what the band is actually saying.
+            val tail = java.io.ByteArrayOutputStream(); var quiet = 0L
+            while (quiet < 500 && tail.size() < 64) { val n = input.available(); if (n > 0) { val b = ByteArray(minOf(n, 64 - tail.size())); val r = input.read(b); if (r > 0) tail.write(b, 0, r); quiet = 0 } else { pause(50); quiet += 50 } }
+            lastReply = String(got + tail.toByteArray(), Charsets.ISO_8859_1)
+            trace?.invoke("+${ms()}ms MISMATCH expected \"$text\", got ${dump(got)}, then ${dump(tail.toByteArray())}")
+            throw BandException("the band rejected the transfer: expected \"$text\", got ${got.joinToString("") { "%02x".format(it) }}")
+        }
     }
     private fun be32(b: ByteArray, at: Int) = ((b[at].toLong() and 0xFF) shl 24) or ((b[at + 1].toLong() and 0xFF) shl 16) or ((b[at + 2].toLong() and 0xFF) shl 8) or (b[at + 3].toLong() and 0xFF)
 
@@ -104,6 +131,15 @@ class BandFiles(private val input: InputStream, private val output: OutputStream
         return out.toByteArray().let { if (it.size > maxOf(keep, want)) it.copyOf(maxOf(keep, want)) else it } to total
     }
 
+    /**
+     * Creates /user/hub with the one factory command this app ever sends, `01FI^MKDIR=/user/hub` (idempotent on the band: it opens the folder, else makes it).
+     * The command is a constant with no argument; call it only after the user confirmed it, never from a background path. The band's reply goes to its own log, so the
+     * proof is the next write into the folder, not an answer here.
+     */
+    fun createHubFolder() {
+        drainQuiet(); send(MKDIR_HUB); pause(500); drainQuiet()
+    }
+
     /** Writes [data] to [path] (only under /user/, ASCII). The band answers every step; any other answer aborts. */
     fun write(path: String, data: ByteArray, progress: (sent: Int, total: Int) -> Unit = { _, _ -> }) {
         write(path, data.inputStream(), data.size, progress)
@@ -113,7 +149,7 @@ class BandFiles(private val input: InputStream, private val output: OutputStream
         require(path.startsWith("/user/") && path.none { it == ',' || it.code !in 0x21..0x7e }) { "path" }
         require(size > 0) { "empty file" }
         drainQuiet(); send("300"); expectStart("300")
-        send("33bin,$path,$size"); expectStart("330")
+        send("33bin,$path,$size"); expectStart("330", path)
         var at = 0
         val stream = java.io.DataInputStream(source)
         while (at < size) {
@@ -185,6 +221,9 @@ class BandFiles(private val input: InputStream, private val output: OutputStream
 
     companion object {
         const val BLOCK = 39600
+        const val HUB_DIR = "/user/hub"
+        /** The only factory (`FI^`) command the companion sends; fixed text, see [createHubFolder] and docs/band-storage.md. */
+        const val MKDIR_HUB = "01FI^MKDIR=/user/hub\u0000"
         /** The one firmware file the band takes; it is overwritten by every flash, never a second package (docs/band-storage.md). */
         const val OTA_PATH = "/user/ota/R390_WEB_FOTA.bin"
         const val OTA_COMMAND = "00AT^OTA_UPDATE"

@@ -14,8 +14,8 @@ import android.widget.LinearLayout
 class BandHubScreen(private val act: Activity, private val ui: Ui, private val onSettings: () -> Unit, private val onHelp: () -> Unit) {
     private val root = ui.column()
     private val tiles = TilesCard(act, ui)
-    private val shortcuts = ShortcutsCard(act, ui)
     private val apps = BandAppsCard(act, ui)
+    private val shortcuts = ShortcutsCard(act, ui) { apps.select(ShortcutsModel.APP_NAME); show(3) }
     private var page = 0
     private var faceImage: ImageView? = null
 
@@ -101,6 +101,8 @@ class BandHubScreen(private val act: Activity, private val ui: Ui, private val o
         col.addView(hero)
         val labels = listOf("Tiles", "Shortcuts", "Band apps", "Settings")
         val icons = listOf(R.drawable.ic_hub_tiles, R.drawable.ic_hub_shortcuts, R.drawable.ic_hub_apps, R.drawable.ic_hub_settings)
+        val tableNow = BandUiJobs.appTable ?: BandAppsCache.load(act)?.table
+        val shortcutsMissing = tableNow != null && tableNow.any { it?.name != null } && tableNow.none { it?.name == ShortcutsModel.APP_NAME }
         for (row in 0..1) {
             val line = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
             for (column in 0..1) {
@@ -109,11 +111,21 @@ class BandHubScreen(private val act: Activity, private val ui: Ui, private val o
                     orientation = LinearLayout.VERTICAL
                     setBackgroundResource(R.drawable.bg_hub_card); setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(18))
                     val icon = ImageView(act).apply { setImageResource(icons[i]); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
-                    addView(icon, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)))
+                    val off = i == 1 && shortcutsMissing
+                    val top = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                    top.addView(icon, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)))
+                    addView(top, LinearLayout.LayoutParams(-1, -2))
                     addView(View(act), LinearLayout.LayoutParams(1, 0, 1f))
                     addView(ui.text(labels[i] + " ›", 15f, bold = true))
-                    contentDescription = labels[i]; isClickable = true
-                    setOnClickListener { if (i == 3) onSettings() else show(i + 1) }
+                    if (off) {
+                        // Shortcuts app missing on the band: a black and white, lighter card whose tap goes to the app's install page.
+                        icon.colorFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) })
+                        background = ui.rounded(0xFF3A3A3A.toInt(), 22)
+                        top.addView(View(act), LinearLayout.LayoutParams(0, 1, 1f))
+                        top.addView(ui.muted("Install app").apply { maxLines = 1 })
+                    }
+                    contentDescription = labels[i] + if (off) ", app not installed, open its install page" else ""; isClickable = true
+                    setOnClickListener { if (i == 3) onSettings() else if (off) { apps.select(ShortcutsModel.APP_NAME); show(3) } else show(i + 1) }
                 }
                 line.addView(card, LinearLayout.LayoutParams(0, ui.dp(110), 1f).apply { if (column > 0) marginStart = ui.dp(10); topMargin = if (row == 0) ui.dp(18) else ui.dp(10) })
             }

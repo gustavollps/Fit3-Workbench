@@ -11,6 +11,8 @@ import java.util.zip.CRC32
 /** [lateTailAfterPolls] > 0: a missing-file reply arrives in two parts, the first 5 bytes at once and the rest only after that many calls to available() (bytes still in flight over RFCOMM). */
 class MockBand(val files: MutableMap<String, ByteArray> = HashMap(), private val lateTailAfterPolls: Int = 0, private val refuseWrites: Boolean = false, private val readReplyOverride: String? = null, private val keepTailOnShortWrite: Boolean = false) {
     private var tail: ByteArray? = null; private var polls = 0
+    /** A freshly reset band: no /user/hub folder, so a write into it gets the band's text "open error:-2, 331" instead of "330"; `01FI^MKDIR=/user/hub` creates it. */
+    var hubMissing = false
     private val replies = java.io.ByteArrayOutputStream()
     private var queue = ByteArray(0); private var pos = 0
     private var wPath = ""; private var wLen = 0; private var wBuf = java.io.ByteArrayOutputStream(); private var wOpen = false
@@ -39,6 +41,8 @@ class MockBand(val files: MutableMap<String, ByteArray> = HashMap(), private val
         val s = String(m, Charsets.ISO_8859_1); log += s.take(40)
         when {
             s == "300" -> reply(if (refuseWrites) "AT^FI=ERR" else "300")
+            s == "01FI^MKDIR=/user/hub\u0000" -> hubMissing = false
+            s.startsWith("33bin,/user/hub/") && hubMissing -> reply("open error:-2, 331")
             s.startsWith("33bin,") -> { val p = s.split(","); wPath = p[1]; wLen = p[2].toInt(); wBuf = java.io.ByteArrayOutputStream(); wOpen = true; reply("330") }
             s == "32" -> reply("320")
             s == "34" -> { val w = wBuf.toByteArray(); val old = files[wPath]
@@ -95,5 +99,35 @@ class BandFilesTest {
         val lists = TodoFile.forBand(listOf(TodoList("Compras", listOf(false to "Pão", true to "Café"))))
         val b = MockBand(); client(b).write("/user/todo.dat", TodoFile.encode(5, lists))
         assertNotNull(client(b).read("/user/todo.dat"))
+    }
+    @Test fun traceDoesNotExposeShortFileContentsOrPaths() {
+        val b = MockBand(); val c = client(b); val trace = mutableListOf<String>()
+        c.trace = { trace.add(it) }
+        val data = "PRIVATE".toByteArray()
+        c.write("/user/private.txt", data)
+        assertArrayEquals(data, c.read("/user/private.txt"))
+        val log = trace.joinToString("\n")
+        assertTrue(trace.isNotEmpty())
+        assertFalse(log.contains("PRIVATE"))
+        assertFalse(log.contains("50 52 49 56 41 54 45"))
+        assertFalse(log.contains("private.txt"))
+    }
+    @Test fun missingHubFolderIsReportedAndOnlyTheFixedMkdirRepairsIt() {
+        val b = MockBand().also { it.hubMissing = true }
+        val e = assertThrows(BandFiles.HubFolderMissing::class.java) { client(b).write("/user/hub/a00.f3x", byteArrayOf(1, 2, 3)) }
+        assertTrue(e.message!!.contains("/user/hub"))
+        assertTrue(b.log.none { it.startsWith("01FI^") })      // nothing is sent on its own
+        // another folder's failure is not mistaken for it
+        assertFalse(runCatching { client(MockBand()).write("/user/x", byteArrayOf(1)) }.exceptionOrNull() is BandFiles.HubFolderMissing)
+        val c = client(b); c.createHubFolder()
+        assertEquals(listOf("01FI^MKDIR=/user/hub\u0000"), b.log.filter { it.startsWith("01FI^") })
+        c.write("/user/hub/a00.f3x", byteArrayOf(1, 2, 3))
+        assertArrayEquals(byteArrayOf(1, 2, 3), b.files["/user/hub/a00.f3x"])
+    }
+    /** The factory-command policy (docs/band-storage.md): the only FI^ string in the app is the fixed MKDIR; AT^ is only the OTA command. */
+    @Test fun noOtherFactoryCommandExistsInTheApp() {
+        val src = java.io.File("src/main/java").walkTopDown().filter { it.extension == "kt" }.flatMap { f -> f.readLines().map { f.name to it } }
+        val bad = src.filter { (_, l) -> Regex("FI\\^").containsMatchIn(l) && !l.contains("FI^MKDIR=/user/hub") && !l.trimStart().startsWith("*") && !l.trimStart().startsWith("//") && !l.trimStart().startsWith("/**") }.toList()
+        assertTrue("unexpected FI^ strings: $bad", bad.isEmpty())
     }
 }

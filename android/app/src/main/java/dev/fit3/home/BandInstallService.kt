@@ -111,15 +111,13 @@ class BandInstallService : Service() {
                     if (android.os.Build.VERSION.SDK_INT >= 31 && checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                         throw IllegalStateException("Nearby devices permission not granted to the companion")
                     TaskState.DONE to BandLink.use(this, LINK_TIMEOUT_MS, who = "Band install/read (${req.action.lowercase()})") { files ->
-                        val perform = {
-                            val actual = if (req.action == "INSTALL_PRIVATE") {
-                                val bytes = BandAppUpdates.load(this).privateBytes(req.path!!, req.expectedHash!!)
-                                req.copy(action = "INSTALL", data = bytes)
-                            } else req
-                            if (req.action == "INSTALL") BandAppUpdates.load(this).checkGenericInstall(req.data!!)
-                            actual.perform(files, save = ::saveRead, pushed = { BandLibs.store(this).put(it) }, progress = BandLink::reportProgress, hint = BandAppsCache.load(this)?.table?.takeIf { !DesyncStore.isFlagged(this, BandSection.APPS) }, installed = ::updateCache)
-                        }
-                        if (req.action == "INSTALL" || req.action == "INSTALL_PRIVATE") BandAppUpdates.serialized(perform) else perform()
+                        // The lock covers only choosing and verifying the bytes; holding it through the band session would block the main thread's
+                        // BandAppUpdates.load() (Band apps tab opened during a PC install) for the whole install.
+                        val actual = if (req.action == "INSTALL" || req.action == "INSTALL_PRIVATE") BandAppUpdates.serialized {
+                            if (req.action == "INSTALL_PRIVATE") req.copy(action = "INSTALL", data = BandAppUpdates.load(this).privateBytes(req.path!!, req.expectedHash!!))
+                            else { BandAppUpdates.load(this).checkGenericInstall(req.data!!); req }
+                        } else req
+                        actual.perform(files, save = ::saveRead, pushed = { BandLibs.store(this).put(it) }, progress = BandLink::reportProgress, hint = BandAppsCache.load(this)?.table?.takeIf { !DesyncStore.isFlagged(this, BandSection.APPS) }, installed = ::updateCache)
                     }
                 }
             } catch (e: Exception) { TaskState.FAILED to (e.message ?: e.javaClass.simpleName) }

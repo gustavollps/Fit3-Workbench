@@ -118,7 +118,9 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     /** Called when the screen is shown or a job that holds the band link changes. */
     fun render() {
         if (!::read.isInitialized) return
-        catalog = BandAppUpdates.load(act)
+        // Progress ticks of a running band job call render() often; re-parsing and re-hashing the update files each time blocked the UI thread.
+        // The catalog only changes through the UI (which sets it) or between jobs, so reload only while idle.
+        if (!BandUiJobs.running) catalog = BandAppUpdates.load(act)
         val entries = BandApps.visibleEntries(index, table)
         selected = selected?.let { old -> entries.firstOrNull { if (old.discoveredSlot != null) it.discoveredSlot == old.discoveredSlot && it.name == old.name else it.discoveredSlot == null && it.file == old.file } }
         if (index.problem != null) return
@@ -475,8 +477,10 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     private fun installNow(e: BandApps.Entry, slot: Int?, force: Boolean) {
         val hint = knownTable()
         start(act.getString(R.string.bandapps_installing, e.name, formatSize(e.size)), null, e, "main") { files ->
-            BandAppUpdates.serialized {
-                val data = BandAppUpdates.load(act).bytes(e, act.assets)
+            // The lock covers only choosing and verifying the bytes. The band session below takes seconds to minutes, and its progress callbacks reach
+            // BandAppsCard.render() on the main thread, which calls BandAppUpdates.load() and needs the same lock: holding it here froze the UI (ANR).
+            val data = BandAppUpdates.serialized { BandAppUpdates.load(act).bytes(e, act.assets) }
+            run {
                 BandApps.installAndList(files, data, slot, force, hint = hint, reread = false, progress = { step ->
                     val text = when (step.phase) {
                         InstallProgress.Phase.CHECK -> act.getString(R.string.bandapps_step_check, e.name, step.done, step.total)

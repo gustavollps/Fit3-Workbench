@@ -102,7 +102,9 @@ class BandHubScreen(private val act: Activity, private val ui: Ui, private val o
         val labels = listOf("Tiles", "Shortcuts", "Band apps", "Settings")
         val icons = listOf(R.drawable.ic_hub_tiles, R.drawable.ic_hub_shortcuts, R.drawable.ic_hub_apps, R.drawable.ic_hub_settings)
         val tableNow = BandUiJobs.appTable ?: BandAppsCache.load(act)?.table
-        val shortcutsMissing = tableNow != null && tableNow.any { it?.name != null } && tableNow.none { it?.name == ShortcutsModel.APP_NAME }
+        val appsRead = tableNow != null && tableNow.any { it?.name != null }
+        // Locked until the band apps were read and the Shortcuts app is among them.
+        val shortcutsMissing = !appsRead || tableNow!!.none { it?.name == ShortcutsModel.APP_NAME }
         for (row in 0..1) {
             val line = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
             for (column in 0..1) {
@@ -122,10 +124,10 @@ class BandHubScreen(private val act: Activity, private val ui: Ui, private val o
                         icon.colorFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) })
                         background = ui.rounded(0xFF3A3A3A.toInt(), 22)
                         top.addView(View(act), LinearLayout.LayoutParams(0, 1, 1f))
-                        top.addView(ui.muted("Install app").apply { maxLines = 1 })
+                        top.addView(ui.muted(if (appsRead) "Install app" else "Read apps first").apply { maxLines = 1 })
                     }
-                    contentDescription = labels[i] + if (off) ", app not installed, open its install page" else ""; isClickable = true
-                    setOnClickListener { if (i == 3) onSettings() else if (off) { apps.select(ShortcutsModel.APP_NAME); show(3) } else show(i + 1) }
+                    contentDescription = labels[i] + if (off) (if (appsRead) ", app not installed, open its install page" else ", band apps not read yet, open Band apps") else ""; isClickable = true
+                    setOnClickListener { if (i == 3) onSettings() else if (off) { if (appsRead) apps.select(ShortcutsModel.APP_NAME) else apps.back(); show(3) } else { if (i == 2) apps.back(); show(i + 1) } }
                 }
                 line.addView(card, LinearLayout.LayoutParams(0, ui.dp(110), 1f).apply { if (column > 0) marginStart = ui.dp(10); topMargin = if (row == 0) ui.dp(18) else ui.dp(10) })
             }

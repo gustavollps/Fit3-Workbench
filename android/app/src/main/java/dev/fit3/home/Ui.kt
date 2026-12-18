@@ -330,9 +330,12 @@ class Ui(val ctx: Context) {
     /** A sub-screen: the round back button beside "GALAXY FIT3" and the title, then the subtitle (prototype .top). */
     fun subScreen(title: CharSequence, subtitle: CharSequence?, backLabel: String, onBack: () -> Unit): Pair<ScrollView, LinearLayout> {
         val col = column().apply { setPadding(dp(22), dp(28), dp(22), dp(26)) }
-        val back = centeredGlyph("<", 28f, R.drawable.bg_back, onBack).apply {
-            setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-            contentDescription = "Back to $backLabel"
+        val back = android.widget.ImageView(ctx).apply {
+            setImageResource(R.drawable.ic_back_arrow); scaleType = android.widget.ImageView.ScaleType.CENTER
+            setColorFilter(color(R.color.text)); setBackgroundResource(R.drawable.bg_back)
+            minimumWidth = dp(44); minimumHeight = dp(44)
+            contentDescription = "Back to $backLabel"; isClickable = true; isFocusable = true
+            setOnClickListener { onBack() }
         }
         val top = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL

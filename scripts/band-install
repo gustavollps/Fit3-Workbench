@@ -263,7 +263,7 @@ def main(argv=None):
     sub.add_parser("notices")
     sub.add_parser("storage")
     mt = sub.add_parser("maptest"); mt.add_argument("--slot", type=int, required=True, choices=[0]); mt.add_argument("--force", action="store_true", required=True)
-    rd = sub.add_parser("read"); rd.add_argument("path"); rd.add_argument("--out", help="also copy the raw file to this path (needs a debuggable companion build: run-as)")
+    rd = sub.add_parser("read"); rd.add_argument("path"); rd.add_argument("--any-path", action="store_true", help="skip the PC-side path check; the companion still refuses unless it is a read-any probe build (docs/install.md)"); rd.add_argument("--out", help="also copy the raw file to this path (needs a debuggable companion build: run-as)")
     i = sub.add_parser("install"); i.add_argument("file"); i.add_argument("--slot", type=int); i.add_argument("--force", action="store_true", help="overwrite a slot that holds another app")
     ip = sub.add_parser("install-private"); ip.add_argument("file"); ip.add_argument("sha256"); ip.add_argument("--slot", type=int); ip.add_argument("--force", action="store_true", help="overwrite a slot that holds another app")
     pp = sub.add_parser("publish-private"); pp.add_argument("file"); pp.add_argument("sha256")
@@ -319,7 +319,9 @@ def main(argv=None):
         if check.returncode: return check.returncode
         print("sending %s (%d bytes, sha256 %s…)" % (a.file, len(data), hashlib.sha256(data).hexdigest()[:12]))
     elif a.cmd == "read":
-        if not re.fullmatch(r"/(user/|nand/user/|nand/system/image/|nand/system/font/)[\x21-\x7e]{1,110}", a.path) or ".." in a.path: ap.error("the path must be under /user/, /nand/user/, /nand/system/image/ or /nand/system/font/ (printable ASCII, no ..)")
+        if a.any_path:
+            if not re.fullmatch(r"/[\x21-\x7e]{1,119}", a.path) or ".." in a.path: ap.error("--any-path still needs an absolute printable ASCII path, no ..")
+        elif not re.fullmatch(r"/(user/|nand/user/|nand/system/image/|nand/system/font/|nand/system/wf/)[\x21-\x7e]{1,110}", a.path) or ".." in a.path: ap.error("the path must be under /user/, /nand/user/, /nand/system/image/, /nand/system/font/ or /nand/system/wf/ (printable ASCII, no ..)")
         extras = ["--es", "path", a.path]
     elif a.cmd == "push":
         data = check_push(a.name, a.file)

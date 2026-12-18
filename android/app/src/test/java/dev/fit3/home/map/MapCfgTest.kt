@@ -8,7 +8,7 @@ class MapCfgTest {
         val b = MapCfg(0x0102).encode()
         assertEquals(22, b.size)
         assertEquals("MCF1", String(b, 0, 4, Charsets.ISO_8859_1))
-        assertArrayEquals(byteArrayOf(2, 1, 45, 0, 0, 0, 75, 0, 1, 0, 25, 0, 3, 0, 3, 0, 0, 0), b.copyOfRange(4, 22))
+        assertArrayEquals(byteArrayOf(2, 1, 45, 0, 0, 0, 75, 0, 1, 0, 25, 0, 5, 0, 3, 0, 0, 0), b.copyOfRange(4, 22))
     }
     @Test fun roundTripAndZeroMeansAlwaysOn() {
         for (s in MapCfg.CHOICES) assertEquals(MapCfg(s), MapCfg.decode(MapCfg(s).encode()))
@@ -111,7 +111,7 @@ class MapCfgTest {
     @Test fun shortRecordsGetAlertDefaults() {
         val cfg = MapCfg(30, 80, MapCfg.MODE_STEPS, 90, false, alertPct = 10, alertS = 7, vibrate = false, repeatLaps = false)
         val defaults = MapCfg(30, 80, MapCfg.MODE_STEPS, 90, false)
-        assertEquals(25, defaults.alertPct); assertEquals(3, defaults.alertS); assertTrue(defaults.vibrate); assertTrue(defaults.repeatLaps)
+        assertEquals(25, defaults.alertPct); assertEquals(5, defaults.alertS); assertTrue(defaults.vibrate); assertTrue(defaults.repeatLaps)
         assertEquals(defaults, MapCfg.decode(cfg.encode().copyOf(14)))
         assertEquals(MapCfg(30, 80, MapCfg.MODE_STEPS, 90), MapCfg.decode(cfg.encode().copyOf(12)))
         assertEquals(MapCfg(30, 80), MapCfg.decode(cfg.encode().copyOf(8)))

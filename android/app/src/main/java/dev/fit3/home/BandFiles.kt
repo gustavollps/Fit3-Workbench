@@ -70,9 +70,13 @@ class BandFiles(private val input: InputStream, private val output: OutputStream
     }
     private fun be32(b: ByteArray, at: Int) = ((b[at].toLong() and 0xFF) shl 24) or ((b[at + 1].toLong() and 0xFF) shl 16) or ((b[at + 2].toLong() and 0xFF) shl 8) or (b[at + 3].toLong() and 0xFF)
 
+    /** [read], asked a second time after [RETRY_PAUSE_MS] when it returns null: the generic open error also covers a transient failure, so one null is not proof that the file is absent. */
+    fun readRetry(path: String, limit: Int = 1 shl 20, progress: (done: Int, total: Int) -> Unit = { _, _ -> }): ByteArray? =
+        read(path, limit, progress) ?: run { pause(RETRY_PAUSE_MS); read(path, limit, progress) }
+
     /** The file's bytes, or null on the band's generic file-open error (including a missing file). Always ends a successful export. */
     fun read(path: String, limit: Int = 1 shl 20, progress: (done: Int, total: Int) -> Unit = { _, _ -> }): ByteArray? {
-        require(readable(path) && ".." !in path && path.none { it == '\u0000' || it.code > 0x7e }) { "path" }
+        require((readable(path) || probeReadable(path)) && ".." !in path && path.none { it == '\u0000' || it.code > 0x7e }) { "path" }
         drain(); send("061$path\u0000")
         val head = take(5)
         if (head[0].toInt() != 0x40) {
@@ -220,6 +224,7 @@ class BandFiles(private val input: InputStream, private val output: OutputStream
     }
 
     companion object {
+        const val RETRY_PAUSE_MS = 500L
         const val BLOCK = 39600
         const val HUB_DIR = "/user/hub"
         /** The only factory (`FI^`) command the companion sends; fixed text, see [createHubFolder] and docs/band-storage.md. */
@@ -230,7 +235,12 @@ class BandFiles(private val input: InputStream, private val output: OutputStream
         /** Files outside /user/ that may be read (never written): the band's notice history, for the seq_id probe. */
         val READ_ONLY = setOf("/nand/user/notice_history_data.txt")
         /** Read-only folders outside /user/: the band's own user data, system images and fonts (never written). */
-        val READ_PREFIXES = listOf("/nand/user/", "/nand/system/image/", "/nand/system/font/")
+        val READ_PREFIXES = listOf("/nand/user/", "/nand/system/image/", "/nand/system/font/", "/nand/system/wf/")
+        /** Read-any probe: any absolute path, for [read] only (never a write), and only in a build made with the ignored file `.cache/probe-read-any` = `on` (`BuildConfig.PROBE_READ_ANY`, false in every committed state; docs/install.md#read-any-probe-default-off). */
+        fun probeReadable(path: String, enabled: Boolean = BuildConfig.PROBE_READ_ANY) = enabled && path.startsWith("/")
         fun readable(path: String) = path.startsWith("/user/") || path in READ_ONLY || READ_PREFIXES.any { path.startsWith(it) }
     }
 }
+
+/** A file the band holds that is present but cannot be decoded (wrong size, magic, checksum or contents). */
+class DamagedBandFile(message: String, cause: Throwable? = null) : Exception(message, cause)

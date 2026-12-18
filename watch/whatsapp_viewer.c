@@ -5,6 +5,8 @@
 #include "whatsapp_notices.h"
 #include "photofile.h"
 #include "photojpeg.h"
+#include "tapzoom.h"
+#include "wacache.h"
 #include "whatsapp_buttons.h"
 #include "wa_handoff.h"
 
@@ -19,14 +21,18 @@
 /* Touch areas (screen pixels, x1 and y1 exclusive), as in the Photo app: each reaches the screen edge or the middle of the gap to its neighbour. */
 #define HIT_ZOUT 0, 324, 84, SCREEN_H           /* "-" (drawn 24, 340, 48 x 48) */
 #define HIT_ZIN  172, 324, 256, SCREEN_H        /* "+" */
+#define HIT_OLDER 0, 0, 84, 76                  /* previous (older) cached picture, drawn 24, 16, 48 x 48 */
+#define HIT_NEWER 172, 0, 256, 76               /* next (newer) cached picture */
 typedef struct {
     Transport tr; WaNotices notices; NtScan scan;
-    lv_obj_t *row[WA_PAGE], *label[WA_PAGE], *detail, *picture, *image, *status, *zin, *zout, *zin_v, *zout_v;
+    lv_obj_t *row[WA_PAGE], *label[WA_PAGE], *detail, *picture, *image, *status, *zin, *zout, *zin_v, *zout_v, *older, *newer, *older_v, *newer_v;
     lv_timer_t *timer; Icon dsc; u8 *pixels, *src; PfImage im; PfView view;
     Icon ic_wide, ic_mid, ic_round_on, ic_round_off; /* button faces; zin_v/zout_v are the round zoom faces */
     char text[WA_PAGE][TXT_MAX], detail_text[TXT_MAX], status_text[TXT_MAX];
     unsigned page, saved, mode, pending, have, seq0, selected_lo, selected_hi, start, last_poll;
-    i32 pt[2], last_x, last_y;
+    unsigned want_lo, want_hi, hist, grp;   /* want: the time the pending request names (the status echoes it); hist: opened from History; grp: the shown picture's stack id (wacache.h WC_GRP) */
+    WaNotices sib; WaNotice stk[WA_MAX]; unsigned sn, si;   /* the band records stacked with the opened one, oldest first, and the one shown */
+    i32 pt[2], last_x, last_y, down_x, down_y; unsigned drift, hidden, direct, got_size, sel_th, sel_xh; TapState tap; u32 t_tap; WcIndex idx; int cur;   /* cur: the cache slot shown, -1 when it is not in the cache */
 } Viewer;
 
 /* Button faces are antialiased images (whatsapp_buttons.h, from generate_whatsapp_buttons.py), as the Music app's are. */
@@ -57,12 +63,31 @@ static lv_obj_t *sq_btn(lv_obj_t *parent, i32 x, i32 y, i32 w, Icon *ic, const c
     lv_obj_add_event_cb(b, cb, 0, ud);
     return b;
 }
-/* As in Photo: "-" is dimmed when there is nothing to zoom out of, "+" at the limit. */
-static void zoom_dim(Viewer *v) {
-    lv_img_set_src(v->zout_v, v->have && v->view.z > 1u ? &v->ic_round_on : &v->ic_round_off);
-    lv_img_set_src(v->zin_v, v->have && v->view.z < PF_ZOOM_MAX ? &v->ic_round_on : &v->ic_round_off);
+/* A control that has nothing to do disappears: "-" at full view, "+" at the limit, an arrow with no picture that way.
+   Opened from a notification, the arrows walk only the images stacked in that notification; opened from History, the cached history. */
+static void controls_sync(Viewer *v) {
+    int on[4]; unsigned i; lv_obj_t *const all[]={v->zin,v->zout,v->older,v->newer};
+    on[0]=v->have && v->view.z<PF_ZOOM_MAX; on[1]=v->have && v->view.z>1u;
+    if (v->hist) { on[2]=wc_older(&v->idx,v->cur)>=0; on[3]=wc_newer(&v->idx,v->cur)>=0; }
+    else { on[2]=v->si>0u; on[3]=v->si+1u<v->sn; }
+    for (i=0;i<4;++i) { if (v->hidden || !on[i]) lv_obj_add_flag(all[i],FL_HIDDEN); else lv_obj_clear_flag(all[i],FL_HIDDEN); }
 }
-
+static void zoom_dim(Viewer *v) { controls_sync(v); }
+static void nav_dim(Viewer *v) { controls_sync(v); }
+/* arrow: a shaft and a head built from strips (as the Photo app); right: pointing right. Parts pass touches to the button. */
+static void strip(lv_obj_t *parent, i32 x, i32 y, i32 w, i32 h) { lv_obj_t *o=mk_box(parent,x,y,w,h,0,C_WHITE); lv_obj_clear_flag(o,FL_CLICKABLE); }
+static void icon_arrow(lv_obj_t *b, i32 x, i32 y, int right) {
+    i32 i;
+    strip(b,right ? x : x+13,y+8,15,4);
+    for (i=0;i<5;i++) { i32 h=2+4*i; strip(b,right ? x+27-3*i-2 : x+3*i,y+10-h/2,3,h); }
+}
+static void image_redraw(Viewer *v);
+static void zoom_set(Viewer *v, u32 z) {
+    if (!v->have || z<1u || z>PF_ZOOM_MAX || z==v->view.z) return;
+    pf_view_zoom(&v->view,z);
+    if (z>1u) lv_obj_clear_flag(v->image,FL_GESTURE_BUBBLE); else lv_obj_add_flag(v->image,FL_GESTURE_BUBBLE);
+    image_redraw(v);
+}
 static void image_redraw(Viewer *v) {
     zoom_dim(v);
     if (!v->have) return;
@@ -77,13 +102,13 @@ static int read_status(Viewer *v, u32 *seq, u32 *code, u32 *slot) {
     n=f_read(fd,raw,sizeof raw); f_close(fd);
     if (n!=(i32)WA_STATUS_BYTES || !pf_status_ok(raw,PF_STATUS_BYTES)) return 0;
     *seq=raw[4]; *code=raw[5]; *slot=raw[6];
-    return wa_status(raw,(unsigned)n,v->selected_lo,v->selected_hi);
+    return wa_status(raw,(unsigned)n,v->want_lo,v->want_hi);
 }
 
 /* Validated JPEG envelope, copied and decoded before display just as in Photo. */
-static int load_photo(Viewer *v, u32 want, u32 slot) {
-    u8 head[PF_JPEG_HEADER], *b=0, *out=0, *work=0; u32 n=0,size=0; i32 fd,k; int ok=0; char path[PF_PATH_LEN];
-    pf_path(path,slot); fd=f_open(path,"r"); if (fd<0) return 0;
+static int load_photo(Viewer *v, u32 want, const char *path) {
+    u8 head[PF_JPEG_HEADER], *b=0, *out=0, *work=0; u32 n=0,size=0; i32 fd,k; int ok=0;
+    fd=f_open(path,"r"); if (fd<0) return 0;
     while (n<sizeof head) { k=f_read(fd,head+n,sizeof head-n); if (k<=0) break; n+=(u32)k; }
     if (n==sizeof head) size=pf_jpeg_size(head,n);
     if (size && (!want || head[4]==want)) {
@@ -101,8 +126,46 @@ static int load_photo(Viewer *v, u32 want, u32 slot) {
     if (work) app_free(work);
     if (out) app_free(out);
     if (b) app_free(b);
-    if (ok) { v->have=1; pf_view_fit(&v->view,&v->im,PF_W,PF_H); image_redraw(v); }
+    if (ok) { lv_obj_add_flag(v->image,FL_GESTURE_BUBBLE); v->have=1; v->got_size=size; pf_view_fit(&v->view,&v->im,PF_W,PF_H); image_redraw(v); }
     return ok;
+}
+
+/* ---- the cache (wacache.h): a received picture is copied to one of 20 fixed files, keyed by the notification ---- */
+static void cache_load_index(Viewer *v) {
+    u8 raw[WC_BYTES+1u]; u32 n=0; i32 fd=f_open(WC_INDEX_PATH,"r");
+    if (fd>=0) { i32 k=f_read(fd,raw,sizeof raw); if (k>0) n=(u32)k; f_close(fd); }
+    wc_parse(&v->idx,raw,n);
+}
+static void cache_write_index(Viewer *v) {
+    u8 raw[WC_BYTES]; i32 fd;
+    wc_encode(&v->idx,raw);
+    fd=f_open(WC_INDEX_PATH,"w"); if (fd>=0) { f_write(fd,raw,WC_BYTES); f_close(fd); }
+}
+/* Take slot's key and stack id as the shown picture's. */
+static void adopt(Viewer *v, int slot) {
+    const unsigned *e=v->idx.e[slot];
+    v->cur=slot; v->selected_lo=e[WC_LO]; v->selected_hi=e[WC_HI]; v->sel_th=e[WC_TH]; v->sel_xh=e[WC_XH]; v->grp=e[WC_GRP];
+}
+/* Copy exactly the picture's bytes (v->got_size) from the received file into the cache slot for the selected notification, then publish the index. */
+static void cache_store(Viewer *v, const char *from) {
+    char to[16]; u8 *buf=(u8 *)app_malloc(2048u); u32 left=v->got_size; unsigned slot; int ok=0; i32 in, out;
+    if (!buf) return;
+    slot=wc_target(&v->idx,v->selected_lo,v->selected_hi,v->sel_th); wc_path(to,slot);
+    in=f_open(from,"r");
+    if (in>=0) { wc_clear(&v->idx,slot); cache_write_index(v); }   /* the slot's old key goes first: a reset mid-copy must not leave it on the new bytes */
+    out=in>=0 ? f_open(to,"w") : -1;
+    if (in>=0 && out>=0) {
+        ok=1;
+        while (left && ok) { u32 want=left<2048u ? left : 2048u; i32 k=f_read(in,buf,want); if (k<=0 || f_write(out,buf,(u32)k)!=k) ok=0; else left-=(u32)k; }
+    }
+    if (in>=0) f_close(in);
+    if (out>=0) f_close(out);
+    v->cur=-1;
+    if (ok) {                                                   /* committed at the top of the history, with the rest of its notification's stack */
+        v->cur=(int)slot;
+        wc_commit(&v->idx,slot,v->selected_lo,v->selected_hi,v->sel_th,v->sel_xh,v->grp); cache_write_index(v);
+    }
+    app_free(buf);
 }
 
 static void tick(lv_timer_t *timer) {
@@ -113,7 +176,8 @@ static void tick(lv_timer_t *timer) {
     if (!read_status(v,&seq,&code,&slot) || seq==v->seq0) return;
     v->pending=0;
     if (code==PF_OK || code==PF_SAME) {
-        if (load_photo(v,code==PF_OK ? seq : 0,slot)) { lv_obj_add_flag(v->status,FL_HIDDEN); return; }
+        const char *path=WA_PHOTO_PATH; (void)slot;
+        if (load_photo(v,code==PF_OK ? seq : 0,path)) { lv_obj_add_flag(v->status,FL_HIDDEN); cache_store(v,path); nav_dim(v); return; }
         set_txt(v->status,v->status_text,"Photo transfer damaged");
     } else if (code==PF_E_NO_PHOTO) set_txt(v->status,v->status_text,"Image unavailable");
     else if (code==PF_E_BUSY) set_txt(v->status,v->status_text,"Phone busy - try again");
@@ -121,6 +185,84 @@ static void tick(lv_timer_t *timer) {
     else set_txt(v->status,v->status_text,"Photo request failed");
 }
 
+/* The picture screen with an empty frame; 0 (and a message on the list) when memory is short. */
+static int picture_open(Viewer *v) {
+    v->pixels=(u8 *)app_malloc(PF_W*PF_H*2u);
+    if (!v->pixels) { set_txt(v->detail,v->detail_text,"Not enough memory"); return 0; }
+    fill8(v->pixels,0,PF_W*PF_H*2u);
+    v->dsc.hdr=4u|(PF_W<<10)|(PF_H<<21); v->dsc.data_size=PF_W*PF_H*2u; v->dsc.data=v->pixels; v->dsc.pad=0;
+    lv_img_set_src(v->image,&v->dsc); lv_obj_invalidate(v->image);
+    lv_obj_clear_flag(v->picture,FL_HIDDEN); lv_obj_clear_flag(v->status,FL_HIDDEN);
+    v->mode=1; v->pending=0; v->have=0; v->hidden=0; v->cur=-1; v->hist=0; v->grp=0; v->sn=v->si=0; tz_break(&v->tap); controls_sync(v); zoom_dim(v); nav_dim(v);
+    return 1;
+}
+/* Show the cached picture of a slot (no phone request), for History. */
+static void show_slot(Viewer *v, int slot) {
+    char cp[16];
+    v->pending=0; adopt(v,slot); wc_path(cp,(unsigned)slot);
+    if (load_photo(v,0,cp)) lv_obj_add_flag(v->status,FL_HIDDEN);
+    else {
+        v->have=0; fill8(v->pixels,0,PF_W*PF_H*2u); lv_obj_invalidate(v->image);
+        set_txt(v->status,v->status_text,"Cached picture damaged"); lv_obj_clear_flag(v->status,FL_HIDDEN);
+    }
+    nav_dim(v); zoom_dim(v);
+}
+/* Post the request command and wait for its status. */
+static void send_request(Viewer *v, const char *cmd) {
+    u32 seq=0,code=0,slot=0;
+    (void)read_status(v,&seq,&code,&slot); v->seq0=seq;
+    lv_obj_clear_flag(v->status,FL_HIDDEN);
+    if (transport_post_text(&v->tr,cmd)) {
+        v->pending=1; v->start=v->last_poll=lv_tick_get();
+        set_txt(v->status,v->status_text,"Requesting photo...");
+    } else if (v->tr.nt.why==NT_NO_PHONE) set_txt(v->status,v->status_text,"Phone disconnected");
+    else if (v->tr.nt.why==NT_NO_NOTICE) set_txt(v->status,v->status_text,"Restore phone link");
+    else set_txt(v->status,v->status_text,"Photo request failed");
+}
+/* Show the selected message's picture: the band's copy when cached (and its stack goes to the top of the history), else ask the phone. */
+static void fetch_selected(Viewer *v) {
+    char cmd[50]; int c=wc_find(&v->idx,v->selected_lo,v->selected_hi,v->sel_th);
+    if (c>=0) { char cp[16]; wc_path(cp,(unsigned)c);
+        if (load_photo(v,0,cp)) { adopt(v,c); if (wc_promote(&v->idx,(unsigned)c)) cache_write_index(v); nav_dim(v); lv_obj_add_flag(v->status,FL_HIDDEN); return; } }
+    v->cur=-1; nav_dim(v);
+    if (!wa_command(cmd,v->selected_hi,v->selected_lo,v->sel_th,v->sel_xh)) { lv_obj_clear_flag(v->status,FL_HIDDEN); set_txt(v->status,v->status_text,"No message timestamp"); return; }
+    v->want_lo=v->selected_lo; v->want_hi=v->selected_hi;
+    send_request(v,cmd);
+}
+static void select_item(Viewer *v, const WaNotice *a) {
+    v->selected_lo=a->time_lo; v->selected_hi=a->time_hi; v->sel_th=a->title_hash; v->sel_xh=a->text_hash;
+}
+static int before(const WaNotice *a, const WaNotice *b) { return a->time_hi<b->time_hi || (a->time_hi==b->time_hi && (a->time_lo<b->time_lo || (a->time_lo==b->time_lo && nt_after(b->seq,a->seq)))); }
+/* The band stacks the records of one notification (same key) on its face; the phone's notification may also hold older messages of the chat,
+   so the stack is the band's own records: the picture records with the opened one's key and title, oldest first. */
+static void build_stack(Viewer *v, const WaNotice *open) {
+    NtStore store; unsigned i, j, k, found=0;
+    v->sib.count=0; v->sib.images_only=1;
+    transport_store(&store); nt_scan(&store,v->tr.rec,&v->scan,wa_visit,&v->sib);
+    v->sn=0;
+    for (i=0;i<v->sib.count;++i) { const WaNotice *a=&v->sib.item[i]; if (a->key_hash==open->key_hash && a->title_hash==open->title_hash) { v->stk[v->sn++]=*a; found|=a->seq==open->seq; } }
+    if (!found && v->sn<WA_MAX) v->stk[v->sn++]=*open;                     /* the record the user tapped is exempt from the camera filter */
+    for (i=1;i<v->sn;++i) { WaNotice t=v->stk[i]; for (j=i;j>0 && before(&t,&v->stk[j-1u]);--j) v->stk[j]=v->stk[j-1u]; v->stk[j]=t; }
+    for (k=0;k<v->sn && v->stk[k].seq!=open->seq;++k) {}
+    v->si=k<v->sn ? k : 0;
+    v->grp=open->key_hash^open->title_hash; if (!v->grp) v->grp=1;
+}
+/* The previous (dir -1) or next (+1) picture of the band stack the picture was opened from. */
+static void step_stack(Viewer *v, int dir) {
+    unsigned to=v->si+(unsigned)dir;
+    if (v->pending || to>=v->sn) return;
+    v->si=to; select_item(v,&v->stk[to]); v->grp=v->stk[to].key_hash^v->stk[to].title_hash; if (!v->grp) v->grp=1;
+    fetch_selected(v);
+}
+/* The second tap of a double tap can land on a control the first tap just revealed: control clicks right after a picture tap are ignored. */
+static int after_tap(const Viewer *v) { return v->t_tap && lv_tick_get()-v->t_tap<TZ_DTAP_MS; }
+static void nav_ev(lv_event_t *e) {
+    Viewer *v=(Viewer *)lv_event_get_user_data(e); int to;
+    if (lv_event_get_code(e)!=EV_CLICKED || !v->mode || after_tap(v)) return;
+    if (!v->hist) { step_stack(v,lv_event_get_target(e)==v->older ? -1 : 1); return; }
+    to=lv_event_get_target(e)==v->older ? wc_older(&v->idx,v->cur) : wc_newer(&v->idx,v->cur);
+    if (to>=0) show_slot(v,to);
+}
 static void picture_back(Viewer *v) {
     v->pending=0; v->mode=0; lv_obj_add_flag(v->picture,FL_HIDDEN);
     lv_obj_add_flag(v->image,FL_GESTURE_BUBBLE);
@@ -130,19 +272,28 @@ static void picture_back(Viewer *v) {
     v->pixels=0;
 }
 static void zoom_ev(lv_event_t *e) {
-    Viewer *v=(Viewer *)lv_event_get_user_data(e); u32 z;
-    if (lv_event_get_code(e)!=EV_CLICKED || !v->have) return;
-    z=lv_event_get_target(e)==v->zin ? v->view.z*2u : v->view.z/2u;
-    if (z<1u || z>PF_ZOOM_MAX) return;
-    pf_view_zoom(&v->view,z);
-    if (z>1u) lv_obj_clear_flag(v->image,FL_GESTURE_BUBBLE); else lv_obj_add_flag(v->image,FL_GESTURE_BUBBLE);
-    image_redraw(v);
+    Viewer *v=(Viewer *)lv_event_get_user_data(e);
+    if (lv_event_get_code(e)!=EV_CLICKED || !v->have || after_tap(v)) return;
+    zoom_set(v,lv_event_get_target(e)==v->zin ? v->view.z*2u : v->view.z/2u);
 }
+/* press, drag, release: a drag pans the zoomed picture; a tap hides or shows the zoom buttons; a double tap zooms fully in or back out */
 static void image_ev(lv_event_t *e) {
     Viewer *v=(Viewer *)lv_event_get_user_data(e); u32 code=lv_event_get_code(e);
-    if (code!=EV_PRESSED && code!=EV_PRESSING) return;
+    if (code!=EV_PRESSED && code!=EV_PRESSING && code!=EV_RELEASED) return;
+    if (code==EV_RELEASED) {
+        if (!v->drift && v->have) {
+            v->t_tap=lv_tick_get()|1u; v->hidden=!v->hidden; controls_sync(v);                   /* the first tap of a double tap toggles too; the second undoes it */
+            if (tz_tap(&v->tap,lv_tick_get())) { v->hidden=!v->hidden; controls_sync(v); zoom_set(v,tz_target(v->view.z,PF_ZOOM_MAX)); }
+        } else tz_break(&v->tap);
+        return;
+    }
     lv_indev_get_point(lv_indev_get_act(),v->pt);
-    if (code==EV_PRESSING && v->have && v->view.z>1u) { pf_view_pan(&v->view,v->pt[0]-v->last_x,v->pt[1]-v->last_y); image_redraw(v); }
+    if (code==EV_PRESSED) { v->down_x=v->pt[0]; v->down_y=v->pt[1]; v->drift=0; }
+    else {
+        i32 mx=v->pt[0]-v->down_x, my=v->pt[1]-v->down_y;
+        if (tz_drag(mx,my)) v->drift=1;
+        if (v->drift && v->have && v->view.z>1u) { pf_view_pan(&v->view,v->pt[0]-v->last_x,v->pt[1]-v->last_y); image_redraw(v); }
+    }
     v->last_x=v->pt[0]; v->last_y=v->pt[1];
 }
 
@@ -178,32 +329,20 @@ static void show(Viewer *v) {
             set_txt(v->label[i],v->text[i],v->notices.item[k].title[0] ? v->notices.item[k].title : "WhatsApp notice");
         } else lv_obj_add_flag(v->row[i],FL_HIDDEN);
     }
-    set_txt(v->detail,v->detail_text,!v->saved ? "Identifier save failed" : v->notices.count ? "Select a notification" : "No WhatsApp notices");
+    set_txt(v->detail,v->detail_text,!v->saved ? "Identifier save failed" : v->notices.count ? "Select a notification" : "No WhatsApp images");
 }
 static void scan(Viewer *v) {
-    NtStore store; v->notices.count=0; v->page=0;
+    NtStore store; v->notices.count=0; v->notices.images_only=1; v->page=0;
     transport_store(&store); nt_scan(&store,v->tr.rec,&v->scan,wa_visit,&v->notices); save_identifiers(v); show(v);
 }
 static void select_index(Viewer *v, unsigned i) {
-    u32 seq=0,code=0,slot=0; char cmd[50];
+    WaNotice open;
     if (i>=v->notices.count) return;
-    v->selected_lo=v->notices.item[i].time_lo; v->selected_hi=v->notices.item[i].time_hi;
-    if (!wa_command(cmd,v->selected_hi,v->selected_lo,v->notices.item[i].title_hash,v->notices.item[i].text_hash)) { set_txt(v->detail,v->detail_text,"No message timestamp"); return; }
+    if (!(v->notices.item[i].time_lo|v->notices.item[i].time_hi)) { set_txt(v->detail,v->detail_text,"No message timestamp"); return; }
     if (!v->timer) { set_txt(v->detail,v->detail_text,"No timer - reopen app"); return; }
-    v->pixels=(u8 *)app_malloc(PF_W*PF_H*2u);
-    if (!v->pixels) { set_txt(v->detail,v->detail_text,"Not enough memory"); return; }
-    fill8(v->pixels,0,PF_W*PF_H*2u);
-    v->dsc.hdr=4u|(PF_W<<10)|(PF_H<<21); v->dsc.data_size=PF_W*PF_H*2u; v->dsc.data=v->pixels; v->dsc.pad=0;
-    lv_img_set_src(v->image,&v->dsc); lv_obj_invalidate(v->image);
-    lv_obj_clear_flag(v->picture,FL_HIDDEN); lv_obj_clear_flag(v->status,FL_HIDDEN);
-    v->mode=1; v->pending=0; v->have=0; zoom_dim(v);
-    (void)read_status(v,&seq,&code,&slot); v->seq0=seq;
-    if (transport_post_text(&v->tr,cmd)) {
-        v->pending=1; v->start=v->last_poll=lv_tick_get();
-        set_txt(v->status,v->status_text,"Requesting photo...");
-    } else if (v->tr.nt.why==NT_NO_PHONE) set_txt(v->status,v->status_text,"Phone disconnected");
-    else if (v->tr.nt.why==NT_NO_NOTICE) set_txt(v->status,v->status_text,"Restore phone link");
-    else set_txt(v->status,v->status_text,"Photo request failed");
+    if (!picture_open(v)) return;
+    open=v->notices.item[i]; build_stack(v,&open); select_item(v,&v->stk[v->si]);
+    fetch_selected(v);
 }
 static void selected(lv_event_t *e) {
     Viewer *v=(Viewer *)lv_event_get_user_data(e); lv_obj_t *target=lv_event_get_target(e); unsigned i;
@@ -221,12 +360,19 @@ static void handoff(Viewer *v) {
     for (i=0;i<count;++i) {
         if (i) store.fetch(store.ctx,v->tr.rec,group,i);
         if (nt_seq(v->tr.rec)==seq && nt_u32(v->tr.rec+NT_OFF_GROUP)==group) {
-            v->notices.count=0; wa_visit(&v->notices,v->tr.rec);
-            if (v->notices.count) { v->page=0; show(v); select_index(v,0); return; }
+            v->notices.count=0; v->notices.images_only=0; wa_visit(&v->notices,v->tr.rec);
+            if (v->notices.count) { v->page=0; v->direct=1; show(v); select_index(v,0); if (!v->mode) v->direct=0; return; }
             break;
         }
     }
     set_txt(v->detail,v->detail_text,"Notification unavailable");
+}
+/* History: the cached pictures, newest first, even with no notification left. */
+static void history(lv_event_t *e) {
+    Viewer *v=(Viewer *)lv_event_get_user_data(e); int s=wc_newest(&v->idx);
+    if (lv_event_get_code(e)!=EV_CLICKED) return;
+    if (s<0) { set_txt(v->detail,v->detail_text,"No cached pictures"); return; }
+    if (picture_open(v)) { v->hist=1; show_slot(v,s); }
 }
 static void next(lv_event_t *e) { Viewer *v=(Viewer *)lv_event_get_user_data(e); if (lv_event_get_code(e)==EV_CLICKED) { ++v->page; show(v); } }
 static void refresh(lv_event_t *e) { Viewer *v=(Viewer *)lv_event_get_user_data(e); if (lv_event_get_code(e)==EV_CLICKED) scan(v); }
@@ -252,23 +398,27 @@ static void *create(lv_obj_t *root) {
     icon_set(&v->ic_wide,wab_wide_on,240,52); icon_set(&v->ic_mid,wab_mid_on,116,52);
     icon_set(&v->ic_round_on,wab_round_on,48,48); icon_set(&v->ic_round_off,wab_round_off,48,48);
     for (i=0;i<WA_PAGE;++i) v->row[i]=sq_btn(root,8,68+(i32)i*56,240,&v->ic_wide,"",&v->label[i],selected,v);
-    sq_btn(root,8,310,116,&v->ic_mid,"Scan",0,refresh,v);
-    sq_btn(root,132,310,116,&v->ic_mid,"Next",0,next,v);
+    sq_btn(root,8,292,116,&v->ic_mid,"Scan",0,refresh,v);
+    sq_btn(root,132,292,116,&v->ic_mid,"Next",0,next,v);
+    sq_btn(root,8,348,240,&v->ic_wide,"History",0,history,v);
     v->picture=mk_box(root,0,0,SCREEN_W,SCREEN_H,0,C_BLACK);
     v->image=lv_img_create(v->picture); lv_obj_set_pos(v->image,0,0);
     lv_obj_add_flag(v->image,FL_CLICKABLE|FL_GESTURE_BUBBLE); lv_obj_clear_flag(v->image,FL_SCROLLABLE);
     lv_obj_add_event_cb(v->image,image_ev,0,v);
     v->status=mk_text(v->picture,0,185,SCREEN_W,FT_SMALL,C_WHITE,ALIGN_CENTER,"-");
     /* zoom, as in the Photo app; swipe back leaves the picture (back()), so there is no Back button */
-    v->zout=hit_btn(v->picture,HIT_ZOUT,24,340,&v->ic_round_off,zoom_ev,v,&v->zout_v);
+    v->zout=hit_btn(v->picture,HIT_ZOUT,24,340,&v->ic_round_on,zoom_ev,v,&v->zout_v);
     mk_text(v->zout_v,0,10,48,FT_BTN,C_WHITE,ALIGN_CENTER,"-");
-    v->zin=hit_btn(v->picture,HIT_ZIN,184,340,&v->ic_round_off,zoom_ev,v,&v->zin_v);
+    v->zin=hit_btn(v->picture,HIT_ZIN,184,340,&v->ic_round_on,zoom_ev,v,&v->zin_v);
     mk_text(v->zin_v,0,10,48,FT_BTN,C_WHITE,ALIGN_CENTER,"+");
-    zoom_dim(v);
+    /* previous and next picture (the notification's stack, or the history), at the top where the Photo app has its own controls */
+    v->older=hit_btn(v->picture,HIT_OLDER,24,16,&v->ic_round_on,nav_ev,v,&v->older_v); icon_arrow(v->older_v,10,14,0);
+    v->newer=hit_btn(v->picture,HIT_NEWER,184,16,&v->ic_round_on,nav_ev,v,&v->newer_v); icon_arrow(v->newer_v,10,14,1);
+    v->cur=-1; zoom_dim(v); nav_dim(v);
     lv_obj_add_flag(v->picture,FL_HIDDEN);
     v->timer=lv_timer_create(tick,250u,v);
-    arm_notification(); scan(v); handoff(v); return v;
+    arm_notification(); cache_load_index(v); scan(v); handoff(v); return v;
 }
-static int back(void *state) { Viewer *v=(Viewer *)state; if (v && v->mode) { picture_back(v); return 1; } return 0; }
+static int back(void *state) { Viewer *v=(Viewer *)state; if (v && v->mode && !v->direct) { picture_back(v); return 1; }   /* opened from the notification: back leaves the app */ return 0; }
 static void destroy(void *state) { Viewer *v=(Viewer *)state; if (v) { if (v->timer) lv_timer_del(v->timer); if (v->src) app_free(v->src); if (v->pixels) app_free(v->pixels); transport_close(&v->tr); app_free(v); } }
 APP_EXPORT(whatsapp_viewer,"WhatsApp viewer",0,create,back,destroy)

@@ -1,6 +1,5 @@
 package dev.fit3.home
 
-import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -34,7 +33,41 @@ class Ui(val ctx: Context) {
     }
     /** A short result that does not belong to one panel line: shown briefly, longer for a failure so it can be read. Main thread. */
     fun toast(text: CharSequence, error: Boolean = false) {
-        if (text.isNotEmpty()) android.widget.Toast.makeText(ctx, text, if (error) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT).show()
+        if (text.isNotEmpty()) android.widget.Toast.makeText(ctx, text, if (error || text.length > 40) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    /** A failure or an unconfirmed result that needs reading, not a toast: [title] names the action, [message] says what happened and what to do. Main thread. */
+    fun failureDialog(title: String, message: String) {
+        showFailure(title, message)
+    }
+
+    /**
+     * A failed band read or write for [what] ("tiles"). The user sees a generic line, plus one sentence only when they can act on it: a known link cause
+     * (Bluetooth off, band busy, out of reach...) or, after a failed save, that the band's copy is unknown. The error itself goes to the log, not the screen. Main thread.
+     */
+    /**
+     * A failed read or save. [retry] repeats the same action; for a save, [readFromBand] fetches the band's copy first (its file may be incomplete); for a
+     * damaged file, [overwrite] replaces it with what the app currently holds. Each button appears only when its callback is given.
+     */
+    fun failureDialog(title: String, what: String, e: Throwable, write: Boolean, retry: (() -> Unit)? = null, readFromBand: (() -> Unit)? = null, overwrite: (() -> Unit)? = null) {
+        android.util.Log.w("BandFailure", "$what ${if (write) "save" else "read"} failed: ${e.javaClass.simpleName}: ${e.message}", e)
+        val known = (e as? LinkException)?.kind?.takeIf { it != SyncError.BAND_ERROR && it != SyncError.DENIED }
+        val cause = known?.let { ctx.resources.getIdentifier("err_${it.name}", "string", ctx.packageName).takeIf { id -> id != 0 }?.let(ctx::getString) }
+        val damaged = e is DamagedBandFile
+        val message = when {
+            damaged -> "The $what file on the band is damaged and cannot be read.\n\nOverwrite it with the $what shown here, or try reading it again."
+            cause != null -> cause
+            write -> "Something went wrong while saving the $what. Try again.\n\nRead from the band before saving again: its copy may be incomplete."
+            else -> "Something went wrong while reading the $what. Try again."
+        }
+        val b = AppDialog.Builder(ctx).setTitle(title).setMessage(message).setTone(AppDialog.Tone.ERROR)
+        retry?.let { b.setPositiveButton("Try again") { _, _ -> it() } }
+        if (damaged && overwrite != null) b.setNeutralButton("Overwrite band with current $what") { _, _ -> overwrite() }
+        else if (write && readFromBand != null) b.setNeutralButton("Read from band") { _, _ -> readFromBand() }
+        b.setNegativeButton(if (retry == null) "OK" else "Close", null).show()
+    }
+    private fun showFailure(title: String, message: String) {
+        AppDialog.Builder(ctx).setTitle(title).setMessage(message).setNegativeButton("OK", null).show()
     }
 
     // ---- Band command feedback: coloured result line plus a glowing outline on the button that sent it ----
@@ -198,7 +231,7 @@ class Ui(val ctx: Context) {
         fun refresh() { text = options.getOrElse(selected()) { "" } + "  ▾" }
         refresh()
         setOnClickListener {
-            AlertDialog.Builder(ctx).setTitle(title).setSingleChoiceItems(options.toTypedArray(), selected()) { d, which -> onPick(which); refresh(); d.dismiss() }
+            AppDialog.Builder(ctx).setTitle(title).setSingleChoiceItems(options.toTypedArray(), selected()) { d, which -> onPick(which); refresh(); d.dismiss() }
                 .setNegativeButton(R.string.cancel, null).show()
         }
     }
@@ -226,6 +259,12 @@ class Ui(val ctx: Context) {
         val expanded get() = body.visibility == View.VISIBLE
         fun title(text: CharSequence) { label.text = text }
     }
+    /** A square white-outlined box that sets one block of instructions apart. */
+    fun outlinedBox(): LinearLayout = column().apply {
+        setBackgroundResource(R.drawable.bg_box_outline); setPadding(dp(14), dp(12), dp(14), dp(12))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(6) }
+    }
+
     fun collapsible(title: CharSequence, vararg views: View): Collapsible {
         val arrow = text("▸", 33f, 0xFFDDDDDD.toInt()).apply { minWidth = dp(36); gravity = Gravity.CENTER }
         val label = text(title, 15f, 0xFFDDDDDD.toInt())

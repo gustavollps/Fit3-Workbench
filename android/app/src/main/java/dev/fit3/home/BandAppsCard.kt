@@ -2,7 +2,6 @@ package dev.fit3.home
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.view.View
 import android.widget.*
@@ -56,7 +55,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         status.post {
             if (!status.isShown || act.isDestroyed || act.isFinishing) return@post
             val name = prefs.getString("restart_app", null) ?: return@post
-            val dialog = AlertDialog.Builder(act)
+            val dialog = AppDialog.Builder(act)
                 .setTitle(R.string.bandapps_restart_title)
                 .setMessage(act.getString(R.string.bandapps_restart_message, name))
                 .setPositiveButton(R.string.bandapps_restart_ok, null)
@@ -280,10 +279,10 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         val version = EditText(act).apply { hint = "Version"; setSingleLine() }
         fields.addView(label); fields.addView(version)
         fields.addView(ui.muted("Band app identity: ${app.name}"))
-        val dialog = AlertDialog.Builder(act).setTitle("Add custom app").setView(fields)
+        val dialog = AppDialog.Builder(act).setTitle("Add custom app").setView(fields)
             .setPositiveButton("Add and install", null).setNegativeButton(R.string.cancel, null).create()
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            dialog.getButton(AppDialog.BUTTON_POSITIVE).setOnClickListener {
                 fun save() {
                     val saved = runCatching { BandAppUpdates.serialized {
                         CustomBandApps.publish(java.io.File(act.filesDir, CustomBandApps.DIR), BandAppUpdates.load(act).index,
@@ -295,7 +294,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
                 val current = BandAppUpdates.load(act).index.entries.firstOrNull { it.name == app.name }
                 if (current != null && current.customLabel == null) {
                     val detail = if (current.version.isEmpty()) "" else if (current.version == version.text.toString().trim()) " The version matches (${current.version})." else " The existing version is ${current.version}."
-                    AlertDialog.Builder(act).setTitle("App already in companion")
+                    AppDialog.Builder(act).setTitle("App already in companion")
                         .setMessage("${current.displayName} is already in the companion.$detail Use its existing card to install or update it.")
                         .setPositiveButton("OK", null).show()
                 } else if (current != null) {
@@ -303,7 +302,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
                     val sameFile = current.sha256 == BandInstall.sha256(data)
                     val detail = if (sameVersion) "The version matches (${current.version})." else "The existing version is ${current.version}."
                     val bytes = if (sameFile) "The selected file is identical." else "The selected file has different contents."
-                    AlertDialog.Builder(act).setTitle("App already in companion")
+                    AppDialog.Builder(act).setTitle("App already in companion")
                         .setMessage("${current.displayName} is already in the companion. $detail $bytes Replacing it will update its saved copy and install it on the band.")
                         .setPositiveButton("Replace") { _, _ -> save() }.setNegativeButton(R.string.cancel, null).show()
                 } else save()
@@ -400,7 +399,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
 
     private fun confirmRemove(slot: Int, name: String) {
         if (working) return
-        AlertDialog.Builder(act).setTitle(act.getString(R.string.bandapps_remove_title, name))
+        AppDialog.Builder(act).setTitle(act.getString(R.string.bandapps_remove_title, name))
             .setMessage(act.getString(R.string.bandapps_remove_message))
             .setPositiveButton(R.string.bandapps_remove) { _, _ -> removeSlot(slot) }.setNegativeButton(R.string.cancel, null).show()
     }
@@ -409,10 +408,10 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     private fun chooseReplacement(e: BandApps.Entry, t: List<BandInstall.Slot?>) {
         val slots = t.withIndex().filter { it.value?.name != null }.map { it.index }
         val labels = slots.map { act.getString(R.string.bandapps_slot_line, it, t[it]!!.name, formatSize(t[it]!!.size)) }.toTypedArray()
-        AlertDialog.Builder(act).setTitle(act.getString(R.string.bandapps_full_title, e.name))
+        AppDialog.Builder(act).setTitle(act.getString(R.string.bandapps_full_title, e.name))
             .setItems(labels) { _, which ->
                 val slot = slots[which]; val old = t[slot]!!.name!!
-                AlertDialog.Builder(act).setTitle(act.getString(R.string.bandapps_replace_title, old))
+                AppDialog.Builder(act).setTitle(act.getString(R.string.bandapps_replace_title, old))
                     .setMessage(act.getString(R.string.bandapps_replace_message, old, slot, e.name))
                     .setPositiveButton(R.string.bandapps_replace) { _, _ -> install(e, slot, true) }.setNegativeButton(R.string.cancel, null).show()
             }.setNegativeButton(R.string.cancel, null).show()
@@ -422,7 +421,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
 
     private fun confirmRead() {
         if (!orderDirty) { readBand(); return }
-        AlertDialog.Builder(act).setTitle(R.string.bandapps_order_replace_title).setMessage(R.string.bandapps_order_replace_message)
+        AppDialog.Builder(act).setTitle(R.string.bandapps_order_replace_title).setMessage(R.string.bandapps_order_replace_message)
             .setPositiveButton(R.string.bandapps_read) { _, _ -> readBand() }.setNegativeButton(R.string.cancel, null).show()
     }
 
@@ -467,6 +466,13 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     }
 
     private fun install(e: BandApps.Entry, slot: Int?, force: Boolean) {
+        if (e.name.contains("whatsapp", ignoreCase = true)) {
+            AppDialog.Builder(act).setTitle(e.name).setMessage(R.string.bandapps_whatsapp_open_note)
+                .setPositiveButton(android.R.string.ok) { _, _ -> installNow(e, slot, force) }.show()
+        } else installNow(e, slot, force)
+    }
+
+    private fun installNow(e: BandApps.Entry, slot: Int?, force: Boolean) {
         val hint = knownTable()
         start(act.getString(R.string.bandapps_installing, e.name, formatSize(e.size)), null, e, "main") { files ->
             BandAppUpdates.serialized {
@@ -575,7 +581,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
                         val full = e as? BandInstall.NoFreeSlotException
                         if (e is BandFiles.HubFolderMissing) {
                             BandUiJobs.finish(act.getString(R.string.bandapps_mkdir_title), true, key != null)
-                            AlertDialog.Builder(act).setTitle(R.string.bandapps_mkdir_title).setMessage(R.string.bandapps_mkdir_message)
+                            AppDialog.Builder(act).setTitle(R.string.bandapps_mkdir_title).setMessage(R.string.bandapps_mkdir_message)
                                 .setPositiveButton(R.string.bandapps_mkdir_button) { _, _ -> createHubFolder() }.setNegativeButton(R.string.cancel, null).show()
                         } else
                         if (full != null && entry != null) { table = full.table; BandUiJobs.appTable = full.table; BandUiJobs.replacement = entry to full.table; BandUiJobs.finish(act.getString(R.string.bandapps_full_status)) }
@@ -583,6 +589,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
                             // An install, removal or order save that failed after its write began leaves a slot or hub.ord in an unknown state.
                             if (e is BandInstall.WriteFailed) DesyncStore.flag(act.applicationContext, BandSection.APPS, "a write to the band stopped part-way")
                             BandUiJobs.finish(errorText(e), true, key != null)
+                            ui.failureDialog("Band apps action failed", "band apps", e, key != null)
                         }
                     }
                 }

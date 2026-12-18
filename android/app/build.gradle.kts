@@ -27,6 +27,8 @@ android {
     buildFeatures { buildConfig = true }
     // Google Routes API key from the ignored file .cache/google-routes-key (empty when absent, e.g. in unit-test builds).
     defaultConfig { buildConfigField("String", "GOOGLE_ROUTES_KEY", "\"" + (if (publicRelease) "" else rootProject.projectDir.parentFile.resolve(".cache/google-routes-key").takeIf { it.isFile }?.readText()?.trim().orEmpty()) + "\"") }
+    // The opt-in read-any probe is never enabled in public releases.
+    defaultConfig { buildConfigField("boolean", "PROBE_READ_ANY", (!publicRelease && rootProject.projectDir.parentFile.resolve(".cache/probe-read-any").takeIf { it.isFile }?.readText()?.trim() == "on").toString()) }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }

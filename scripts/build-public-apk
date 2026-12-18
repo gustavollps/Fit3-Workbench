@@ -53,6 +53,7 @@ python3 - <<'PY'
 from pathlib import Path
 p = Path('build/public-gradle/generated/source/buildConfig/release/dev/fit3/home/BuildConfig.java')
 assert 'GOOGLE_ROUTES_KEY = "";' in p.read_text(), 'Public APK must have an empty built-in Routes key'
+assert 'PROBE_READ_ANY = false;' in p.read_text(), 'Public APK must disable the read-any probe'
 PY
 tools="$ANDROID_HOME/build-tools/35.0.0"
 mkdir -p build/public-release

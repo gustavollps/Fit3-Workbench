@@ -1,7 +1,6 @@
 package dev.fit3.home
 
 import android.content.Context
-import java.util.Locale
 import java.io.File
 import java.io.InputStream
 import java.io.DataInputStream
@@ -16,11 +15,8 @@ object MusicTransfer {
     const val SLOT_BYTES = 32 * 1024 * 1024
     const val HEADER_BYTES = 80
     const val RESERVE_BYTES = 8 * 1024 * 1024L
-    const val ADDRESS_PATH = "/user/musicaddr.txt"
-    const val ADDRESS_BYTES = 19 // optional r: plus six colon-separated hexadecimal bytes
     const val REFRESH_PATH = "/user/musicrefresh.bin"
     const val REFRESH_BYTES = 12
-    private val addressPattern = Regex("(?i)(r:)?[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 
     fun path(slot: Int): String {
         require(slot in 0 until SLOTS) { "Music slot must be between 0 and ${SLOTS - 1}." }
@@ -48,32 +44,6 @@ object MusicTransfer {
             requestRefreshFiles(files, token)
         }
         return token
-    }
-
-    fun addressBytes(address: String): ByteArray {
-        val a = address.trim()
-        require(addressPattern.matches(a)) { "Enter the headphones' Bluetooth address as AA:BB:CC:DD:EE:FF." }
-        val prefix = if (a.startsWith("r:", ignoreCase = true)) "r:" else ""
-        return (prefix + a.removePrefix("r:").removePrefix("R:").uppercase(Locale.ROOT)).toByteArray(Charsets.US_ASCII)
-    }
-
-    /** Save the selected headphones independently of a song transfer. */
-    fun saveAddress(context: Context, address: String) {
-        val bytes = addressBytes(address)
-        BandLink.use(context.applicationContext, timeoutMs = 60_000L, who = "Save earphones", viaHolder = true) { files ->
-            saveAddressFiles(files, bytes, BandLink::activity)
-        }
-    }
-
-    internal fun saveAddressFiles(files: BandFiles, address: String, activity: () -> Unit = {}) =
-        saveAddressFiles(files, addressBytes(address), activity)
-
-    private fun saveAddressFiles(files: BandFiles, addr: ByteArray, activity: () -> Unit) {
-        val onBand = files.read(ADDRESS_PATH, ADDRESS_BYTES) { _, _ -> activity() }
-        if (onBand?.contentEquals(addr) == true) return
-        files.write(ADDRESS_PATH, addr) { _, _ -> activity() }
-        val got = files.read(ADDRESS_PATH, ADDRESS_BYTES) { _, _ -> activity() }
-        if (got?.contentEquals(addr) != true) throw BandFiles.BandException("Band read-back failed for $ADDRESS_PATH.")
     }
 
     /** The companion writes two track kinds and the band loads only these: v1 SBC (44.1 kHz frames, bitpool 35) and v2 Opus (48 kHz CELT packets, TOC 0xFC). */
@@ -133,21 +103,21 @@ object MusicTransfer {
      * on the strength of that listing alone); [checkSpace] false skips the per-song space reading (the queue checked the sum of all songs); [before] runs on the
      * session after those checks and before the first write (the playlist references to the slot are removed there).
      */
-    fun send(context: Context, track: File, slot: Int, address: String, expectEmpty: Boolean = false, checkSpace: Boolean = true,
-             before: (BandFiles) -> Unit = {}, syncAddress: Boolean = true, progress: (Int) -> Unit = BandLink::reportProgress): String {
+    fun send(context: Context, track: File, slot: Int, expectEmpty: Boolean = false, checkSpace: Boolean = true,
+             before: (BandFiles) -> Unit = {}, progress: (Int) -> Unit = BandLink::reportProgress): String {
         return BandLink.use(context.applicationContext, timeoutMs = 60 * 60_000L, idleMs = 90_000L, who = "Music transfer") { files ->
-            sendSource(files, track.length(), { track.inputStream().buffered() }, slot, address, progress, BandLink::activity, expectEmpty, checkSpace, before, syncAddress)
+            sendSource(files, track.length(), { track.inputStream().buffered() }, slot, progress, BandLink::activity, expectEmpty, checkSpace, before)
         }
     }
 
     /** The caller owns one connected session for the queue. Every successful send ends the full
      * export before returning; any failure must leave the session, not retry another write in it. */
-    internal fun sendInSession(files: BandFiles, track: File, slot: Int, address: String,
-                               before: (BandFiles) -> Unit, syncAddress: Boolean,
+    internal fun sendInSession(files: BandFiles, track: File, slot: Int,
+                               before: (BandFiles) -> Unit,
                                activity: () -> Unit = BandLink::activity, requireTombstone: Boolean = false,
                                hash: MusicHashVerify.Batch? = null, progress: (Int) -> Unit): String =
-        sendSource(files, track.length(), { track.inputStream().buffered() }, slot, address,
-            progress, activity, true, false, before, syncAddress, requireTombstone, hash)
+        sendSource(files, track.length(), { track.inputStream().buffered() }, slot,
+            progress, activity, true, false, before, requireTombstone, hash)
 
     /** Byte-weighted queue progress; each song's percent includes its write and verification. */
     internal fun queuePercent(completedBytes: Long, currentBytes: Long, totalBytes: Long, percent: Int): Int =
@@ -231,20 +201,19 @@ object MusicTransfer {
 
     internal fun logHash(msg: String) { try { android.util.Log.i("MusicHash", msg) } catch (_: Throwable) { } }
 
-    internal fun sendFiles(files: BandFiles, track: ByteArray, slot: Int, address: String,
+    internal fun sendFiles(files: BandFiles, track: ByteArray, slot: Int,
                            progress: (Int) -> Unit = {}, activity: () -> Unit = {}, expectEmpty: Boolean = false, checkSpace: Boolean = true,
-                           before: (BandFiles) -> Unit = {}, syncAddress: Boolean = true, requireTombstone: Boolean = false,
+                           before: (BandFiles) -> Unit = {}, requireTombstone: Boolean = false,
                            hash: MusicHashVerify.Batch? = null): String {
-        return sendSource(files, track.size.toLong(), { track.inputStream() }, slot, address, progress, activity, expectEmpty, checkSpace, before, syncAddress, requireTombstone, hash)
+        return sendSource(files, track.size.toLong(), { track.inputStream() }, slot, progress, activity, expectEmpty, checkSpace, before, requireTombstone, hash)
     }
 
     /** [hash] null: the legacy write and full read-back. Otherwise the write pass also hashes the source, the slot joins [hash] and the batch's
      *  cumulative request is written to [MusicHashVerify.REQUEST_PATH]; the caller must [settleBatch] before the song counts as verified. */
-    private fun sendSource(files: BandFiles, length: Long, source: () -> InputStream, slot: Int, address: String,
-                           progress: (Int) -> Unit, activity: () -> Unit, expectEmpty: Boolean, checkSpace: Boolean, before: (BandFiles) -> Unit, syncAddress: Boolean, requireTombstone: Boolean = false,
+    private fun sendSource(files: BandFiles, length: Long, source: () -> InputStream, slot: Int,
+                           progress: (Int) -> Unit, activity: () -> Unit, expectEmpty: Boolean, checkSpace: Boolean, before: (BandFiles) -> Unit, requireTombstone: Boolean = false,
                            hash: MusicHashVerify.Batch? = null): String {
         val dest = path(slot)
-        val addr = addressBytes(address)
         require(length in (HEADER_BYTES + 1L)..SLOT_BYTES.toLong()) { "Music file is empty or exceeds the band slot limit." }
         val size = length.toInt()
         source().use { validateTrack(it, size) }
@@ -253,7 +222,7 @@ object MusicTransfer {
         if (checkSpace) {
             val space = runCatching { BandSpace.parse(files.read(BandSpace.PATH, BandSpace.MAX)) }.getOrNull()
             val device = when (space?.part) { 0 -> space.nand; 1 -> space.user; else -> null }
-            val required = length + addr.size + RESERVE_BYTES
+            val required = length + RESERVE_BYTES
             // Do not credit the old slot's size: the filesystem may need room before reclaiming it.
             if (device != null && device.free < required) {
                 logHash("slot ${slot + 1}: not enough space, ${device.free} B free, $required B required including reserve")
@@ -267,7 +236,6 @@ object MusicTransfer {
             if (now.state != MusicBand.State.EMPTY) throw MusicBand.ListingChanged("Slot ${slot + 1} now holds a song or other data; nothing was sent. Refresh the band list.")
         }
         before(files)
-        if (syncAddress) saveAddressFiles(files, addr, activity)
         val t0 = System.nanoTime(); val ws0 = files.writeStats.copy()
         if (hash != null) {
             val expected = source().use { input ->

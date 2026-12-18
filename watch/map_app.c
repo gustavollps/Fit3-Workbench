@@ -82,6 +82,7 @@ extern const App f3x_app;
 #define ROT_MS_PER_DEG 5u
 #define CARD_Y0 100                                      /* the alert strip, in picture rows */
 #define CARD_Y1 212
+#define ALERT_DELTA_H 32                                  /* the strip's delta line (alert_delta_set) takes this many rows off the number */
 #define VIEW_MS 400u                         /* a recenter or fit takes at least this long, eased in and out */
 #define FIT_PX 232u                          /* the route fits in this many pixels at the start */
 #define PAN_MARGIN_M 1000                    /* the centre stays within the map's box plus this */
@@ -144,7 +145,8 @@ typedef struct {
     MoTrack offline; MoSteps steps; u32 stride, off_mode, speed, pace_s, pace_local, pace_view, off_t, lap;   /* in this order: the checkpoint's body (MsState t .. lap); lap = the route lap, 1 first */
     MoSeed gps_seed; u32 off_on, off_draw, step_save_t;
     u32 big, toast_until, toast_on, alert_s, buzz2_at, buzz2; char toast1[TXT_MAX];   /* run alerts (docs/map-app.md "Run alerts"): big top box, strip end, strip seconds (mc_alerts), the pending second lap vibration */
-    lv_obj_t *big_label, *alert_num, *alert_unit;
+    lv_obj_t *big_label, *alert_num, *alert_unit, *alert_delta;
+    u32 delta_on, delta_col; char delta_txt[8];            /* the strip's second line: how far the walked estimate is from the GPS at a mark (alert_delta_set) */
     char big_cache[TXT_MAX], alert_cache[TXT_MAX];
     MaCfg acfg; MaState ast;                     /* the alert settings (mc_alerts, mc_alert_m) and, with no resident worker, the alert state (else the worker's r->st) */
     MapResident *mr; u32 mr_err, mr_seen, mr_pub_t, mr_cfg_new, mr_reset;   /* the resident alert worker (0 = none; mr_err 1 unsupported, 2 another build: "Restart band"), the worker evaluations taken back, last publish, pending rebase/reset */
@@ -159,7 +161,9 @@ typedef struct {
     const char *rt_title, *rt_detail; char rt_dbuf[TXT_MAX];
     lv_obj_t *rt_btn[4]; u32 pop_route; i32 rt_x, rt_y;       /* the travel-mode popup: its buttons (car, bike, walk, cancel) and the point that was held */
 } MapApp;
-static int off_row(const MapApp *a) { return (!a->fix.has_pos || a->off_on) && mo_total(&a->map); }     /* the offline rows are usable: no fresh GPS position, and a route to walk */
+/* The GPS feed is delivering (a fix within POS_STALE_MS): the progress, the marks and the ring follow it, whether or not the estimate walks beside it. */
+static int gps_live(const MapApp *a) { return a->pos_last && !a->mg.stop && lv_tick_get() - a->pos_last < POS_STALE_MS; }
+static int off_row(const MapApp *a) { return mo_total(&a->map) != 0; }     /* the offline rows are usable whenever there is a route to walk, with or without GPS */
 
 
 static const char *map_path(u32 s) { static const char *p[4] = {"/user/map.bin", "/user/map2.bin", "/user/map3.bin", "/user/map4.bin"}; return p[s < 4 ? s : 0]; }
@@ -315,6 +319,7 @@ static void popup_hide_root_labels(MapApp *a) {
     if (a->big_label) lv_obj_add_flag(a->big_label, FL_HIDDEN);
     if (a->alert_num) lv_obj_add_flag(a->alert_num, FL_HIDDEN);
     if (a->alert_unit) lv_obj_add_flag(a->alert_unit, FL_HIDDEN);
+    if (a->alert_delta) lv_obj_add_flag(a->alert_delta, FL_HIDDEN);
     a->big_cache[0] = a->alert_cache[0] = 0;
     if (a->l_total) lv_obj_add_flag(a->l_total,FL_HIDDEN);
     if (a->l_pace) lv_obj_add_flag(a->l_pace,FL_HIDDEN);
@@ -336,13 +341,20 @@ static void draw_dot(MapApp *a) {
     a->dot_px = a->dot_py = -9999;
     if (a->fix.has_pos && mf_screen16(&a->view, a->dx16, a->dy16, (int)MAP_W, (int)a->mh, &sx, &sy)) {
         mu_accuracy(&a->cv, sx, sy, a->fix.accuracy_m, a->view.sh ? 0 : a->view.zoom);   /* no circle at the far levels */
-        if (!a->off_on && a->fix.has_progress) {                 /* the heading light: the route's direction here, against the map's turn */
+        if ((!a->off_on || gps_live(a)) && a->fix.has_progress) {                 /* the heading light: the route's direction here, against the map's turn */
             MfMap rm; const MfMap *m = route_map(a, &rm); u32 hd;
             if (mf_route_heading(m, a->dx16, a->dy16, 1u, a->fix.percent, &hd)) mu_heading(&a->cv, sx, sy, 90 - (int)((hd + 360u - a->view.angle) % 360u));
         }
         mu_disc(&a->cv, sx, sy, DOT / 2, MU_WHITE);
-        mu_disc(&a->cv, sx, sy, DOT / 2 - 6, a->off_on ? MU_GREEN : DOT_COL);
+        mu_disc(&a->cv, sx, sy, DOT / 2 - 6, a->off_on && !gps_live(a) ? MU_GREEN : DOT_COL);
         a->dot_px = sx; a->dot_py = sy;
+    }
+    if (a->off_on && gps_live(a)) {                              /* beside the GPS dot: the estimate's own green one */
+        i32 ex, ey; int gx, gy;
+        if (mo_position(&a->map, a->offline.distance16, &ex, &ey) && mf_screen16(&a->view, ex, ey, (int)MAP_W, (int)a->mh, &gx, &gy)) {
+            mu_disc(&a->cv, gx, gy, DOT / 2 - 2, MU_WHITE);
+            mu_disc(&a->cv, gx, gy, DOT / 2 - 7, MU_GREEN);
+        }
     }
 }
 static u32 clk(void) { return lv_tick_get(); }
@@ -402,10 +414,18 @@ static void map_number_overlays(MapApp *a) {
     if (a->menu || a->pop || a->slot_overlay || a->g_shown != MG_SHOW_NONE || !a->toast_on) {
         map_number_hide(a->alert_num, a->alert_cache);
         lv_obj_add_flag(a->alert_unit, FL_HIDDEN);
+        if (a->alert_delta) lv_obj_add_flag(a->alert_delta, FL_HIDDEN);
         return;
     }
     if (map_number_changed(a->alert_cache, a->toast1)) {
-        int n = 0, w, uw, cy = (CARD_Y0 + CARD_Y1) / 2;
+        int n = 0, w, uw, dh = a->delta_on ? ALERT_DELTA_H : 0, cy = (CARD_Y0 + CARD_Y1) / 2 - dh / 2;
+        if (a->alert_delta) {                          /* the second line, at the strip's foot: red late, green early, white on time */
+            if (dh) {
+                map_number_fit(a->alert_delta, a->delta_txt, 150, ALERT_DELTA_H - 4);
+                set_text_color(a->alert_delta, a->delta_col);
+                lv_obj_set_pos(a->alert_delta, 128 - map_label_width(a->alert_delta) / 2, IMG_Y + CARD_Y1 - 4 - map_label_height(a->alert_delta));
+            } else lv_obj_add_flag(a->alert_delta, FL_HIDDEN);
+        }
         while (a->toast1[n] >= '0' && a->toast1[n] <= '9') n++;
         lv_obj_add_flag(a->alert_unit, FL_HIDDEN);
         /* Integers with a unit use the Sets timer font. Decimal distances and
@@ -418,7 +438,7 @@ static void map_number_overlays(MapApp *a) {
                 map_number_fit(a->alert_unit, a->toast1 + n, 100, 64);
                 uw = map_label_width(a->alert_unit);
             } else uw = 0;
-            if (w + uw + (uw ? 4 : 0) <= 236 && map_label_height(a->alert_num) <= CARD_Y1 - CARD_Y0 - 6) {
+            if (w + uw + (uw ? 4 : 0) <= 236 && map_label_height(a->alert_num) <= CARD_Y1 - CARD_Y0 - 6 - dh) {
                 int x = (256 - w - uw - (uw ? 4 : 0)) / 2;
                 lv_obj_set_pos(a->alert_num, x, IMG_Y + cy - map_label_height(a->alert_num) / 2);
                 if (uw) lv_obj_set_pos(a->alert_unit, x + w + 4, IMG_Y + cy - map_label_height(a->alert_unit) / 2);
@@ -426,7 +446,7 @@ static void map_number_overlays(MapApp *a) {
             }
             lv_obj_add_flag(a->alert_unit, FL_HIDDEN);
         }
-        map_number_fit(a->alert_num, a->toast1, 236, CARD_Y1 - CARD_Y0 - 6);
+        map_number_fit(a->alert_num, a->toast1, 236, CARD_Y1 - CARD_Y0 - 6 - dh);
         map_number_center(a->alert_num, 128, cy);
     }
 }
@@ -470,7 +490,7 @@ static void total_text(char *b, u32 m);
    is "No reply from phone", and any new request clears the route shown, so a stale route is never kept. ---- */
 /* the route the position runs along: a found route when there is one (the phone then reports progress along it), else the map's own */
 static const MfMap *route_map(const MapApp *a, MfMap *tmp) {
-    if (a->off_on || !a->rt_len || a->rt.n < 2u) return &a->map;
+    if ((a->off_on && !gps_live(a)) || !a->rt_len || a->rt.n < 2u) return &a->map;
     mcopy(tmp, &a->map, sizeof *tmp); tmp->buf = a->rt.pts; tmp->route_off = 0; tmp->nroute = a->rt.n; tmp->length_m = a->rt.length_m;
     return tmp;
 }
@@ -644,7 +664,7 @@ static void img_ev(lv_event_t *e) {
     if (code == EV_DRAW_BEGIN) { a->drawn++; return; }
     if (a->pop) { a->zone = MU_NONE; return; }                       /* the popup is modal: the map ignores touches meanwhile */
     if (code == EV_LONG_PRESSED) {
-        if (a->zone == MU_FIT && !a->drift && lv_tick_get() - a->t0 >= EXIT_GUARD_MS) { a->zone = MU_DEAD; gps_popup(a, mg_feed_on(&a->mg, a->fix.has_pos && !a->off_on, lv_tick_get())); }
+        if (a->zone == MU_FIT && !a->drift && lv_tick_get() - a->t0 >= EXIT_GUARD_MS) { a->zone = MU_DEAD; gps_popup(a, mg_feed_on(&a->mg, gps_live(a), lv_tick_get())); }
         else if (a->zone == MU_PLAY && !a->drift && off_row(a) && lv_tick_get() - a->t0 >= EXIT_GUARD_MS) { a->zone = MU_DEAD; act(a, MU_STOP, 0); }
         else if (a->zone == MU_RING && !a->drift && a->fix.has_progress && lv_tick_get() - a->t0 >= EXIT_GUARD_MS) { a->zone = MU_DEAD; a->big = !a->big; a->dirty = 1; a->ui_dirty = 1; }   /* a hold on the percentage enlarges it */
         else if (a->zone == MU_NORTH && !a->drift && lv_tick_get() - a->t0 >= EXIT_GUARD_MS) { a->zone = MU_DEAD; slot_popup(a); }
@@ -811,14 +831,20 @@ static void slot_check(MapApp *a, u32 now) {
     if(status==1) { mcopy(a->slots,slots,sizeof slots); if(!a->manifest) multi_guard(); a->manifest=1; }
     else if(status<0) a->manifest=2;
 }
+/* The estimate starts at the GPS-seeded point when there is no GPS (the old rule), and at the route start when the GPS is live: it is the plan to measure against. */
+static void start_estimate(MapApp *a, u32 now, u32 total) {
+    MoSeed none; fill8(&none, 0, sizeof none);
+    mo_start(&a->offline, gps_live(a) ? &none : &a->gps_seed, total);
+    a->off_on = 1; a->off_t = now; a->delta_on = 0;
+}
 /* A held advance/reverse button walks the route, faster the longer it is held: HOLD_MIN_PM to HOLD_MAX_PM permille of the route per second. */
 static void hold_walk(MapApp *a, u32 now) {
     u32 held, pm, dt, total, step; MoTrack *t = &a->offline;
-    if ((a->zone != MU_REVERSE && a->zone != MU_FORWARD) || a->drift || a->pop || (a->fix.has_pos && !a->off_on) || !mo_total(&a->map)) return;
+    if ((a->zone != MU_REVERSE && a->zone != MU_FORWARD) || a->drift || a->pop || !mo_total(&a->map)) return;
     held = now - a->hold_t0;
     if (held < HOLD_DELAY_MS) return;
     total = mo_total(&a->map);
-    if (!a->hold_n) { if (!a->off_on) { mo_start(t, &a->gps_seed, total); a->off_on = 1; a->off_t = now; } offline_tick(a, now, 0); a->hold_last = now; }
+    if (!a->hold_n) { if (!a->off_on) { start_estimate(a, now, total); } offline_tick(a, now, 0); a->hold_last = now; }
     dt = now - a->hold_last; if (dt > 100u) dt = 100u;
     a->hold_last = now; a->hold_n++;
     held -= HOLD_DELAY_MS; if (held > HOLD_RAMP_MS) held = HOLD_RAMP_MS;
@@ -1023,26 +1049,26 @@ static void mr_takeback(MapApp *a) {
     }
     if (r->wevals != a->mr_seen) {
         a->mr_seen = r->wevals;
-        if (!a->off_on && !a->mg.stop && r->feed == MR_FEED_GPS && (!a->pos_last || (i32)(r->pos_last - a->pos_last) > 0)) { a->pos_seq = r->pos_seq; a->pos_last = r->pos_last; }
+        if (!a->mg.stop && r->feed == MR_FEED_GPS && (!a->pos_last || (i32)(r->pos_last - a->pos_last) > 0)) { a->pos_seq = r->pos_seq; a->pos_last = r->pos_last; }
         if (a->off_on && r->st.lap != a->lap && (r->feed == MR_FEED_TIME || r->feed == MR_FEED_STEPS)) a->lap_snap = 1;
         if (a->off_on && (r->feed == MR_FEED_TIME || r->feed == MR_FEED_STEPS)) { mcopy(&a->offline, &r->off, sizeof a->offline); mcopy(&a->steps, &r->steps, sizeof a->steps); a->off_t = r->off_t; }
     }
     a->lap = r->st.lap;
 }
 static void mr_publish(MapApp *a) {
-    MapResident *r = a->mr; MfMap rm;
+    MapResident *r = a->mr; MfMap rm; u32 gps;
     if (a->mr_cfg_new) { a->mr_cfg_new = 0; ma_rebase(&r->st, &a->acfg); }
     r->cfg = a->acfg;
     /* GPS only while the phone's feed delivers (a new fix within MR_GPS_FRESH_MS): a closed Map with no feed reads no file */
-    r->feed = a->err ? MR_FEED_NONE : a->off_on ? (a->off_mode == MC_MODE_STEPS ? MR_FEED_STEPS : MR_FEED_TIME)
-            : !a->rt_pending && !a->mg.stop && a->slot_valid && a->pos_last && lv_tick_get() - a->pos_last < MR_GPS_FRESH_MS ? MR_FEED_GPS : MR_FEED_NONE;
-    if (a->rt_len && !a->off_on && a->slot_valid) {
+    gps = !a->rt_pending && !a->mg.stop && a->slot_valid && a->pos_last && lv_tick_get() - a->pos_last < MR_GPS_FRESH_MS;
+    r->feed = a->err ? MR_FEED_NONE : gps ? MR_FEED_GPS : a->off_on ? (a->off_mode == MC_MODE_STEPS ? MR_FEED_STEPS : MR_FEED_TIME) : MR_FEED_NONE;
+    if (a->rt_len && (!a->off_on || gps) && a->slot_valid) {
         if (r->overlay_seq != a->rt.seq || r->map_crc != a->map_crc || r->overlay_n != a->rt.n) {
             mcopy(r->overlay_pts, a->rt.pts, a->rt.n * 4u);
             r->overlay_seq = a->rt.seq; r->overlay_n = a->rt.n; r->overlay_scale = a->map.scale;
         }
     } else { r->overlay_seq = 0; r->overlay_n = 0; }
-    r->map_crc = a->map_crc; r->need_crc = a->manifest != 0u; r->route_m = a->off_on ? a->map.length_m : route_map(a, &rm)->length_m; r->total16 = mo_total(&a->map);
+    r->map_crc = a->map_crc; r->need_crc = a->manifest != 0u; r->route_m = route_map(a, &rm)->length_m; r->total16 = mo_total(&a->map);
     r->speed = a->speed; r->stride = a->stride; r->off_t = a->off_t; r->pos_seq = a->pos_seq; r->pos_last = a->pos_last;
     mcopy(&r->off, &a->offline, sizeof r->off); mcopy(&r->steps, &a->steps, sizeof r->steps);
 }
@@ -1071,6 +1097,19 @@ static void alert_show(MapApp *a, u32 now, int ev, u32 value) {      /* the stri
     a->toast_on = 1; a->toast_until = now + a->alert_s * 1000u; a->dirty = 1; a->ui_dirty = 1;
     if (n) { motor_once(4, 1); if (n > 1u) { a->buzz2 = 1; a->buzz2_at = now + MA_BUZZ_GAP_MS; } }
 }
+/* At a step mark while the GPS and the estimate both run: how far the estimate (the plan, at the configured pace) is from the GPS, in seconds
+   of that pace. The estimate ahead of the GPS means the walker is late: red +M:SS; early: green -M:SS; level: white 0:00. Distances are compared as a
+   fraction of the route, scaled by the GPS route's length, because the calculated route and the map's own route differ in length. */
+static void alert_delta_set(MapApp *a, u32 now, u32 done_m, u32 len_m) {
+    u32 secs; int late; char *q = a->delta_txt;
+    a->delta_on = 0;
+    offline_tick(a, now, 0);                              /* the estimate to this very moment */
+    if (!a->speed || !mo_total(&a->map) || !len_m) return;
+    secs = mo_delta_s(a->offline.distance16, mo_total(&a->map), done_m, len_m, a->speed, &late);
+    if (secs) *q++ = late ? '+' : '-';
+    q = putn(q, secs / 60u, 1); *q++ = ':'; q = putn(q, secs % 60u, 2); *q = 0;
+    a->delta_col = !secs ? MU_WHITE : late ? MU_RED : MU_GREEN; a->delta_on = 1;
+}
 static void map_set_fix(MapApp *a, const MapFix *f) {
     u32 now = lv_tick_get(), had_pos;
     u32 ring = f->accuracy_m != a->fix.accuracy_m || f->has_pos != a->fix.has_pos || f->has_progress != a->fix.has_progress || (f->has_progress && f->percent != a->fix.percent);
@@ -1085,7 +1124,7 @@ static void map_set_fix(MapApp *a, const MapFix *f) {
         x.valid = f->has_progress; x.percent = f->percent; x.done_m = ma_done_m(route_map(a, &rm)->length_m, f->remaining_m);
         if (!a->mr) { ev = ma_eval(&a->ast, &a->acfg, &x, &value); a->lap = a->ast.lap; }
         else if (mr_try_lock(a->mr, MR_LOCK_APP)) { mr_takeback(a); ev = ma_eval(&a->mr->st, &a->acfg, &x, &value); a->lap = a->mr->st.lap; mr_publish(a); mr_unlock(a->mr); }
-        if (ev) alert_show(a, now, ev, value);
+        if (ev) { a->delta_on = 0; if (ev == MA_STEP && a->off_on && f->has_progress && gps_live(a)) alert_delta_set(a, now, x.done_m, route_map(a, &rm)->length_m); alert_show(a, now, ev, value); }
     }
     if (a->gps_pan && f->has_pos && !had_pos) {   /* the GPS just asked for on the band answered: show where it is */
         a->gps_pan = 0;
@@ -1110,6 +1149,7 @@ static void offline_tick(MapApp *a, u32 now, int force) {
     if ((a->acfg.flags & MC_F_LAPS) && total && a->offline.distance16 >= total) { a->offline.distance16 = 0; a->offline.rem = 0; a->offline.playing = 1; mo_steps_rebase(&a->steps); a->lap_snap = 1; }   /* the circuit starts over */
     if (!force && !a->lap_snap && now - a->off_draw < 250u) return;
     a->off_draw = now;
+    if (gps_live(a)) { a->lap_snap = 0; a->dirty = 1; return; }   /* the GPS owns the fix, progress and marks: the estimate only moves its own dot */
     fill8(&f, 0, sizeof f);
     if (!mo_position(&a->map, a->offline.distance16, &f.x16, &f.y16)) return;
     f.has_pos = f.has_progress = 1;
@@ -1135,7 +1175,7 @@ static void poll_pos(MapApp *a, u32 now) {
         if (!a->pos_base) { a->pos_base = 1; a->pos_seq = f.seq; }
         else if (f.seq != a->pos_seq && a->mg.stop) a->pos_seq = f.seq;     /* fixes already in flight after GPS OFF are consumed, not shown: otherwise the last one reappears when the stop completes */
         else if (f.seq != a->pos_seq) {
-            MapFix m; u32 d = f.seq - a->pos_seq;
+            MapFix m; u32 d = f.seq - a->pos_seq, was_live = gps_live(a);
             if (a->pos_last && a->fix.has_pos && d >= 1u && d <= 4u && now - a->pos_last < 4000u) {     /* learn the interval between fixes (smoothed, 0.5 to 3 s) */
                 u32 obs = (now - a->pos_last) / d; a->iv_ms = (3u * a->iv_ms + obs) / 4u;
                 if (a->iv_ms < 500u) a->iv_ms = 500u;
@@ -1144,10 +1184,7 @@ static void poll_pos(MapApp *a, u32 now) {
             m.accuracy_m = f.accuracy_m; m.has_pos = 1; m.x16 = f.x16; m.y16 = f.y16; m.has_progress = f.has_progress; m.percent = f.percent; m.remaining_m = f.remaining_m;
             a->pos_seq = f.seq; a->pos_last = now; a->pos_ok = 1;
             if (!a->pos_seen++) log_save(a);                   /* once: the first fix is on record for the capture */
-            if (a->off_on) {
-                step_clear(); a->off_on = 0; a->offline.playing = 0; mo_steps_rebase(&a->steps);
-                if (a->rt_len) { a->fix.has_progress = 0; reset_lap(a, now); }
-            }
+            if (a->off_on && !was_live) { a->fix.has_progress = 0; reset_lap(a, now); }   /* the marks now follow the GPS, from its own progress; the estimate keeps walking */
             if (a->rt_len) {
                 u32 prev_valid = a->fix.has_progress, prev_pct = a->fix.percent;
                 if (a->mr && !a->mr_reset && mr_try_lock(a->mr, MR_LOCK_APP)) {
@@ -1159,7 +1196,7 @@ static void poll_pos(MapApp *a, u32 now) {
                 if (!m.has_progress) m.percent = m.remaining_m = 0;
             } else if (a->rt_pending) { m.has_progress = m.percent = m.remaining_m = 0; }
             mo_seed_record(&a->gps_seed, !a->rt_len && !a->rt_pending && f.has_progress, f.percent);
-            a->off_on = 0; a->offline.playing = 0; mo_steps_rebase(&a->steps);
+            if (a->off_on && !was_live) { a->dx16 = m.x16; a->dy16 = m.y16; }       /* the dot jumps from the estimate to the GPS */
             map_set_fix(a, &m); a->dirty = 1;
         }
     }
@@ -1170,7 +1207,7 @@ static void poll_pos(MapApp *a, u32 now) {
 /* ---- the drawn controls: each tap is ignored in the first EXIT_GUARD_MS (the tap that opened the app releases on the picture) ---- */
 static void set_zoom(MapApp *a, u32 zl) { if (zl < a->zmin) zl = a->zmin; a->vw_on = 0; a->zl = zl; mf_level(&a->view, zl); md_view_update(&a->view); changed(a); }
 static void leave(MapApp *a) {
-    if (a->mr && !(a->rt_len && !a->off_on && !a->mg.stop && a->pos_last && lv_tick_get() - a->pos_last < MR_GPS_FRESH_MS)) a->mr->armed = 0; /* Exit keeps an active calculated GPS route running */
+    if (a->mr && !(a->rt_len && (!a->off_on || gps_live(a)) && !a->mg.stop && a->pos_last && lv_tick_get() - a->pos_last < MR_GPS_FRESH_MS)) a->mr->armed = 0; /* Exit keeps an active calculated GPS route running */
     log_save(a);
     wm_open(3, -1, 0, BACK_ANIM);                /* the Hub's own "back": the map keeps its swipes, so this is the way out */
 }
@@ -1450,9 +1487,10 @@ static void act(MapApp *a, u32 zone, int repeating) {
             MapFix none; fill8(&none, 0, sizeof none);
             a->offline.playing = 0; a->offline.distance16 = a->offline.rem = a->steps.rem = 0; mo_steps_rebase(&a->steps);
             step_clear();
+            if (gps_live(a)) { a->off_on = 0; a->lap_snap = 0; a->delta_on = 0; changed(a); return; }   /* the GPS run goes on */
             a->off_on = 0; a->lap_snap = 0; a->follow = 0; a->vw_on = 0; a->loc_fit = 0; reset_lap(a, now); map_set_fix(a, &none); changed(a); return;
         }
-        if (!a->off_on) { mo_start(&a->offline, &a->gps_seed, total); a->off_on = 1; a->off_t = now; }
+        if (!a->off_on) start_estimate(a, now, total);
         offline_tick(a, now, 0);
         if (zone == MU_PLAY) {
             if (a->offline.distance16 >= total) a->offline.distance16 = 0;
@@ -1535,6 +1573,7 @@ static void *map_create(lv_obj_t *root) {
         a->big_label = map_number_label(root);
         a->alert_num = map_number_label(root);
         a->alert_unit = map_number_label(root);
+        a->alert_delta = map_number_label(root);
         a->lap = 1; a->acfg.pct = MC_DEF_ALERT_PCT; a->acfg.metres = 0; a->alert_s = MC_DEF_ALERT_S; a->acfg.flags = MC_F_ALL; ma_init(&a->ast, 1u);
         a->l_pace = mk_text(root, 20, IMG_Y + MU_PACE_VALUE((int)a->mh) + (a->mh < 336 ? 1 : 2), 216, a->mh < 336 ? FT_SMALL : ROBOTO_MEDIUM(1), C_WHITE, ALIGN_CENTER, "-"); lv_obj_add_flag(a->l_pace, FL_HIDDEN);
         a->l_controls[0] = mk_text(root, 50, IMG_Y + 20, 170, FT_BTN, C_WHITE, ALIGN_LEFT, "Controls");
@@ -1565,7 +1604,7 @@ static void *map_create(lv_obj_t *root) {
         a->mr = mr_attach(&a->mr_err);                               /* the resident alert worker: armed while the run goes on, also after a close */
         if (a->mr) {
             MapResident *r = a->mr;
-            if (r->armed && r->map_crc == a->map_crc && r->overlay_seq == (a->rt_len && !a->off_on ? a->rt.seq : 0u) && (a->off_on || r->feed == MR_FEED_GPS)) {
+            if (r->armed && r->map_crc == a->map_crc && r->overlay_seq == (a->rt_len && (!a->off_on || r->feed == MR_FEED_GPS) ? a->rt.seq : 0u) && (a->off_on || r->feed == MR_FEED_GPS)) {
                 a->mr_seen = r->wevals + 1u;
                 if (r->feed == MR_FEED_GPS) { a->pos_base = 1; a->pos_seq = r->pos_seq; a->pos_last = r->pos_last; }
             }   /* a run that went on while closed: take its estimate and lap back */

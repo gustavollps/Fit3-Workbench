@@ -189,7 +189,7 @@ object PhotoRequests {
                     // The hash identifies the selected URI without logging message content or the URI itself.
                     val id = java.security.MessageDigest.getInstance("SHA-256").digest(uri.toString().toByteArray()).take(8).joinToString("") { "%02x".format(it) }
                     android.util.Log.i("Photo", "seq=$seq selected uri_id=$id authority=${uri.authority}")
-                    if (isNewestKept(context, uri, size, quality)) {
+                    if (!whatsapp && isNewestKept(context, uri, size, quality)) {
                         android.util.Log.i("Photo", "seq=$seq image already in newest band slot; no image write")
                         PhotoFrame.Code.SAME
                     } else runCatching { frame(context, uri, seq, size, quality) }.fold({
@@ -206,19 +206,19 @@ object PhotoRequests {
         val t0 = android.os.SystemClock.elapsedRealtime()
         // The ring advances only when the picture is delivered: a failed transfer must not leave a slot counted that was never written.
         val (kept0, newest0) = ring(context)
-        val slot = (newest0 + 1) % PhotoFrame.SLOTS
+        val slot = (newest0 + 1) % PhotoFrame.SLOTS     // camera pictures only: a WhatsApp picture goes to its own file and never enters the ring the Photo app steps through
         return try {
             // Inside the warm session when the Photo app holds one open ([PhotoWarm]): no connect. Otherwise its own session (the wait covers a warm session still connecting).
             BandLink.use(context, timeoutMs = 90_000, lockWaitMs = 25_000, who = "Photo", viaHolder = true, key = "photo") { f ->
                 if (data != null) {
-                    f.write(PhotoFrame.path(slot), data!!) { _, _ -> BandLink.activity() }
-                    android.util.Log.i("Photo", "seq=$seq image write completed slot=$slot bytes=${data!!.size}")
-                    val (_, count) = stored(context, pictureKey)
-                    val status = if (messageTime != null) PhotoFrame.whatsAppStatus(seq, code, slot, count, messageTime) else PhotoFrame.status(seq, code, slot, count)
+                    f.write(if (whatsapp) PhotoFrame.WHATSAPP_PHOTO_PATH else PhotoFrame.path(slot), data!!) { _, _ -> BandLink.activity() }
+                    android.util.Log.i("Photo", "seq=$seq image write completed slot=${if (whatsapp) "whatsapp" else slot.toString()} bytes=${data!!.size}")
+                    val count = if (whatsapp) 0 else stored(context, pictureKey).second
+                    val status = if (messageTime != null) PhotoFrame.whatsAppStatus(seq, code, 0, 0, messageTime) else PhotoFrame.status(seq, code, slot, count)
                     f.write(if (messageTime != null) PhotoFrame.WHATSAPP_STATUS_PATH else PhotoFrame.STATUS_PATH, status)
                 } else {
                     val newest = newest0.coerceIn(0, PhotoFrame.SLOTS - 1)
-                    val status = if (messageTime != null) PhotoFrame.whatsAppStatus(seq, code, newest, kept0, messageTime) else PhotoFrame.status(seq, code, newest, kept0)
+                    val status = if (messageTime != null) PhotoFrame.whatsAppStatus(seq, code, 0, 0, messageTime) else PhotoFrame.status(seq, code, newest, kept0)
                     f.write(if (messageTime != null) PhotoFrame.WHATSAPP_STATUS_PATH else PhotoFrame.STATUS_PATH, status)
                 }
             }

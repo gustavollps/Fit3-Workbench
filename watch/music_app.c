@@ -1,6 +1,6 @@
 /* Music: plays pre-encoded SBC files from the band's own storage to Bluetooth headphones (A2DP source). Docs: docs/music-app.md.
    Files: /user/musicNNN.f3sb (NNN = 000..254, no fixed song count: watch/musicpage.h; layout watch/sbc_file.h, packed by watch/sbcpack.py) and /user/musicaddr.txt with the headphone
-   address as text ("B0:38:E2:20:CD:33", the companion writes it; there is no scan on the band). Tracks must share the first track's SBC parameters.
+   address as text ("AA:BB:CC:DD:EE:FF", the companion writes it; there is no scan on the band). Tracks must share the first track's SBC parameters.
 
    Two parts in one image:
    - the ENGINE (eng_*, bt_*): files, ring, pacing, AVDTP, and AVRCP for the headphone volume (watch/avrcp.h). It never touches LVGL. It reads commands from a queue and publishes its status in
@@ -36,6 +36,13 @@ static void *m_memmove(void *d, const void *s, unsigned n) { u8 *a = (u8 *)d; co
 #include "mqueue.h"      /* the stock list page's queue file and its announcement frames */
 #include "btfw.h"
 #include "musicsvc.h"
+#include "music_bt_discovery.h"
+#include "music_bt_name.h"
+#define MO_BT_DISCOVER 240u
+#define MO_BT_SELECT 241u
+#define MO_BT_RESCAN 242u
+#define MO_BT_CANCEL 243u
+#define MO_BT_DISCONNECT 244u
 #include "music_icons.h"
 #include "opusrt.h"
 #include "equalizer.h"
@@ -57,7 +64,10 @@ static void *m_memmove(void *d, const void *s, unsigned n) { u8 *a = (u8 *)d; co
 
 #define RING_FRAMES 512u            /* power of two: 512 x 120 B = 60 KiB, about 1.5 s at bitpool 35 */
 #define RING_SLOT 120u              /* one SBC frame (at most 119 bytes at bitpool 53) */
-#define ADDR_FILE "/user/musicaddr.txt"
+#define ADDR_FILE "/user/musicaddr.txt"   /* "AA:BB:CC:DD:EE:FF", then optionally a newline and the name: at most ADDR_FILE_MAX bytes, rewritten in place */
+#define SAVED_NAME_MAX 40
+#define ADDR_FILE_MAX (17 + 1 + SAVED_NAME_MAX - 1)
+#define BT_SAVED_ROW 0xffu   /* MO_BT_SELECT argument: the saved headphones, which need no inquiry result */
 #define GUARD_MS 800
 #define FG_TICK_MS 25               /* foreground engine: the UI timer drives it */
 #define UI_TICK_MS 100              /* resident engine: the UI only redraws */
@@ -153,12 +163,14 @@ struct Engine {
     volatile u32 hash_ms, hash_size, hash_bytes;
     volatile u8 hash_slot, hash_seq, hash_status;
 #endif
+    BpResident *bt_discovery; uint32_t bt_attempted, bt_select_result; u8 bt_selected_addr, bt_scan_requested, bt_switch_pending, bt_cancel_requested, bt_target[6]; uint32_t bt_select_generation, bt_switch_started;
+    u8 saved_addr[6], has_saved, save_pending; char saved_name[SAVED_NAME_MAX], target_name[SAVED_NAME_MAX];   /* the last connected headphones (ADDR_FILE), and the name to save once a connection to bt_target is up */
 };
 
 /* The resident player's footprint that the Map's budget (heapguard.h HG_MUSIC_RESIDENT) subtracts: the Engine struct, the biggest engine thread stack, and room for the image copy (enforced by watch/build.py). The compile-time assertion includes the bounded playlist identity arrays. */
-#define RESIDENT_IMAGE_ALLOW 0xb400u
+#define RESIDENT_IMAGE_ALLOW 0xd400u
 typedef char mh_scratch_fits[MH_RES_BYTES <= 16u * RING_SLOT && MH_RES_BYTES <= MLG_FILE_MAX ? 1 : -1];   /* eng_hash: the result image in lg_buf, a carried copy built in fr */
-typedef char hg_resident_check[sizeof(Engine) + THREAD_STACK_OPUS + THREAD_STACK_PACER + RESIDENT_IMAGE_ALLOW + ML_MAX_BYTES <= HG_MUSIC_RESIDENT ? 1 : -1];
+typedef char hg_resident_check[sizeof(Engine) + sizeof(BpResident) + THREAD_STACK_OPUS + THREAD_STACK_PACER + RESIDENT_IMAGE_ALLOW + ML_MAX_BYTES <= HG_MUSIC_RESIDENT ? 1 : -1];
 
 /* The stack callbacks carry no user pointer, so the engine pointer lives in one word inside the loaded image (an app_malloc block in RAM).
    Each image copy has its own word: the resident copy's points to the resident engine. */
@@ -316,15 +328,27 @@ static void post_connect(Engine *s) { s->await_sess = s->started + 1u; post(s, b
 
 /* ---------- engine (no LVGL) ---------- */
 static int hexv(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
-/* "B0:38:E2:20:CD:33" -> the stack's byte order (least significant byte first, as on the wire); a leading "r:" keeps the text order instead (in case the guess is wrong) */
-static int read_addr(u8 *bd) {
-    char t[40]; u8 a[6]; i32 fd = f_open(ADDR_FILE, "r"), r; int i = 0, n = 0, rev = 1;
+/* "AA:BB:CC:DD:EE:FF" -> the stack's byte order (least significant byte first, as on the wire); a leading "r:" keeps the text order instead (in case the guess is wrong) */
+static int read_addr_name(u8 *bd, char *name) {
+    char t[ADDR_FILE_MAX + 1]; u8 a[6]; i32 fd = f_open(ADDR_FILE, "r"), r; int i = 0, n = 0, rev = 1; unsigned k = 0;
+    if (name) for (; k < SAVED_NAME_MAX; k++) name[k] = 0;
+    k = 0;
     if (fd < 0) return 0;
-    r = f_read(fd, t, 39); f_close(fd); if (r < 17) return 0; t[r] = 0;
+    r = f_read(fd, t, ADDR_FILE_MAX); f_close(fd); if (r < 17) return 0; t[r] = 0;
     if (t[0] == 'r' && t[1] == ':') { rev = 0; i = 2; }
     for (; n < 6; n++, i += 3) { int h = hexv(t[i]), l = hexv(t[i + 1]); if (h < 0 || l < 0) return 0; a[n] = (u8)(h << 4 | l); }
     for (n = 0; n < 6; n++) bd[n] = rev ? a[5 - n] : a[n];
+    if (name && rev && t[17] == '\n') { for (i = 18; t[i] && k + 1 < SAVED_NAME_MAX; i++) name[k++] = t[i]; name[k] = 0; }
     return 1;
+}
+static int read_addr(u8 *bd) { return read_addr_name(bd, 0); }
+/* rewrite ADDR_FILE with the connected headphones (one fixed path, one write per new connection) */
+static void write_saved(Engine *s) {
+    static const char hex[] = "0123456789ABCDEF"; char t[ADDR_FILE_MAX]; unsigned n = 0, i; i32 fd;
+    for (i = 0; i < 6; i++) { u8 b = s->saved_addr[5 - i]; if (i) t[n++] = ':'; t[n++] = hex[b >> 4]; t[n++] = hex[b & 15]; }
+    if (s->saved_name[0]) { t[n++] = '\n'; for (i = 0; s->saved_name[i] && n < sizeof t; i++) t[n++] = s->saved_name[i]; }
+    fd = f_open(ADDR_FILE, "w"); if (fd < 0) return;
+    f_write(fd, t, n); f_close(fd);
 }
 /* stream group of track t (bit set at scan): 0 = 44.1 kHz SBC of a v1 file, 1 = 48 kHz from Opus */
 static unsigned track_group(const Engine *s, unsigned t) { return (s->grp_of[t >> 3] >> (t & 7u)) & 1u; }
@@ -418,6 +442,10 @@ static void index_discard(Engine *s) {
 static int lib_idle(const Engine *s) {
     return ep_library_idle(s->pl.state == PL_IDLE || s->pl.state == PL_ERROR,
         s->av.state == AS_IDLE || s->av.state == AS_FAILED, s->close_pending || s->reconn || s->reap_any || s->seek_active);
+}
+static int discovery_idle(const Engine *s) {
+    return ep_discovery_idle(s->pl.state==PL_IDLE || s->pl.state==PL_ERROR,
+        s->av.state==AS_IDLE || s->av.state==AS_FAILED,s->close_pending,s->reconn,s->reap_any,s->seek_active,s->started,s->await_sess);
 }
 /* the stored-file adapter of musicfileverify.h for hash_fd (batch worker and probe) */
 static int hash_size_cb(void *ctx, uint32_t *size) {
@@ -594,7 +622,8 @@ static void eng_apply_library(Engine *s, const MusicDiscovery *found) {
     unsigned old_slot = s->pl.track < s->ntracks ? s->slot_of[s->pl.track] : MP_SLOTS;
     unsigned selected = md_find_slot(found, old_slot);
     u32 sum = md_sum(found);
-    s->has_addr = read_addr(s->bd);
+    if (!s->bt_selected_addr) s->has_addr = read_addr(s->bd);
+    if (!s->has_saved && !s->save_pending) { u8 a[6]; char n[SAVED_NAME_MAX]; if (read_addr_name(a, n) && n[0]) { for (unsigned k = 0; k < SAVED_NAME_MAX; k++) s->saved_name[k] = 0; memcpy(s->saved_addr, a, 6); memcpy(s->saved_name, n, sizeof n); s->has_saved = 1; } }   /* a file without a name (the old companion's address-only file) is no saved device; never overwrites a connection made since */
     if (loaded && sum == before && s->ntracks == found->count && !memcmp(s->slot_of, found->slots, found->count)) return;
     s->library_updating = 1;
     s->ntracks = found->count; s->lib_sum = sum; s->cur_t = ~0u;
@@ -630,7 +659,7 @@ static void eng_init(Engine *s, u32 resident) {
     md_begin(&s->discovery);
     s->rescan_pending = s->resident; /* discover sparse files after the first fast screen, not in the GUI callback */
     s->refresh_polled = lv_tick_get(); s->hash_fd = -1;
-    s->sh.native_ok = (u8)(0xf8u | (resident && s->fw_ok && native_present()));
+    s->sh.native_ok = (u8)(0xf2u | (resident && s->fw_ok && native_present()));
 #if MUSIC_HASH_PROBE
     s->sh.native_ok |= HASH_PROBE_LAYOUT;
 #endif
@@ -737,12 +766,47 @@ static int no_link(Engine *s) {
     return 1;
 }
 static void eng_cmd(Engine *s, unsigned op, unsigned arg) {
+    if(op==MO_BT_DISCONNECT) {
+        s->bt_scan_requested=0; s->bt_cancel_requested=1; s->bt_switch_pending=0;
+        s->reconn=0; s->hold=0; s->seek_active=0; s->reconn_wait=0;
+        if(s->pl.state!=PL_IDLE) eng_act(s,player_cmd(&s->pl,PC_STOP));
+        return;
+    }
+    if(op==MO_BT_CANCEL) { s->bt_scan_requested=0; s->bt_cancel_requested=1; return; }
+    if(op==MO_BT_DISCOVER || op==MO_BT_RESCAN) {
+        if(!s->resident) return;
+        if(op==MO_BT_RESCAN || discovery_idle(s)) {
+            s->bt_scan_requested=1; s->bt_cancel_requested=0;
+            if(op==MO_BT_RESCAN) { s->reconn=0; s->hold=0; s->seek_active=0; s->reconn_wait=0; }
+            if(op==MO_BT_RESCAN && s->pl.state!=PL_IDLE && s->pl.state!=PL_ERROR) eng_act(s,player_cmd(&s->pl,PC_STOP));
+        }
+        return;
+    }
 #if MUSIC_HASH_PROBE
     if (op == MO_HASH_PROBE) { hash_begin(s, arg); return; }
     if (op == MO_HASH_CANCEL) { if (s->hash_seq == arg) hash_cancel(s); return; }
     if (op != MO_RESCAN && op != MO_PAGE) hash_cancel(s); /* user playback/control wins */
 #endif
     if (s->index_scan && op != MO_RESCAN) { index_discard(s); md_begin(&s->discovery); }
+    if(op==MO_BT_SELECT) {
+        BpResident *r=__atomic_load_n(&s->bt_discovery,__ATOMIC_ACQUIRE); BpEvent event; unsigned i;
+        if(!s->ntracks) { __atomic_store_n(&s->bt_select_result,3u,__ATOMIC_RELEASE); return; }
+        if(arg==BT_SAVED_ROW) {
+            if(!s->fw_ok || !s->has_saved) { __atomic_store_n(&s->bt_select_result,2u,__ATOMIC_RELEASE); return; }
+            for(i=0;i<6;i++) s->bt_target[i]=s->saved_addr[i];
+            for(i=0;i<SAVED_NAME_MAX;i++) s->target_name[i]=s->saved_name[i];
+        } else {
+            if(!s->fw_ok || !r || !mdb_event(r,arg,&event,__atomic_load_n(&s->bt_select_generation,__ATOMIC_ACQUIRE)) || event.kind!=BP_FOUND) { __atomic_store_n(&s->bt_select_result,2u,__ATOMIC_RELEASE); return; }
+            for(i=0;i<6;i++) s->bt_target[i]=event.addr[i];
+            for(i=0;i<SAVED_NAME_MAX;i++) s->target_name[i]=0;
+            music_bt_name(s->target_name,sizeof s->target_name,event.name,event.name_len);
+            if(!s->target_name[0]) { static const char hex[]="0123456789ABCDEF"; unsigned k,o=0; const char *d="Device "; while(*d) s->target_name[o++]=*d++; for(k=0;k<6;k++) { u8 b=event.addr[5-k]; if(k) s->target_name[o++]=':'; s->target_name[o++]=hex[b>>4]; s->target_name[o++]=hex[b&15]; } s->target_name[o]=0; }   /* an unnamed scan result is listed as "Device AA:BB:..": save that label */
+        }
+        s->reconn=0; s->hold=0; s->seek_active=0; s->reconn_wait=0;
+        s->bt_switch_started=lv_tick_get(); s->bt_switch_pending=1; s->bt_scan_requested=0; s->bt_cancel_requested=1;
+        if(s->pl.state!=PL_IDLE && s->pl.state!=PL_ERROR) eng_act(s,player_cmd(&s->pl,PC_STOP));
+        return;
+    }
     if (op == MO_PLAY_PAUSE || op == MO_NEXT || op == MO_PREV || op == MO_SELECT || op == MO_CONNECT) s->empty_run = 0;   /* the user's own command starts a new count */
     switch (op) {
     case MO_SEEK_FORWARD: case MO_SEEK_BACK: eng_seek(s, op == MO_SEEK_FORWARD, arg * 100u); return;
@@ -756,6 +820,7 @@ static void eng_cmd(Engine *s, unsigned op, unsigned arg) {
         return;
     case MO_CONNECT:
         if (!s->fw_ok || s->close_pending || s->av.state == AS_CLOSING) return;
+        if (s->bt_discovery && bp_load(&s->bt_discovery->phase)!=BP_DONE && bp_load(&s->bt_discovery->phase)!=BP_FAILED) return;
         if (s->note == NOTE_NO_LINK) s->note = 0;
         eng_act(s, player_cmd(&s->pl, (s->pl.state == PL_IDLE || s->pl.state == PL_ERROR) ? PC_CONNECT : PC_STOP)); return;
     case MO_SELECT: {
@@ -1022,6 +1087,28 @@ static void eng_step(Engine *s) {
         }
     }
     while (msvq_pop(&s->sh.ui, &op, &arg)) eng_cmd(s, op, arg);
+    if(s->bt_cancel_requested && s->bt_discovery) {
+        unsigned phase=bp_load(&s->bt_discovery->phase);
+        if(phase==BP_SCANNING) mdb_cancel(s->bt_discovery);
+        else if(!bp_load(&s->bt_discovery->pending) && phase!=BP_CANCELLING) s->bt_cancel_requested=0;
+    }
+    if(s->bt_scan_requested && discovery_idle(s)) {
+        if(!s->bt_discovery && __atomic_load_n(&s->bt_attempted,__ATOMIC_ACQUIRE)!=1u) {
+            BpResident *r=mdb_start(); __atomic_store_n(&s->bt_discovery,r,__ATOMIC_RELEASE); __atomic_store_n(&s->bt_attempted,1u,__ATOMIC_RELEASE);
+            if(!r) s->bt_scan_requested=0;
+        }
+        if(s->bt_discovery && mdb_scan(s->bt_discovery)) s->bt_scan_requested=0;
+    }
+    if(s->bt_switch_pending) {
+        unsigned phase=s->bt_discovery?bp_load(&s->bt_discovery->phase):BP_READY;
+        int safe=!s->bt_discovery || (!bp_load(&s->bt_discovery->pending) && (phase==BP_DONE || phase==BP_READY));
+        unsigned state=ep_bt_switch_state(safe,phase==BP_FAILED,discovery_idle(s),lv_tick_get()-s->bt_switch_started,BP_TIMEOUT_MS);
+        if(state==2u) { s->bt_switch_pending=0; __atomic_store_n(&s->bt_select_result,2u,__ATOMIC_RELEASE); }
+        if(state==1u) {
+            unsigned i,a; for(i=0;i<6;i++) s->bd[i]=s->bt_target[i]; s->has_addr=1; s->bt_selected_addr=1; s->bt_switch_pending=0; s->save_pending=1;
+            a=player_cmd(&s->pl,PC_CONNECT); eng_act(s,a); __atomic_store_n(&s->bt_select_result,(a & PA_CONNECT)?1u:3u,__ATOMIC_RELEASE);
+        }
+    }
     while (msvq_pop(&s->sh.native, &op, &arg)) {
         if (!s->sh.band_source) continue;                          /* stale presses from before a hand-back */
         if (op == MO_REFRESH) s->pub_force = 1;
@@ -1044,6 +1131,12 @@ static void eng_step(Engine *s) {
     else refill(s);
     if (s->av.state == AS_FAILED && s->av.error == AE_RATE) s->no48 = 1;                 /* the headphones lack 48 kHz: no more Opus tracks until a rescan */
     if (s->pl.state == PL_CONNECTING && s->av.state == AS_READY) a |= player_cmd(&s->pl, PC_LINK_UP);
+    if (s->save_pending && s->av.state == AS_READY && !memcmp(s->bd, s->bt_target, 6)) {     /* the chosen headphones are up: remember them (once; an unchanged device is not rewritten) */
+        s->save_pending = 0;
+        if (!s->has_saved || memcmp(s->saved_addr, s->bt_target, 6) || memcmp(s->saved_name, s->target_name, SAVED_NAME_MAX)) {
+            memcpy(s->saved_addr, s->bt_target, 6); memcpy(s->saved_name, s->target_name, SAVED_NAME_MAX); s->has_saved = 1; write_saved(s);
+        }
+    }
     /* a stale AS_FAILED of the session being replaced (reconnect waiting, or connect posted and not yet run by the BT thread) is not a failure of the new one */
     if (s->av.state == AS_FAILED && s->pl.state == PL_CONNECTING && !s->seen_err && !s->reconn && !ep_session_pending(s->started, s->await_sess)) { s->seen_err = 1; a |= player_cmd(&s->pl, PC_LINK_FAIL); }
     /* the stream is gone under a playing or paused player (link loss: FAILED; the headphones closed or aborted it: IDLE): go idle, keep the place */
@@ -1246,6 +1339,10 @@ typedef struct {
     lv_obj_t *heading, *mini_panel, *mini_title, *mini_artist, *mini_play, *mini_pause, *playlist_controls, *pl_play, *pl_pause, *progress;
     Icon artwork[19];
     lv_obj_t *vol_pop, *vol_fill, *vol_clip, *vol_cap;
+    lv_obj_t *bt_pop, *bt_list, *bt_status, *bt_rows[8];
+    int bt_open, bt_selected, bt_select_wait, bt_conn_row; u32 bt_conn_key;   /* the listed row of the connected headphones (-1 none) and a key that changes with the connection */
+    unsigned bt_seen, bt_phase, bt_generation; u32 bt_select_started; u8 bt_indices[8]; char bt_names[8][40];
+    u32 bt_stale_gen; u8 bt_stale, bt_saved_row, bt_saved_found, bt_flash_on; u32 bt_flash_ms; char bt_saved_name[SAVED_NAME_MAX];   /* the saved headphones are row 0 (bt_indices BT_SAVED_ROW); found = this scan has seen them; flash = the pulse that says so */
     lv_obj_t *eq_pop, *eq_img[3]; Icon eq_icon[3]; u8 *eq_buf; lv_obj_t *eq_value[EQ_BANDS], *eq_lab[EQ_BANDS], *eq_touch, *eq_knob, *eq_track, *eq_thumb; int eq_open, eq_drag_band, eq_drag_gain, eq_shown_on, eq_off, eq_drawn_off, eq_mode, eq_px0, eq_py0, eq_pyl, eq_off0; int8_t eq_shown[EQ_BANDS];
     u32 vol_until, toast_until, seek_started, seek_last; int seek_dir; int vol_open, browse_open, toast_open; unsigned toast_conn; i32 drag_anchor, drag_sent, drag_pct;
     lv_timer_t *timer; char c[8][TXT_MAX], last_error[64];
@@ -1301,6 +1398,7 @@ static const char *status_text(const Ui *u) {
 }
 #define MUSIC_CYAN 0x05dfu
 #define ROW_H 72
+#define BT_BTN 0x4a69u   /* Bluetooth popup buttons and rows: clearly lighter than the 0x2104 card */
 #define ROW_GAP 6
 /* LVGL clips overflowing labels and scrolls them back and forth; fitting text stays still. */
 #define lv_label_set_long_mode(o, m) F(0x2c28eb48, void, (lv_obj_t *, u32))(o, m)
@@ -1488,10 +1586,13 @@ static void ui_seek_tick(Ui *u) {
     speed = held >= 3500u ? 60u : 10u + (held - 500u) * 50u / 3000u;
     if (msvq_push(&u->sh->ui, u->seek_dir > 0 ? MO_SEEK_FORWARD : MO_SEEK_BACK, dt * speed / 100u)) u->seek_last = now;
 }
+static void ui_bt_refresh(Ui *u);
+static void ui_bt_flash(Ui *u);
 static void ui_tick(lv_timer_t *tm) {
     Ui *u = (Ui *)timer_user_data(tm);
     if (u->own && u->e) eng_step(u->e);
     ui_seek_tick(u);
+    if(u->bt_open) { ui_bt_refresh(u); ui_bt_flash(u); }
     if (u->vol_open && !u->eq_open && (i32)(lv_tick_get() - u->vol_until) >= 0) { u->vol_open = 0; lv_obj_add_flag(u->vol_pop, FL_HIDDEN); }
     ui_refresh(u);
 }
@@ -1505,7 +1606,128 @@ static void ui_send(lv_event_t *e, unsigned op) {
 static void on_play(lv_event_t *e) { ui_send(e, MO_PLAY_PAUSE); }
 static void on_next(lv_event_t *e) { ui_send(e, MO_NEXT); }
 static void on_prev(lv_event_t *e) { ui_send(e, MO_PREV); }
-static void on_connect(lv_event_t *e) { ui_send(e, MO_CONNECT); }
+static void ui_bt_results(Ui *u, const char *status, const char *const *names, unsigned count);
+static void on_bt_row(lv_event_t *e) {
+    Ui *u=(Ui *)lv_event_get_user_data(e); unsigned i;
+    if (lv_event_get_code(e)!=EV_CLICKED || u->bt_select_wait) return;
+    for(i=0;i<8u;i++) if(lv_event_get_target(e)==u->bt_rows[i]) {
+        BpResident *r=u->e?__atomic_load_n(&u->e->bt_discovery,__ATOMIC_ACQUIRE):0;
+        if(!(i==0 && u->bt_saved_row) && (!r || (bp_load(&r->phase)!=BP_DONE && bp_load(&r->phase)!=BP_SCANNING))) { lv_label_set_text(u->bt_status,"Wait for scan to finish"); break; }
+        __atomic_store_n(&u->e->bt_select_generation,u->bt_generation,__ATOMIC_RELEASE);
+        __atomic_store_n(&u->e->bt_select_result,0u,__ATOMIC_RELEASE);
+        if(msvq_push(&u->sh->ui,MO_BT_SELECT,(i==0 && u->bt_saved_row)?BT_SAVED_ROW:u->bt_indices[i])) { u->bt_select_wait=1; u->bt_select_started=lv_tick_get(); lv_label_set_text(u->bt_status,"Connecting..."); }
+        else lv_label_set_text(u->bt_status,"Busy, try again");
+        break;
+    }
+}
+/* the resident scan log still holds the last scan's results until a new scan resets it: mark that generation stale, so its sightings neither flash the saved row nor count as in range */
+static void ui_bt_mark_stale(Ui *u) {
+    BpResident *r=u->e?__atomic_load_n(&u->e->bt_discovery,__ATOMIC_ACQUIRE):0;
+    u->bt_stale=0; if(r && bp_load(&r->phase)!=BP_SCANNING) { u->bt_stale_gen=mdb_generation(r); u->bt_stale=1; }
+}
+static void ui_bt_refresh(Ui *u) {
+    BpResident *r; const char *names[8]; unsigned i,j,k,n=0,count,phase,generation,off=(u->e && u->e->has_saved)?1u:0u,found=0; u8 indices[8]; char *p;
+    if(u->bt_select_wait && u->e) {
+        unsigned result=__atomic_load_n(&u->e->bt_select_result,__ATOMIC_ACQUIRE);
+        if(result==1u) { u->bt_select_wait=0; u->bt_open=0; lv_obj_add_flag(u->bt_pop,FL_HIDDEN); return; }
+        if(result==2u) { u->bt_select_wait=0; lv_label_set_text(u->bt_status,"Unavailable, try again"); return; }
+        else if(result==3u) { u->bt_select_wait=0; lv_label_set_text(u->bt_status,"Add music before connecting"); return; }
+        else if(lv_tick_get()-u->bt_select_started>BP_TIMEOUT_MS) { if(u->bt_phase!=0xfffffff0u) { lv_label_set_text(u->bt_status,"Player delayed; restart"); u->bt_phase=0xfffffff0u; } return; }
+        else return;
+    }
+    if(!u->e || !(r=__atomic_load_n(&u->e->bt_discovery,__ATOMIC_ACQUIRE))) {
+        unsigned attempted=u->e?__atomic_load_n(&u->e->bt_attempted,__ATOMIC_ACQUIRE):0;
+        const char *msg=u->own?"Discovery unavailable":attempted==2u?"Busy, reopen to retry":attempted?"Restart needed":(u->sh->pl_state!=PL_IDLE && u->sh->pl_state!=PL_ERROR)?"Disconnect, then reopen":"Starting discovery...";
+        unsigned state=u->own?1u:attempted==2u?5u:attempted?2u:(u->sh->pl_state!=PL_IDLE && u->sh->pl_state!=PL_ERROR)?3u:4u;
+        if(u->bt_seen!=~0u || u->bt_phase!=state) { ui_bt_results(u,msg,0,0); u->bt_seen=~0u; u->bt_phase=state; }
+        return;
+    }
+    generation=mdb_generation(r); count=mdb_count(r); if(count>BP_EVENTS) count=BP_EVENTS; phase=bp_load(&r->phase);
+    if((phase==BP_SCANNING || phase==BP_CANCELLING) && lv_tick_get()-bp_load(&r->t0)>BP_TIMEOUT_MS) { if(u->bt_phase!=0xfffffff1u) { lv_label_set_text(u->bt_status,"Scan timed out; restart"); u->bt_phase=0xfffffff1u; } return; }
+    if(bp_load(&r->pending) && lv_tick_get()-bp_load(&r->pending_since)>BP_TIMEOUT_MS) { if(u->bt_phase!=0xfffffff2u) { lv_label_set_text(u->bt_status,"Request timed out; restart"); u->bt_phase=0xfffffff2u; } return; }
+    { const Engine *c=u->e; const MsvShared *m=u->sh; u32 key=0; unsigned b;
+      if(c && m && m->av_state>=AS_READY && m->av_state<AS_CLOSING && c->has_addr) { key=1; for(b=0;b<6;b++) key=key*31u+c->bd[b]; }
+      if(u->bt_seen==count && u->bt_phase==phase && u->bt_generation==generation && u->bt_conn_key==key) return;
+      u->bt_conn_key=key; }
+
+    { BpEvent events[8], event;
+      for(i=0;i<count;i++) {
+        if(!mdb_event(r,i,&event,generation)) return;
+        if(event.kind!=BP_FOUND) continue;
+        if(off && !memcmp(event.addr,u->e->saved_addr,6)) { if(!(u->bt_stale && generation==u->bt_stale_gen)) found=1; continue; }   /* the saved headphones are row 0, not a second row */
+        for(j=0;j<n;j++) if(!memcmp(events[j].addr,event.addr,6)) break;
+        if(j<n) { if(event.name_len && (!events[j].name_len || (event.name_type==9 && events[j].name_type!=9))) { events[j]=event; indices[j]=(u8)i; } continue; }
+        if(n<8u-off) { events[n]=event; indices[n++]=(u8)i; }
+      }
+      for(i=0;i<n;i++) {
+        const BpEvent *e=&events[i]; p=u->bt_names[i];
+        if(e->name_len) music_bt_name(p,sizeof u->bt_names[i],e->name,e->name_len);
+        else { static const char hex[]="0123456789ABCDEF"; p=put(p,"Device "); for(k=0;k<6;k++) { u8 b=e->addr[5-k]; if(k) *p++=':'; *p++=hex[b>>4]; *p++=hex[b&15]; } *p=0; }
+        names[i]=u->bt_names[i];
+      }
+      u->bt_conn_row=-1;
+      if(u->bt_conn_key) for(i=0;i<n;i++) if(!memcmp(events[i].addr,u->e->bd,6)) u->bt_conn_row=(int)i;
+    }
+    if(generation!=mdb_generation(r)) return;
+    u->bt_generation=generation; u->bt_seen=count; u->bt_phase=phase;
+    if(found && !u->bt_saved_found) { u->bt_flash_on=1; u->bt_flash_ms=lv_tick_get(); }   /* in range: pulse the saved row once */
+    u->bt_saved_found=(u8)found;
+    for(i=0;i<n;i++) u->bt_indices[i]=indices[i];
+    ui_bt_results(u,phase==BP_DONE?(n?"Select a device":"No devices found"):phase==BP_FAILED?"Discovery failed":"Searching...",names,n);
+}
+#define BT_FLASH_MS 1400u    /* the found-in-range pulse of the saved row: two smooth fades, BT_FLASH_PERIOD each */
+#define BT_FLASH_PERIOD 700u
+#define BT_FLASH_PEAK 90u    /* of 255: a soft glow, not a block */
+static void ui_bt_flash(Ui *u) {
+    lv_obj_t *row; u32 t,ph,tri;
+    if(!u->bt_flash_on) return;
+    row=u->bt_saved_row?u->bt_rows[0]:0; t=lv_tick_get()-u->bt_flash_ms;
+    if(!row || t>=BT_FLASH_MS) { u->bt_flash_on=0; if(row) set_bg_opa(row,0); return; }
+    ph=t%BT_FLASH_PERIOD; tri=ph<BT_FLASH_PERIOD/2u?ph:BT_FLASH_PERIOD-ph;
+    set_bg_color(row,MUSIC_CYAN); set_bg_opa(row,tri*2u*BT_FLASH_PEAK/BT_FLASH_PERIOD);
+}
+/* Called by the integration once it has a stable snapshot of device names. The saved headphones (the last connected, from ADDR_FILE) are always row 0: gray side bars until
+   connected, blue when it is the connected device; the scan's devices follow. */
+static void ui_bt_results(Ui *u, const char *status, const char *const *names, unsigned count) {
+    const char *shown[8]; unsigned i,off=0; lv_obj_t *l; int conn=-1; const Engine *c=u->e;
+    u->bt_saved_row=0;
+    if(c && c->has_saved) {
+        off=1; u->bt_saved_row=1;
+        for(i=0;i<SAVED_NAME_MAX;i++) u->bt_saved_name[i]=c->saved_name[i];
+        u->bt_saved_name[SAVED_NAME_MAX-1]=0; if(!u->bt_saved_name[0]) { static const char last[]="Last device"; for(i=0;i<sizeof last;i++) u->bt_saved_name[i]=last[i]; }
+        shown[0]=u->bt_saved_name;
+        if(u->sh && u->sh->av_state>=AS_READY && u->sh->av_state<AS_CLOSING && c->has_addr && !memcmp(c->bd,c->saved_addr,6)) conn=0;
+    }
+    if(count>8u-off) count=8u-off;
+    for(i=count;i>0;i--) u->bt_indices[i-1u+off]=u->bt_indices[i-1u];
+    if(off) u->bt_indices[0]=BT_SAVED_ROW;
+    for(i=0;i<count;i++) shown[i+off]=names[i];
+    if(conn<0 && count && u->bt_conn_row>=0) conn=u->bt_conn_row+(int)off;
+    count+=off;
+    lv_label_set_text(u->bt_status,status);
+    lv_obj_clean(u->bt_list); fill8(u->bt_rows,0,sizeof u->bt_rows);
+    for(i=0;i<count;i++) {
+        u->bt_rows[i]=mk_box(u->bt_list,0,(i32)i*48,224,48,0,C_BLACK); set_bg_opa(u->bt_rows[i],0);   /* no visible box: the whole row is the touch target */
+        lv_obj_add_event_cb(u->bt_rows[i],on_bt_row,0,u);
+        l=mk_text(u->bt_rows[i],10,12,204,FT_SMALL,C_WHITE,ALIGN_LEFT,shown[i]); lv_obj_clear_flag(l,FL_CLICKABLE);
+        { lv_obj_t *d=mk_box(u->bt_rows[i],0,47,224,1,0,C_LINE); lv_obj_clear_flag(d,FL_CLICKABLE); }   /* horizontal divider */
+        if((int)i==conn || (off && i==0)) { lv_obj_t *b; u16 col=(int)i==conn?MUSIC_CYAN:C_MUTED; b=mk_box(u->bt_rows[i],0,4,3,40,0,col); lv_obj_clear_flag(b,FL_CLICKABLE); b=mk_box(u->bt_rows[i],221,4,3,40,0,col); lv_obj_clear_flag(b,FL_CLICKABLE); }   /* a 3 px bar on each side: blue = connected, gray = the saved device, not connected */
+        music_scroll_label(l);   /* a name wider than the row scrolls slowly, like the song titles */
+    }
+}
+static void on_bt_close(lv_event_t *e) {
+    Ui *u=(Ui *)lv_event_get_user_data(e);
+    if(lv_event_get_code(e)!=EV_CLICKED) return;
+    if(u->sh) msvq_push(&u->sh->ui,MO_BT_CANCEL,0);
+    u->bt_open=0; lv_obj_add_flag(u->bt_pop,FL_HIDDEN);
+}
+static void on_connect(lv_event_t *e) {
+    Ui *u=(Ui *)lv_event_get_user_data(e);
+    if(lv_event_get_code(e)!=EV_CLICKED || !u->sh || lv_tick_get()-u->opened_ms<GUARD_MS) return;
+    u->bt_open=1; u->bt_selected=-1; ui_bt_mark_stale(u); u->bt_saved_found=0; u->bt_flash_on=0; u->bt_seen=~0u-1u; if(!msvq_push(&u->sh->ui,MO_BT_DISCOVER,0)) { ui_bt_results(u,"Busy, try again",0,0); } else ui_bt_refresh(u); lv_obj_clear_flag(u->bt_pop,FL_HIDDEN);
+}
+static void on_bt_scan(lv_event_t *e) { Ui *u=(Ui *)lv_event_get_user_data(e); if(lv_event_get_code(e)==EV_CLICKED && u->sh && !u->bt_select_wait) { msvq_push(&u->sh->ui,MO_BT_RESCAN,0); ui_bt_mark_stale(u); u->bt_seen=~0u; u->bt_saved_found=0; lv_label_set_text(u->bt_status,"Preparing scan..."); } }
+static void on_bt_disconnect(lv_event_t *e) { Ui *u=(Ui *)lv_event_get_user_data(e); if(lv_event_get_code(e)!=EV_CLICKED || !u->sh) return; if(msvq_push(&u->sh->ui,MO_BT_DISCONNECT,0)) { u->bt_open=0; lv_obj_add_flag(u->bt_pop,FL_HIDDEN); } else lv_label_set_text(u->bt_status,"Busy, try again"); }
 static void on_mode(lv_event_t *e) { ui_send(e, MO_MODE); }
 static void on_row(lv_event_t *e) {
     Ui *u=(Ui *)lv_event_get_user_data(e); lv_obj_t *target; unsigned i,at,id;
@@ -1758,11 +1980,11 @@ static void ui_attach(Ui *u) {
     if (resident_possible()) {
         p = *(volatile u32 *)MSV_SLOT_ADDR;
         if (p) {
-            if (msv_ptr_ok(p) && msv_shared_ok((const MsvShared *)p) && (((const MsvShared *)p)->flags & MF_PAGED) && (((const MsvShared *)p)->native_ok & 0x7cu) ==
+            if (msv_ptr_ok(p) && msv_shared_ok((const MsvShared *)p) && (((const MsvShared *)p)->flags & MF_PAGED) && (((const MsvShared *)p)->native_ok & 0x7eu) ==
 #if MUSIC_HASH_PROBE
-                (0x78u | HASH_PROBE_LAYOUT)
+                (0x72u | HASH_PROBE_LAYOUT)
 #else
-                0x78u
+                0x72u
 #endif
                 ) { u->e = (Engine *)p; u->sh = &u->e->sh; msvq_push(&u->sh->ui, MO_RESCAN, 0); }
             else u->why = "older player running: restart band";   /* never start a second engine next to one we cannot talk to */
@@ -1834,6 +2056,22 @@ static void *music_create(lv_obj_t *root) {
     u->toast = mk_box(root, 20, 157, 216, 88, 24, 0x1082u); lv_obj_clear_flag(u->toast, FL_CLICKABLE);
     u->toast_text = mk_text(u->toast, 8, 20, 200, FT_BTN, C_WHITE, ALIGN_CENTER, ""); lv_obj_clear_flag(u->toast_text, FL_CLICKABLE);
     lv_obj_add_flag(u->toast, FL_HIDDEN);
+    /* Discovery modal: a dim scrim and a scrollable list in a gray card. */
+    u->bt_pop=mk_box(root,0,0,SCREEN_W,SCREEN_H,0,C_BLACK); set_bg_opa(u->bt_pop,170);
+    lv_obj_add_event_cb(u->bt_pop,on_bt_close,0,u);
+    { lv_obj_t *card=mk_box(u->bt_pop,4,52,248,298,22,0x2104u);
+      l=mk_text(card,12,12,190,FT_SMALL,C_WHITE,ALIGN_LEFT,"Bluetooth"); lv_obj_clear_flag(l,FL_CLICKABLE);
+      button=mk_box(card,200,4,40,40,12,BT_BTN); lv_obj_add_event_cb(button,on_bt_close,0,u);
+      l=mk_text(button,0,8,40,FT_SMALL,C_WHITE,ALIGN_CENTER,"X"); lv_obj_clear_flag(l,FL_CLICKABLE);
+      u->bt_status=mk_text(card,10,46,228,ROBOTO_MEDIUM(10),C_MUTED,ALIGN_LEFT,"Searching..."); lv_obj_clear_flag(u->bt_status,FL_CLICKABLE);
+      u->bt_list=mk_box(card,8,72,232,160,0,0x2104u); lv_obj_add_flag(u->bt_list,FL_SCROLLABLE); lv_obj_set_scrollbar_mode(u->bt_list,0);
+      /* Large, light buttons: the card is nearly black and C_CARD barely separated from it. */
+      button=mk_box(card,4,238,142,52,14,BT_BTN); lv_obj_add_event_cb(button,on_bt_disconnect,0,u);
+      l=mk_text(button,0,14,142,ROBOTO_MEDIUM(9),C_WHITE,ALIGN_CENTER,"Disconnect"); lv_obj_clear_flag(l,FL_CLICKABLE);
+      button=mk_box(card,150,238,94,52,14,BT_BTN); lv_obj_add_event_cb(button,on_bt_scan,0,u);
+      l=mk_text(button,0,14,94,ROBOTO_MEDIUM(9),C_WHITE,ALIGN_CENTER,"Rescan"); lv_obj_clear_flag(l,FL_CLICKABLE);
+    }
+    u->bt_selected=-1; u->bt_conn_row=-1; lv_obj_add_flag(u->bt_pop,FL_HIDDEN);
     /* Volume overlay retains the same drag and headphone volume semantics. */
     u->vol_pop = mk_box(root, 0, 0, SCREEN_W, SCREEN_H, 0, C_BLACK); lv_obj_add_event_cb(u->vol_pop, on_vol_close, 0, u);
     button = mk_box(u->vol_pop, 80, VOL_TRACK_Y, 96, VOL_TRACK_H, 48, C_CARD); lv_obj_clear_flag(button, FL_CLICKABLE);
@@ -1899,6 +2137,7 @@ static void *music_create(lv_obj_t *root) {
 }
 static int music_back(void *state) {
     Ui *u=(Ui *)state;
+    if (u->bt_open) { if(u->sh) msvq_push(&u->sh->ui,MO_BT_CANCEL,0); u->bt_open=0; lv_obj_add_flag(u->bt_pop,FL_HIDDEN); return 1; }
 #if MUSIC_HASH_PROBE
     if (u->hash_open) { if (u->sh) msvq_push(&u->sh->ui,MO_HASH_CANCEL,u->hash_request); u->hash_open=0; lv_obj_add_flag(u->hash_panel,FL_HIDDEN); return 1; }
 #endif
@@ -1911,6 +2150,7 @@ static int music_back(void *state) {
 static void music_destroy(void *state) {
     Ui *u = (Ui *)state;
     if (!u) return;
+    if(u->bt_open && u->sh) msvq_push(&u->sh->ui,MO_BT_CANCEL,0);
     lv_timer_del(u->timer);
 #if MUSIC_HASH_PROBE
     if (u->hash_open && u->sh) msvq_push(&u->sh->ui,MO_HASH_CANCEL,u->hash_request);

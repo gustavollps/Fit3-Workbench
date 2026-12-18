@@ -54,6 +54,15 @@ static inline int ep_reconn_ready(uint32_t *waited_ms, int down, int closes_done
 /* The BT thread counts the sessions it has started (bt_connect); the engine notes the count it waits for when it posts a connect. Until the BT thread has run it, the AVDTP state
    still shows the OLD session (a stale AS_FAILED must not fail the new connect). 1 = still waiting for the BT thread. */
 static inline int ep_session_pending(uint32_t started, uint32_t await) { return (int32_t)(started - await) < 0; }
+static inline int ep_discovery_idle(int player_idle,int link_idle,int close_pending,int reconnect,int reaping,int seeking,uint32_t started,uint32_t await) {
+    return ep_library_idle(player_idle,link_idle,close_pending || reconnect || reaping || seeking) && !ep_session_pending(started,await);
+}
+
+/* Switching waits for discovery and the old audio session to settle. */
+static inline unsigned ep_bt_switch_state(int discovery_safe,int failed,int audio_idle,uint32_t elapsed,uint32_t timeout) {
+    if(failed || elapsed>timeout) return 2u;
+    return discovery_safe && audio_idle ? 1u : 0u;
+}
 
 /* ---- a list that never plays (S4): bound the loop of track ends that sent nothing ---- */
 #define EP_EMPTY_RUN_MAX 4u           /* consecutive track ends with zero SBC frames sent before the player stops with a notice */

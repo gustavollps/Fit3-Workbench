@@ -96,6 +96,14 @@ class NoticeHistoryTest {
 }
 
 class BandFileReadTest {
+    @Test fun probeReadsAnyAbsolutePathOnlyWhenEnabled() {
+        assertFalse(BandFiles.probeReadable("/nand/system/wf/wf1/setting.bin", enabled = false))
+        assertTrue(BandFiles.probeReadable("/nand/system/wf/wf1/setting.bin", enabled = true))
+        assertFalse(BandFiles.probeReadable("relative/path", enabled = true))
+        assertTrue(BandFiles.readable("/nand/system/wf/wf1/setting.bin"))   // stock faces are on the committed allowlist
+        assertFalse(BandFiles.readable("/nand/system/other/x.bin"))
+    }
+
     private fun client(b: MockBand) = BandFiles(b.input, b.output) { }
 
     @Test fun readsATextFileAndKeepsTheRawBytes() {
@@ -122,6 +130,7 @@ class BandFileReadTest {
     }
 
     @Test fun refusesPathsOutsideWhatTheBandServiceAllows() {
+        org.junit.Assume.assumeFalse("a read-any probe build allows other paths", BuildConfig.PROBE_READ_ANY)
         fun bad(p: String?) = assertThrows(IllegalArgumentException::class.java) { BandRequest.of("t", "READ", null, null, null, false, p) }
         bad(null); bad(""); bad("/etc/passwd"); bad("/user/../nand/x"); bad("/user/a b"); bad("/user/" + "x".repeat(130)); bad("/nand/other.txt")
         assertEquals("READ", BandRequest.of("t", "READ", null, null, null, false, "/nand/user/notice_history_data.txt").action)

@@ -32,8 +32,8 @@ object TilesModel {
         readProgress: (Int, Int) -> Unit = { _, _ -> },
         writeProgress: (InstallProgress.Step) -> Unit = {},
     ): Pair<List<Int>, Boolean> {
-        val raw = files.read(BandInstall.TILES_CFG, 64 * 1024, readProgress)
-        if (raw != null) return BandInstall.decodeTilesCfg(raw) to false
+        val raw = files.readRetry(BandInstall.TILES_CFG, 64 * 1024, readProgress)
+        if (raw != null) return (try { BandInstall.decodeTilesCfg(raw) } catch (e: BandInstall.InstallException) { throw DamagedBandFile("tiles.cfg: ${e.message}", e) }) to false
         return BandInstall.writeTilesCfg(files, BandInstall.encodeTilesCfg(fallback), writeProgress) to true
     }
 

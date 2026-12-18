@@ -201,7 +201,7 @@ class MapSettingsCard(private val act: Activity, private val ui: Ui) {
                 val field = when (conflict) {
                     1 -> "screen timeout"; 2 -> "speed or pace"; 4 -> "movement mode"; 8 -> "stride"; 32 -> "alert share of the route"; 64 -> "alert time"; 128 -> "alert vibration"; 256 -> "lap repeat"; 512 -> "alert distance"; else -> "music behavior"
                 }
-                android.app.AlertDialog.Builder(act).setTitle("Choose $field")
+                AppDialog.Builder(act).setTitle("Choose $field")
                     .setMessage("This setting changed on both the band and the phone. Which value should be kept?")
                     .setPositiveButton("Use phone") { _, _ -> preferredFields = preferredFields or conflict; MapJob.sendConfig(act, preferPhone = preferredFields) }
                     .setNegativeButton("Use band") { _, _ -> store.discardConfigEdit(conflict); MapJob.sendConfig(act, preferPhone = preferredFields) }

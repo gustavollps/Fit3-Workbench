@@ -30,7 +30,7 @@ def track(title, artist):
 class Capture(Harness):
     def __init__(self):
         virtual = hub_virtual(args, "music_app")
-        virtual.update({"/user/musicaddr.txt": b"B0:38:E2:20:CD:33",
+        virtual.update({"/user/musicaddr.txt": b"AA:BB:CC:DD:EE:FF\nTest Buds",
                         "/user/music000.f3sb": track("Alpha", "Artist A"),
                         "/user/music001.f3sb": track("Beta", "Artist B"),
                         "/user/music002.f3sb": track("Gamma", "Artist C")})
@@ -58,7 +58,7 @@ e.w32(record + 0x10, app); e.call(e.u32(record + 0x24) & ~1, 0, 0, 0)
 s.show(app); e.call(0x2c2782a8, app); s.tick += 1000; e.call(0x2c28a46c, max_insns=4_000_000_000)
 s.settle(12); e.call(0x2c2782a8, app); s.tick += 30; e.call(0x2c28a46c, max_insns=4_000_000_000); s.png(str(output / "music-ui.png"), scale=1)
 roots = children(e, app); print("ROOT CHILDREN", len(roots), [labels(o) for o in roots], flush=True)
-assert len(roots) == 6          # Now-playing, Browse, toast scrim, toast, volume and equalizer
+assert len(roots) == 7          # Now-playing, Browse, toast scrim, toast, Bluetooth, volume and equalizer
 now, browser = roots[0], roots[1]
 # The two invisible seek targets extend one button width toward the center.
 coords = lambda o: tuple(e.i32(o + 0x14 + 4 * k) for k in range(4))
@@ -72,7 +72,11 @@ def pump(n=1):
 def click(o): e.call(A["event_send"], o, 7, 0, max_insns=400_000_000); pump(2)
 def rows(): return children(e, children(e, children(e, browser)[1])[0])     # browser -> scroll -> list -> rows
 def now_text(): return [Rig.text(s, o) for o in children(e, now)[3:5]]     # title, artist labels
-volume, equalizer = roots[4], roots[5]
+bt, volume, equalizer = roots[4], roots[5], roots[6]
+click(children(e, now)[0]); assert not hidden(bt)
+assert "Bluetooth" in labels(bt) and "Disconnect" in labels(bt) and "Rescan" in labels(bt) and "Test Buds" in labels(bt)   # the saved headphones are listed before any scan result
+e.call(0x2c2782a8, app); s.tick += 30; e.call(0x2c28a46c, max_insns=4_000_000_000); s.png(str(output / "music-bt-popup.png"), scale=1)
+click(bt); assert hidden(bt)
 def eq_shot(path):   # a whole new frame (the drawing is invalidated first, as the toolkit's screenshots do); the emulator draws noise under transparent touch layers, so they are hidden for the picture
     kids = children(e, equalizer); layers = [kids[1], kids[5], kids[-2]]
     for o in layers: e.w32(o + 0x24, e.u32(o + 0x24) | 1)
@@ -106,10 +110,11 @@ click(browse[0]); assert not hidden(browser) and hidden(now)
 assert [labels(r) for r in rows()] == [["All songs", ">"], ["Artists", ">"], ["Playlists", ">"]]
 click(rows()[0]); tracks = rows(); assert len(tracks) == 3, [labels(t) for t in tracks]
 assert [labels(t) for t in tracks] == [["Alpha", "Artist A"], ["Beta", "Artist B"], ["Gamma", "Artist C"]]
-# Direct LVGL click events: opening has passed the guard. Selecting Beta must load it and start connection.
+# Direct LVGL click events: selecting Beta while idle loads it without starting a connection.
+posts_before = len(s.posts)
 e.call(A["event_send"], tracks[1], 7, 0, max_insns=400_000_000); pump(4)
 assert s.fileopens.count("/user/music001.f3sb") >= 2, s.fileopens
-assert len(s.posts) >= 2, s.posts
+assert len(s.posts) == posts_before, s.posts
 # Back to the now-playing page: Beta is the current track and the three mode icons cycle on each click.
 click(children(e, browser)[0]); click(children(e, browser)[0]); assert hidden(browser) and not hidden(now)   # back: list -> menu -> now playing
 assert now_text() == ["Beta", "Artist B"], now_text()

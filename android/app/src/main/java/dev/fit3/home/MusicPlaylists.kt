@@ -74,6 +74,26 @@ object MusicPlaylists {
         return lists
     }
 
+    /** The playlist file cannot be used. [missing]: nothing was returned for it (a reset band, or a failed open: the file service cannot tell them apart); else it was read but is damaged. */
+    class Unreadable(val missing: Boolean) : MusicMessages.UserError(
+        if (missing) "The playlists could not be read from the band." else "The playlists on the band are damaged.")
+
+    /** The band's playlists; null when it returns no file. Throws [Unreadable] (damaged) for a file that does not decode. */
+    fun read(files: BandFiles, progress: (done: Int, total: Int) -> Unit = { _, _ -> }): List<ListEntry>? {
+        val data = files.read(PATH, MAX_BYTES, progress) ?: return null
+        return try { decode(data) } catch (e: Exception) { throw Unreadable(false) }
+    }
+
+    /** [lists] without [slot]'s songs: what must be stored before the slot's song is replaced or removed. */
+    fun withoutSlot(lists: List<ListEntry>, slot: Int): List<ListEntry> = lists.map { it.copy(songs = it.songs.filterNot { entry -> entry.slot == slot }) }
+
+    /**
+     * The band returned no playlist file for a slot change, and the file service cannot tell a missing file from a failed open. Skipping the
+     * invalidation is safe only when the phone's last known catalog ([known], kept by the companion, the only writer) has no member in [slot];
+     * a null [known] means nothing is known, so skipping is allowed but must be flagged as in doubt.
+     */
+    fun missingFileAllowsSkip(known: List<ListEntry>?, slot: Int): Boolean = known == null || known.none { list -> list.songs.any { it.slot == slot } }
+
     /** [progress] 0..100: the write is the first half, the read-back the second. */
     fun writeVerified(files: BandFiles, lists: List<ListEntry>, progress: (Int) -> Unit = {}) {
         val data = encode(lists)

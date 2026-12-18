@@ -11,6 +11,8 @@ object PhotoFrame {
     fun path(slot: Int): String { require(slot in 0 until SLOTS); return "/user/photo$slot.bin" }
     const val STATUS_PATH = "/user/photost.bin"
     const val WHATSAPP_STATUS_PATH = "/user/waphotost.bin"
+    /** The one file a WhatsApp picture is sent to (the band viewer copies it into its own cache); the camera ring [path] never holds one. */
+    const val WHATSAPP_PHOTO_PATH = "/user/waphoto.bin"
     /** The fit box: twice the band screen (256 x 402) per side (watch/photofile.h PF_SRC_W, PF_SRC_H). */
     const val W = 512
     const val H = 804

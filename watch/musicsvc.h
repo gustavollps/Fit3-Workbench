@@ -64,7 +64,7 @@ enum { MF_FW_OK = 1, MF_NO_TRACKS = 2, MF_NO_ADDR = 4, MF_RESIDENT = 8, MF_CLOSI
 typedef struct {
     uint32_t magic; uint16_t abi, size;
     volatile uint8_t band_source;        /* 1: the stock Music UI shows and controls this player (engine) */
-    volatile uint8_t native_ok;          /* bit 0: the firmware has the matching hooks (engine, from the flash bytes); bit 2: diagnostic hash-probe image; bits 3-6 (0x78): engine layout marker (0x08 deferred library refresh), 0x40 the paged lists, 0x20 the ten-band EQ with eq_on, 0x10 seeking; a UI attaches only to an engine that has all four */
+    volatile uint8_t native_ok;          /* bit 0: matching firmware hooks; bit 1: discovery-era Engine layout; bit 2: diagnostic hash-probe image; bits 3-6: earlier Engine layout markers. New UI requires its layout markers before reading Engine fields. */
     volatile uint8_t pad[2];             /* [0] map_live (Map), [1] opus_live (engine): watch/heapguard.h. Never read by the firmware hooks; same layout as the two reserved bytes (ABI 3, size 0x37c) */
     MsvQueue native;                     /* stock Music UI key presses, from the firmware hook */
     MsvQueue ui;                         /* our UI's taps */

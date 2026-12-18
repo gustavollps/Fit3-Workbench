@@ -2,7 +2,6 @@ package dev.fit3.home
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.PackageManager
 import android.view.Gravity
@@ -118,7 +117,7 @@ class HomeLayoutCard(private val act: Activity, private val ui: Ui, private val 
     private fun choose(index: Int) {
         val old = cells[index]
         val list = ui.column().apply { setPadding(ui.dp(20), ui.dp(4), ui.dp(20), ui.dp(8)) }
-        val dialog = AlertDialog.Builder(act).setTitle("Button ${index + 1}").setView(ScrollView(act).apply { addView(list) }).setNegativeButton(R.string.cancel, null).create()
+        val dialog = AppDialog.Builder(act).setTitle("Button ${index + 1}").setView(ScrollView(act).apply { addView(list) }).setNegativeButton(R.string.cancel, null).create()
         fun change(cell: HomeLayoutModel.Cell) {
             val changed = cells.toMutableList().also { it[index] = cell }.filter { it != HomeLayoutModel.empty }
             cells = changed + List(HomeLayoutModel.COUNT - changed.size) { HomeLayoutModel.empty }
@@ -160,7 +159,7 @@ class HomeLayoutCard(private val act: Activity, private val ui: Ui, private val 
     }
     private fun confirmRead() {
         if (!dirty) { run(false); return }
-        AlertDialog.Builder(act).setTitle("Replace draft?").setMessage("Reading from the band replaces your unsaved button layout.")
+        AppDialog.Builder(act).setTitle("Replace draft?").setMessage("Reading from the band replaces your unsaved button layout.")
             .setPositiveButton("Read") { _, _ -> run(false) }.setNegativeButton(R.string.cancel, null).show()
     }
     private fun run(write: Boolean) {
@@ -179,7 +178,7 @@ class HomeLayoutCard(private val act: Activity, private val ui: Ui, private val 
                     files.write(HomeLayoutModel.PATH, bytes, BandLink.rangeCallback(0, 50))
                     check(files.read(HomeLayoutModel.PATH, HomeLayoutModel.BAND_SIZE, BandLink.rangeCallback(50, 100))?.contentEquals(bytes) == true) { "Read-back did not match; save again." }
                     null
-                } else files.read(HomeLayoutModel.PATH, HomeLayoutModel.BAND_SIZE, BandLink.rangeCallback(0, 100))
+                } else files.readRetry(HomeLayoutModel.PATH, HomeLayoutModel.BAND_SIZE, BandLink.rangeCallback(0, 100))
             } }
             act.runOnUiThread {
                 result.onSuccess { loaded ->
@@ -190,7 +189,9 @@ class HomeLayoutCard(private val act: Activity, private val ui: Ui, private val 
                             next
                         }
                         if (reconciled.isFailure) {
-                            BandUiJobs.finish(reconciled.exceptionOrNull()?.message ?: "Could not read these buttons.", true)
+                            val why = reconciled.exceptionOrNull()
+                            BandUiJobs.finish(why?.message ?: "Could not read these buttons.", true)
+                            ui.failureDialog("Buttons not read", "button layout", DamagedBandFile(why?.message ?: "undecodable", why), false, retry = { run(false) }, overwrite = { run(true) })
                             return@onSuccess
                         }
                         cells = reconciled.getOrThrow()
@@ -198,7 +199,11 @@ class HomeLayoutCard(private val act: Activity, private val ui: Ui, private val 
                     if (write) registry.bandSaved(cells)
                     dirty = false; remember()
                     BandUiJobs.finish(if (write) "Buttons saved and verified." else if (loaded == null) "No layout file was available; showing the default buttons." else "Buttons read from band.", false, write)
-                }.onFailure { BandUiJobs.finish("Could not ${if (write) "save" else "read"} buttons: ${it.message ?: it.javaClass.simpleName}", true, write) }
+                    if (!write && loaded == null) ui.failureDialog("No button layout found", "The band has no button layout, so the default buttons are shown. If you expected your own, read again before saving: saving replaces what the band holds.")
+                }.onFailure {
+                    BandUiJobs.finish("Could not ${if (write) "save" else "read"} buttons: ${it.message ?: it.javaClass.simpleName}", true, write)
+                    ui.failureDialog(if (write) "Buttons not saved" else "Buttons not read", "button layout", it, write, retry = { run(write) }, readFromBand = { run(false) })
+                }
             }
         } } catch (_: java.util.concurrent.RejectedExecutionException) { BandUiJobs.finish(act.getString(R.string.busy), true) }
     }

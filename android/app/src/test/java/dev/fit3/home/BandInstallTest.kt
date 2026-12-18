@@ -201,6 +201,6 @@ class BandInstallTest {
         assertEquals((1..16).toList(), done)
         pauses.clear()
         BandInstall.list(client(MockBand()), { pauses += it })
-        assertTrue(pauses.isEmpty())
+        assertEquals(listOf(BandFiles.RETRY_PAUSE_MS), pauses)    // a table with no file at all is scanned once more after the retry pause
     }
 }

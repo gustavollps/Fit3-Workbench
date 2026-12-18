@@ -43,6 +43,12 @@ int main(void) {
         assert(wa_hash(unicode,wa_text_prefix(unicode,88))==0xaa66835eu);
         assert(wa_hash((const hc_u8 *)mixed,wa_text_prefix((const hc_u8 *)mixed,(unsigned)strlen(mixed)))==0x6066a762u);
         assert(wa_text_prefix(truncated,3)==0 && wa_text_prefix(truncated,4)==4);
+        { WaNotices im={0}; hc_u8 rec[NT_REC_SIZE]={0}; const char *photo="\xf0\x9f\x93\xb7 Photo", *plain="hello";
+          assert(wa_has_camera((const hc_u8 *)photo,(unsigned)strlen(photo)) && !wa_has_camera((const hc_u8 *)plain,5) && !wa_has_camera(truncated,3));
+          memcpy(rec+NT_OFF_PKG,"com.whatsapp",12); rec[NT_OFF_SEQ]=1; memcpy(rec+NT_OFF_TEXT,plain,5);
+          im.images_only=1; wa_visit(&im,rec); assert(im.count==0);
+          memcpy(rec+NT_OFF_TEXT,photo,strlen(photo)); wa_visit(&im,rec); assert(im.count==1);
+          im.count=0; im.images_only=0; memcpy(rec+NT_OFF_TEXT,plain,5); memset(rec+NT_OFF_TEXT+5,0,16); wa_visit(&im,rec); assert(im.count==1); }
         /* The actual notification selection hashes only the prefix as well. */
         { WaNotices one={0}; hc_u8 rec[NT_REC_SIZE]={0};
           memcpy(rec+NT_OFF_PKG,"com.whatsapp",12); rec[NT_OFF_SEQ]=1;

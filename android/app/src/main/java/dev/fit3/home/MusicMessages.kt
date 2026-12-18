@@ -9,6 +9,10 @@ object MusicMessages {
     open class UserError(message: String) : BandFiles.BandException(message)
 
     const val INDEX_TIMEOUT = "The band did not answer. Open Music on the band once, then try again."
+    /** The band's Music app is an older build than this companion's: it cannot publish the index, so opening it again does not help. */
+    const val INDEX_OUTDATED = "The Music app on the band is out of date. Update it in the Band apps tab, then open Music on the band once."
+    /** Failures fixed on the band itself (open or update its Music app); the companion shows them with a Try again button. */
+    val BAND_APP_HINTS = setOf(INDEX_TIMEOUT, INDEX_OUTDATED, NO_STORAGE_READING)
     const val NO_SLOTS = "No free song slots on the band. Remove songs to free slots."
     const val NO_SPACE = "Not enough space on the band. Remove songs to free space."
     const val NO_STORAGE_READING = "Open Music on the band once, then try again."

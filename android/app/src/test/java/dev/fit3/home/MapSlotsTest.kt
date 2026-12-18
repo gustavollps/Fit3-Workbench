@@ -79,4 +79,15 @@ class MapSlotsTest {
         assertThrows(BandFiles.BandException::class.java) { MapSend.ensureGuard(files) }
         assertArrayEquals("BAD!".toByteArray(), band.files[MapSlots.GUARD_PATH])
     }
+    @Test fun forcedRebuildKeepsValidSlotsDropsBrokenOnesAndWritesGuard() {
+        val band = MockBand(); val files = BandFiles(band.input, band.output) { }
+        val map = SyntheticMap.bytes(); val pins = ByteArray(464)
+        band.files[MapSlots.maps[1]] = map; band.files[MapSlots.refs[1]] = pins
+        band.files[MapSlots.maps[2]] = ByteArray(50) { 7 }; band.files[MapSlots.refs[2]] = pins // not a map
+        val entries = MapSend.rebuildIndex(files)
+        assertEquals(listOf(null, "Map 2", null, null), entries.map { it?.name })
+        assertEquals(entries, MapSlots.decode(band.files[MapSlots.PATH]!!))
+        assertArrayEquals(MapSlots.GUARD, band.files[MapSlots.GUARD_PATH])
+        assertArrayEquals(map, band.files[MapSlots.maps[1]]) // nothing deleted or rewritten
+    }
 }

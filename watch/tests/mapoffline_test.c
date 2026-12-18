@@ -109,5 +109,15 @@ int main(void) {
         data[24]=1; CHECK(ms_route_key(&route_map)!=key);
         /* time mode across a close: 10 minutes at 12 km/h is 2 km */
     }
+    {   /* the gap between the estimate and the GPS at a mark (map_app.c alert_delta_set): fractions of the routes, seconds at the configured pace */
+        int late = 9;
+        CHECK(mo_delta_s(1600, 3200, 440, 1000, 45, &late) == 48 && late == 1);        /* estimate at 500 m of 1000, GPS at 440: 60 m late at 1.25 m/s */
+        CHECK(mo_delta_s(1600, 3200, 560, 1000, 45, &late) == 48 && late == 0);        /* GPS ahead */
+        CHECK(mo_delta_s(1600, 3200, 500, 1000, 45, &late) == 0 && late == 0);         /* level */
+        CHECK(mo_delta_s(1600, 3200, 250, 500, 45, &late) == 0 && late == 0);          /* a route of half the length, the same fraction */
+        CHECK(mo_delta_s(0, 3200, 0, 1000, 45, &late) == 0 && late == 0);              /* both at the start */
+        CHECK(mo_delta_s(1600, 0, 440, 1000, 45, &late) == 0 && mo_delta_s(1600, 3200, 440, 0, 45, &late) == 0 && mo_delta_s(1600, 3200, 440, 1000, 0, &late) == 0);
+        CHECK(mo_delta_s(3200, 3200, 0, 60000, 30, &late) == 5999 && late == 1);       /* capped */
+    }
     puts(fails ? "mapoffline_test FAILED" : "mapoffline_test passed"); return fails != 0;
 }

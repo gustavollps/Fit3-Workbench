@@ -2,11 +2,6 @@ package dev.fit3.home
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothClass
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
@@ -34,9 +29,9 @@ import android.widget.TextView
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Music library, earphone choice, sends and the band listing. */
+/** Music library, sends and the band listing. */
 class MusicTab(private val act: Activity, private val ui: Ui) {
-    companion object { const val PICK = 43; const val PICK_FOLDER = 45; const val BT_PERMISSION = 44; const val AUTO_SLOT = "First free slot (automatic)" }
+    companion object { const val PICK = 43; const val PICK_FOLDER = 45; const val AUTO_SLOT = "First free slot (automatic)" }
     private val library = MusicLibrary(act.applicationContext)
     private val preview = MusicPreview { _, error ->
         if (!act.isDestroyed && !act.isFinishing) {
@@ -47,7 +42,6 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     private val preferences = act.getSharedPreferences("music_ui", Activity.MODE_PRIVATE)
     private lateinit var results: LinearLayout
     private lateinit var status: TextView
-    private lateinit var address: EditText
     private lateinit var search: EditText
     private lateinit var bandSearch: EditText
     private lateinit var add: Button
@@ -65,6 +59,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     private lateinit var bandActions: LinearLayout
     private lateinit var libraryCard: View
     private lateinit var bandCard: View
+    private lateinit var bandTotal: TextView
     private lateinit var playlistCard: View
     private var page = 0
     private var loadedPlaylists: List<MusicPlaylists.ListEntry>? = null
@@ -82,21 +77,15 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     private fun setBand(list: List<MusicBand.Slot>) { bandSlots = list; bandAt = System.currentTimeMillis(); bandStale = false; autoTried = false; saveBand() }
     /** The quiet refresh on opening "On the band" was tried since the last read ([MusicBandCache.refreshOnOpen]). */
     @Volatile private var autoTried = false
-    private lateinit var selectedText: TextView
-    private lateinit var deviceList: LinearLayout
-    private lateinit var deviceStatus: TextView
-    private lateinit var scanButton: Button
-    private var showAll = false
-    private var scanning = false
-    private var listMode = 0                  // 0 nothing listed, 1 paired devices, 2 nearby scan
-    private var found = mutableListOf<BtDevice>()
-    private var pendingScan = false
-    private var receiver: BroadcastReceiver? = null
     private val selectedTracks = linkedSetOf<String>()
     private val selectedBandSlots = linkedSetOf<Int>()
     private var libraryArtists = false
     private var chosenArtist: String? = null
     private var bandArtists = false
+    private var playlistArtists = false
+    private var chosenPlaylistArtist: String? = null
+    private lateinit var playlistSongs: LinearLayout
+    private lateinit var playlistSearch: EditText
     private var chosenBandArtist: String? = null
     private var editingPlaylist: String? = null
     private var codec = MusicCodec.values().firstOrNull { it.name == preferences.getString("codecName", null) } ?: MusicCodec.OPUS_96
@@ -126,7 +115,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
             })
         }
         results = ui.column()
-        val codecChoice = ui.selector("Convert new tracks to", MusicCodec.values().map { it.label }, { codec.ordinal }) {
+        val codecChoice = ui.selector("Convert new tracks to", MusicCodec.values().map { it.pickerLabel }, { codec.ordinal }) {
             codec = MusicCodec.values()[it]; preferences.edit().putString("codecName", codec.name).apply()
         }
         val libraryTop = LinearLayout(act).apply {
@@ -153,82 +142,33 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                 override fun afterTextChanged(s: Editable?) {}
             })
         }
-        bandCard = ui.card(ui.heading("On the band"), ui.muted("Music currently on your band."), DesyncChip(act, ui, setOf(BandSection.MUSIC, BandSection.PLAYLISTS)).view, refresh, bandSearch, bandList, fullRead)
+        bandTotal = ui.muted("").apply { gravity = Gravity.END; setPadding(0, 0, 0, ui.dp(6)) }
+        val bandHeader = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(ui.heading("On the band"), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(bandTotal, LinearLayout.LayoutParams(-2, -2).apply { marginStart = ui.dp(8) })
+        }
+        bandCard = ui.card(bandHeader, ui.muted("Music currently on your band."), DesyncChip(act, ui, setOf(BandSection.MUSIC, BandSection.PLAYLISTS)).view, refresh, bandSearch, bandList, fullRead)
         pageContainer.addView(bandCard)
         playlistList = ui.column()
-        playlistCard = ui.card(ui.heading("Playlists"), ui.muted("Manage playlists and their songs. Cached on this phone; refresh to check the band."), DesyncChip(act, ui, setOf(BandSection.PLAYLISTS)).view, playlistList)
+        playlistSongs = ui.column()
+        playlistSearch = ui.input("Search songs or artists").apply {
+            visibility = View.GONE
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { renderPlaylists() }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        }
+        playlistCard = ui.card(ui.heading("Playlists"), ui.muted("Manage playlists and their songs. Cached on this phone; refresh to check the band."), DesyncChip(act, ui, setOf(BandSection.PLAYLISTS)).view, playlistList, playlistSearch, playlistSongs)
         pageContainer.addView(playlistCard)
 
-        address = ui.input("AA:BB:CC:DD:EE:FF").apply { setText(preferences.getString("headphone_address", "")) }
-        selectedText = ui.muted("")
-        deviceStatus = ui.status(); deviceList = ui.column()
-        val paired = ui.secondary("Paired devices") { showPaired() }
-        scanButton = ui.secondary("Scan nearby") { scanNearby() }
-        val settingsButton = ui.secondary("Bluetooth settings") {
-            try { act.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Exception) { ui.setStatus(deviceStatus, "Could not open Bluetooth settings.", true) }
-        }
-        val manualButton = ui.secondary("Enter address") { showManualAddress() }
-        fun actionRow(first: Button, second: Button) = LinearLayout(act).apply {
-            orientation = LinearLayout.HORIZONTAL
-            listOf(first, second).forEachIndexed { i, button ->
-                button.setPadding(ui.dp(6), 0, ui.dp(6), 0)
-                button.setAutoSizeTextTypeUniformWithConfiguration(11, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
-                addView(button, LinearLayout.LayoutParams(0, ui.dp(44), 1f).apply {
-                    topMargin = ui.dp(8); if (i == 1) marginStart = ui.dp(8)
-                })
-            }
-        }
-        val earDetails = ui.column().apply {
-            addView(ui.muted("Choose your earphones or add them by address."))
-            addView(actionRow(paired, scanButton))
-            addView(actionRow(settingsButton, manualButton))
-            addView(deviceStatus); addView(deviceList)
-        }
-        // Keep the selector and library usable when the device list is expanded.
-        val earDetailsScroll = object : ScrollView(act) {
-            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val limit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) ui.dp(180)
-                    else minOf(MeasureSpec.getSize(heightMeasureSpec), ui.dp(180))
-                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
-            }
-        }.apply { visibility = View.GONE; addView(earDetails) }
-        val arrow = ui.text("›", 28f, ui.color(R.color.text_secondary))
-        val earHeader = LinearLayout(act).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; minimumHeight = ui.dp(44)
-            addView(HeadphonesIcon(), LinearLayout.LayoutParams(ui.dp(32), ui.dp(32)))
-            addView(ui.column().apply { addView(ui.text("Earphones", 16f, bold = true)); addView(selectedText) }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(14) })
-            addView(arrow)
-            setOnClickListener { val open = earDetailsScroll.visibility != View.VISIBLE; earDetailsScroll.visibility = if (open) View.VISIBLE else View.GONE; arrow.text = if (open) "⌄" else "›" }
-        }
-        header.addView(ui.card(earHeader, earDetailsScroll).apply { setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8)) })
         header.addView(nav)
-        renderSelected(); renderBand(); renderPlaylists(); render(); selectPage(0)
+        renderBand(); renderPlaylists(); render(); selectPage(0)
         return root
     }
 
     private fun musicPrimary(label: String, action: () -> Unit): Button = ui.primary(label, action)
-
-    private fun showManualAddress() {
-        (address.parent as? ViewGroup)?.removeView(address)
-        address.error = null
-        val content = ui.column().apply {
-            setPadding(ui.dp(24), 0, ui.dp(24), 0)
-            addView(ui.muted("Enter the Bluetooth address of your earphones."))
-            addView(address)
-        }
-        val dialog = AlertDialog.Builder(act).setTitle("Enter address").setView(content)
-            .setNegativeButton("Cancel", null).setPositiveButton("Save", null).create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val value = PairedDevices.normalize(address.text.toString())
-                if (value == null) address.error = "Use the format AA:BB:CC:DD:EE:FF"
-                else {
-                    if (chooseDevice(value, null)) dialog.dismiss()
-                }
-            }
-        }
-        dialog.show()
-    }
 
     private fun selectPage(which: Int) {
         page = which
@@ -252,16 +192,6 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
             }, LinearLayout.LayoutParams(0, ui.dp(44), 1f))
         }
         nav.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(12) })
-    }
-
-    private inner class HeadphonesIcon : View(act) {
-        private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE; style = Paint.Style.STROKE; strokeWidth = ui.dp(2).toFloat(); strokeCap = Paint.Cap.ROUND }
-        override fun onDraw(c: Canvas) {
-            val w = width.toFloat(); val h = height.toFloat()
-            c.drawArc(w*.18f, h*.10f, w*.82f, h*.78f, 180f, 180f, false, pen)
-            c.drawRoundRect(w*.13f, h*.48f, w*.29f, h*.82f, w*.07f, w*.07f, pen)
-            c.drawRoundRect(w*.71f, h*.48f, w*.87f, h*.82f, w*.07f, w*.07f, pen)
-        }
     }
 
     private inner class SelectionMark(var checked: Boolean) : View(act) {
@@ -433,6 +363,9 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         syncCaches()
         if (!::bandList.isInitialized) return
         bandList.removeAllViews()
+        bandTotal.text = bandSlots?.let { sl ->
+            "Music on the band: " + MusicBand.shortTotal(sl.sumOf { if (it.state == MusicBand.State.TRACK) it.track?.durationMs ?: 0L else 0L })
+        } ?: ""
         val actions = bandActions
         fun updateActions() {
             actions.removeAllViews()
@@ -469,7 +402,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
           if (chosenBandArtist == null) bandList.addView(artistHeading(group))
           tracks.forEach { s ->
             val t = s.track!!; val artist = t.artist.ifBlank { "Unknown artist" }
-            bandList.addView(songRow(t.title, "$artist · ${MusicBand.clock(t.durationMs)}" + (if (s.fileBytes > 0) " · ${BandSpace.size(s.fileBytes)}" else ""), s.slot in selectedBandSlots) {
+            bandList.addView(songRow(t.title, "$artist · ${MusicBand.clock(t.durationMs)}" + MusicBand.codecLabel(s).let { if (it.isEmpty()) "" else " · $it" } + (if (s.fileBytes > 0) " · ${BandSpace.size(s.fileBytes)}" else ""), s.slot in selectedBandSlots) {
                 if (!selectedBandSlots.add(s.slot)) selectedBandSlots.remove(s.slot)
                 updateActions(); s.slot in selectedBandSlots
             })
@@ -481,7 +414,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     private fun renderPlaylists() {
         syncCaches()
         if (!::playlistList.isInitialized) return
-        playlistList.removeAllViews()
+        playlistList.removeAllViews(); playlistSongs.removeAllViews(); playlistSearch.visibility = View.GONE
         val create = ui.secondary("Create playlist") { selectedBandSlots.clear(); editingPlaylist = null; renderBand(); selectPage(1) }
         val read = ui.secondary("Refresh playlists") { loadPlaylists() }
         ui.enable(create, !working); ui.enable(read, !working)
@@ -503,24 +436,66 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         else {
             val index = lists.indexOfFirst { it.name == currentPlaylist }.coerceAtLeast(0)
             val selected = lists[index]; currentPlaylist = selected.name
-            playlistList.addView(ui.selector("Choose playlist", lists.map { it.name }, { index }) { currentPlaylist = lists[it].name; removedPlaylistSlots.clear(); renderPlaylists() })
-            playlistList.addView(ui.text("Songs in ${selected.name} (${selected.songs.size})", 14f, ui.color(R.color.text_secondary), bold = true).apply { setPadding(0, ui.dp(12), 0, ui.dp(4)) })
-            val save = musicPrimary("Save changes") { savePlaylistChanges(selected) }
+            fun total(l: MusicPlaylists.ListEntry) = MusicBand.shortTotal(l.songs.sumOf { e -> bandSlots?.firstOrNull { it.slot == e.slot }?.track?.durationMs ?: 0L })
+            val nameView = TextView(act).apply {
+                textSize = 15f; setTextColor(ui.color(R.color.text)); text = selected.name
+                setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.MARQUEE; marqueeRepeatLimit = -1; isSelected = true
+            }
+            val totalView = TextView(act).apply {
+                textSize = 15f; setTextColor(ui.color(R.color.text_secondary)); text = total(selected); setSingleLine(true); gravity = Gravity.END
+            }
+            val arrow = TextView(act).apply { textSize = 15f; setTextColor(ui.color(R.color.text)); text = "▾" }
+            playlistList.addView(ui.heading("Choose playlist").apply { setPadding(0, ui.dp(12), 0, 0) })
+            playlistList.addView(LinearLayout(act).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_select); setPadding(ui.dp(15), 0, ui.dp(15), 0)
+                layoutParams = LinearLayout.LayoutParams(-1, ui.dp(50)).apply { topMargin = ui.dp(8) }
+                addView(nameView, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(totalView, LinearLayout.LayoutParams(-2, -2).apply { marginStart = ui.dp(10) })
+                addView(arrow, LinearLayout.LayoutParams(-2, -2).apply { marginStart = ui.dp(8) })
+                setOnClickListener {
+                    AppDialog.Builder(act).setTitle("Choose playlist").setSingleChoiceItems(lists.map { "${it.name}  ·  ${total(it)}" }.toTypedArray(), index) { d, which ->
+                        currentPlaylist = lists[which].name; removedPlaylistSlots.clear(); renderPlaylists(); d.dismiss()
+                    }.setNegativeButton(R.string.cancel, null).show()
+                }
+            })
+            val save = musicPrimary("Remove selected") { savePlaylistChanges(selected) }
             val edit = ui.secondary("Add songs") { editPlaylist(selected) }
             val delete = ui.secondary("Delete") { deletePlaylist(selected.name) }
             listOf(save, edit, delete).forEach { ui.enable(it, !working) }
             playlistList.addView(ui.row(save, edit, delete, gravity = Gravity.START))
-            selected.songs.forEach { entry ->
-                val track = bandSlots?.firstOrNull { it.slot == entry.slot }?.track
-                val title = track?.title ?: "Song in slot ${entry.slot + 1}"
-                val subtitle = track?.artist ?: "Refresh band songs to see details"
-                playlistList.addView(songRow(title, subtitle, entry.slot !in removedPlaylistSlots) {
-                    if (!removedPlaylistSlots.add(entry.slot)) removedPlaylistSlots.remove(entry.slot)
-                    entry.slot !in removedPlaylistSlots
-                })
+            playlistSearch.visibility = View.VISIBLE
+            val query = playlistSearch.text.toString().trim().lowercase(Locale.ROOT)
+            fun trackOf(e: MusicPlaylists.Entry) = bandSlots?.firstOrNull { it.slot == e.slot }?.track
+            fun artistOf(e: MusicPlaylists.Entry) = (trackOf(e)?.artist ?: "").ifBlank { "Unknown artist" }
+            val songs = selected.songs.filter { e -> val t = trackOf(e); query.isEmpty() || (t != null && (t.title.lowercase(Locale.ROOT).contains(query) || t.artist.lowercase(Locale.ROOT).contains(query))) }
+            val all = if (!playlistArtists) musicPrimary("All songs") { playlistArtists = false; chosenPlaylistArtist = null; renderPlaylists() } else ui.secondary("All songs") { playlistArtists = false; chosenPlaylistArtist = null; renderPlaylists() }
+            val artists = if (playlistArtists) musicPrimary("Artists") { playlistArtists = true; chosenPlaylistArtist = null; renderPlaylists() } else ui.secondary("Artists") { playlistArtists = true; chosenPlaylistArtist = null; renderPlaylists() }
+            ui.enable(all, !working); ui.enable(artists, !working)
+            playlistSongs.addView(ui.row(all, artists, gravity = Gravity.START))
+            chosenPlaylistArtist?.let { artist -> playlistSongs.addView(artistBack(artist) { chosenPlaylistArtist = null; renderPlaylists() }) }
+            if (songs.isEmpty()) { playlistSongs.addView(ui.muted(if (selected.songs.isEmpty()) "No songs in this playlist." else "No matching songs or artists.")); return }
+            if (playlistArtists && chosenPlaylistArtist == null) {
+                songs.groupBy { artistOf(it) }.entries.sortedWith(compareBy({ it.key.lowercase(Locale.ROOT) }, { it.key })).forEach { (artist, es) ->
+                    playlistSongs.addView(artistRow(artist, es.size) { chosenPlaylistArtist = artist; renderPlaylists() })
+                    playlistSongs.addView(View(act).apply { setBackgroundColor(0xFF3C3C3C.toInt()) }, LinearLayout.LayoutParams(-1, ui.dp(1)))
+                }
+                return
+            }
+            songs.filter { chosenPlaylistArtist == null || artistOf(it) == chosenPlaylistArtist }.groupBy { artistOf(it) }.forEach { (group, es) ->
+                if (chosenPlaylistArtist == null) playlistSongs.addView(artistHeading(group))
+                es.forEach { entry ->
+                    val track = trackOf(entry)
+                    val title = track?.title ?: "Song in slot ${entry.slot + 1}"
+                    val subtitle = track?.let { "${it.artist.ifBlank { "Unknown artist" }} · ${MusicBand.clock(it.durationMs)}" } ?: "Refresh band songs to see details"
+                    // Selected = marked for removal; nothing is selected when a playlist is opened.
+                    playlistSongs.addView(songRow(title, subtitle, entry.slot in removedPlaylistSlots) {
+                        if (!removedPlaylistSlots.add(entry.slot)) removedPlaylistSlots.remove(entry.slot)
+                        entry.slot in removedPlaylistSlots
+                    })
+                }
             }
         }
-
     }
 
     private fun loadPlaylists() {
@@ -533,7 +508,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     }
 
     private fun savePlaylistChanges(original: MusicPlaylists.ListEntry) {
-        if (removedPlaylistSlots.isEmpty()) { ui.toast("No playlist changes to save."); return }
+        if (removedPlaylistSlots.isEmpty()) { ui.toast("Select songs to remove first."); return }
         val removed = removedPlaylistSlots.toSet()
         runWork("Saving playlist…", onSuccess = { loadedPlaylists = MusicPlaylistCache.load(act.applicationContext); removedPlaylistSlots.clear(); renderPlaylists() }) {
             BandLink.use(act.applicationContext, timeoutMs = 60_000L, who = "Save playlist") { files ->
@@ -584,7 +559,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     }
 
     private fun deletePlaylist(name: String) {
-        AlertDialog.Builder(act).setTitle("Delete $name?").setMessage("This removes the playlist, not its songs.")
+        AppDialog.Builder(act).setTitle("Delete $name?").setMessage("This removes the playlist, not its songs.")
             .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ ->
                 runWork("Deleting playlist…", onSuccess = { loadedPlaylists = MusicPlaylistCache.load(act.applicationContext); renderPlaylists() }) {
                     BandLink.use(act.applicationContext, timeoutMs = 60_000L, who = "Delete playlist") { files -> writePlaylists(files, playlists(files, 0, 30).filterNot { it.name == name }, 30) }
@@ -594,7 +569,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     }
 
     private fun initializePlaylists() {
-        AlertDialog.Builder(act).setTitle("Initialize playlists?")
+        AppDialog.Builder(act).setTitle("Initialize playlists?")
             .setMessage("This replaces all playlists on the band with an empty list, including any playlists that could not be read. It does not remove songs.")
             .setNegativeButton("Cancel", null).setPositiveButton("Initialize") { _, _ ->
                 runWork("Initializing playlists…", onSuccess = { loadedPlaylists = MusicPlaylistCache.load(act.applicationContext); renderPlaylists() }) {
@@ -606,17 +581,30 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
 
     /** Reads the playlist file; its progress fills [from]..[to] percent of the holder's operation. */
     private fun playlists(files: BandFiles, from: Int = 0, to: Int = 100): List<MusicPlaylists.ListEntry> {
-        val data = files.read(MusicPlaylists.PATH, MusicPlaylists.MAX_BYTES, BandLink.rangeCallback(from, to))
-            ?: run {
-                MusicPlaylistCache.clear(act.applicationContext)
-                log("playlists: no file at ${MusicPlaylists.PATH}")
-                throw MusicMessages.UserError("Cannot read the playlists. Use Initialize playlists to reset them (this erases them).")
-            }
-        return try { MusicPlaylists.decode(data) } catch (e: Exception) {
-            MusicPlaylistCache.clear(act.applicationContext)
-            log("playlists: decode failed: ${e.message}")
-            throw MusicMessages.UserError("Cannot read the playlists. Use Initialize playlists to reset them (this erases them).")
+        val lists = try { MusicPlaylists.read(files, BandLink.rangeCallback(from, to)) } catch (e: MusicPlaylists.Unreadable) {
+            MusicPlaylistCache.clear(act.applicationContext); log("playlists: decode failed"); throw e
         }
+        if (lists == null) { MusicPlaylistCache.clear(act.applicationContext); log("playlists: no file at ${MusicPlaylists.PATH}"); throw MusicPlaylists.Unreadable(true) }
+        return lists
+    }
+
+    /** A playlist read failed: say why and offer another try, or an initialization (which erases the playlists). [retry] null: the user starts the action again. */
+    private fun askPlaylistsUnreadable(e: MusicPlaylists.Unreadable, retry: (() -> Unit)?) {
+        if (act.isFinishing || act.isDestroyed) return
+        AppDialog.Builder(act).setTitle("Playlists unreadable")
+            .setMessage((if (e.missing) "The band returned no playlist file. The connection may have dropped, or the band was reset. " else "The playlist file on the band is damaged. ") +
+                "Try again first. If it keeps failing, initialize the playlists: this replaces all playlists on the band with an empty list and erases them. Songs are not removed.")
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton(if (retry != null) "Try again" else "Close") { _, _ -> retry?.invoke() }
+            .setPositiveButton("Initialize") { _, _ -> initializePlaylists() }.show()
+    }
+
+    /** The band's Music app did not answer or is outdated: tell the user what to do on the band, and offer to try again once they have. */
+    private fun askBandAppNeeded(e: MusicMessages.UserError, retry: () -> Unit) {
+        if (act.isFinishing || act.isDestroyed) return
+        val outdated = e.message == MusicMessages.INDEX_OUTDATED
+        AppDialog.Builder(act).setTitle(if (outdated) "Music app out of date" else "Band did not answer").setMessage(e.message)
+            .setPositiveButton("Try again") { _, _ -> retry() }.setNegativeButton("Close", null).show()
     }
 
     /** Writes the playlist file after a read that ended at [from]; the write and its read-back fill [from]..[to] percent. */
@@ -630,8 +618,19 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     /** Invalidate references before a slot changes, on the caller's session; never write a song when the catalog is unreadable. [from]..[to]: this step's share of the caller's operation. */
     private fun invalidateSlot(files: BandFiles, slot: Int, from: Int = 0, to: Int = 100) {
         val mid = from + (to - from) * 2 / 5
-        val before = playlists(files, from, mid)
-        val after = before.map { it.copy(songs = it.songs.filterNot { entry -> entry.slot == slot }) }
+        // No playlist file (a reset band) means no playlist can reference the slot: nothing to invalidate, and nothing is written.
+        fun read() = try { MusicPlaylists.read(files, BandLink.rangeCallback(from, mid)) } catch (e: MusicPlaylists.Unreadable) {
+            MusicPlaylistCache.clear(act.applicationContext); log("playlists: decode failed"); throw e
+        }
+        // A null read is a missing file or a failed open (indistinguishable): ask once more, then trust it only where the phone's catalog knows no member of this slot.
+        val before = read() ?: run { Thread.sleep(500); read() }
+        if (before == null) {
+            val known = MusicPlaylistCache.load(act.applicationContext)
+            if (!MusicPlaylists.missingFileAllowsSkip(known, slot)) { log("playlists: no file, but the last known catalog lists slot ${slot + 1}"); throw MusicPlaylists.Unreadable(true) }
+            if (known == null) DesyncStore.flag(act.applicationContext, BandSection.PLAYLISTS, "no playlist file when slot ${slot + 1} changed; catalog unknown")
+            log("playlists: no file; no known reference to slot ${slot + 1}"); BandLink.reportProgress(to); return
+        }
+        val after = MusicPlaylists.withoutSlot(before, slot)
         if (after != before) writePlaylists(files, after, mid, to) else BandLink.reportProgress(to)
     }
 
@@ -673,7 +672,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     private fun namePlaylist(existingName: String? = null) {
         if (selectedBandSlots.isEmpty()) return
         val input = ui.input("Playlist name"); if (existingName != null) input.setText(existingName)
-        AlertDialog.Builder(act).setTitle(if (existingName == null) "Create playlist" else "Replace playlist songs")
+        AppDialog.Builder(act).setTitle(if (existingName == null) "Create playlist" else "Replace playlist songs")
             .setView(input).setNegativeButton("Cancel", null).setPositiveButton("Save to band") { _, _ ->
                 val name = input.text.toString().trim()
                 val selected = selectedBandSlots.toList()
@@ -718,7 +717,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         val selected = selectedBandSlots.toList()
         if (selected.isEmpty()) return
         val shown = bandSlots?.associateBy { it.slot }.orEmpty()      // what the user selected from
-        AlertDialog.Builder(act).setTitle("Remove from band?").setMessage("Remove ${if (selected.size == 1) "1 song" else "${selected.size} songs"} from the band? Phone copies stay in the library. Playlist references to removed songs are also removed.")
+        AppDialog.Builder(act).setTitle("Remove from band?").setMessage("Remove ${if (selected.size == 1) "1 song" else "${selected.size} songs"} from the band? Phone copies stay in the library. Playlist references to removed songs are also removed.")
             .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
                 runWork("Removing…", afterBand = true) {
                     var count = 0; var wrote = false; var fresh = false
@@ -815,7 +814,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     private fun addClicked() {
         if (importing) { stopImport.set(true); add.text = "Stopping…"; ui.enable(add, false); return }
         if (working) return
-        AlertDialog.Builder(act).setTitle("Add MP3").setItems(arrayOf("Choose files", "Choose a folder")) { _, which -> if (which == 0) pickFiles() else pickFolder() }.show()
+        AppDialog.Builder(act).setTitle("Add MP3").setItems(arrayOf("Choose files", "Choose a folder")) { _, which -> if (which == 0) pickFiles() else pickFolder() }.show()
     }
 
     private fun pickFiles() {
@@ -922,7 +921,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                 val onBand = !bandStale && !DesyncStore.isFlagged(act.applicationContext, BandSection.MUSIC) && runCatching {
                     bandSlots?.let { MusicDuplicates.slotOf(it, MusicDuplicates.key(filePrefix(track.file), track.file.length())) } != null
                 }.getOrDefault(false)
-                results.addView(songRow(track.title, "$artist · ${track.codec.label} · ${BandSpace.size(track.bytes)}", track.id in selectedTracks, track, onBand) {
+                results.addView(songRow(track.title, "$artist · ${if (track.durationMs > 0) MusicBand.clock(track.durationMs) + " · " else ""}${track.codec.label} · ${BandSpace.size(track.bytes)}", track.id in selectedTracks, track, onBand) {
                     if (!selectedTracks.add(track.id)) selectedTracks.remove(track.id)
                     updateActions(); track.id in selectedTracks
                 })
@@ -935,7 +934,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         val byId = library.list().associateBy { it.id }
         val tracks = selectedTracks.mapNotNull { byId[it] }
         if (tracks.isEmpty()) return
-        AlertDialog.Builder(act).setTitle("Remove from phone?")
+        AppDialog.Builder(act).setTitle("Remove from phone?")
             .setMessage("Remove ${tracks.size} selected songs from this phone's music library? Songs already on the band are not changed.")
             .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
                 if (tracks.any { it.id == preview.playingId }) preview.stop()
@@ -948,163 +947,16 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
             }.show()
     }
 
-    private fun chooseDevice(addr: String, name: String?): Boolean {
-        if (working) {
-            ui.setStatus(deviceStatus, "Wait for the current Music task to finish, then select the earphones again.", true)
-            return false
-        }
-        working = true; ui.enable(add, false); render()
-        ui.setStatus(deviceStatus, "Saving earphones to the band…")
-        try {
-            Execution.worker.execute {
-                val result = runCatching { MusicTransfer.saveAddress(act.applicationContext, addr) }
-                act.runOnUiThread {
-                    if (act.isDestroyed || act.isFinishing) return@runOnUiThread
-                    working = false; ui.enable(add, true); render()
-                    result.onSuccess { ui.setStatus(deviceStatus, "Earphones saved on the band.") }
-                        .onFailure { ui.setStatus(deviceStatus, "Saved on phone, but not confirmed on band: ${it.message ?: "connection failed"}. Select again to retry.", true) }
-                }
-            }
-            preferences.edit().putString("headphone_address", addr).putString("headphone_name", name ?: "").apply()
-            if (::address.isInitialized) address.setText(addr)
-            renderSelected()
-        } catch (_: java.util.concurrent.RejectedExecutionException) {
-            working = false; ui.enable(add, true); render()
-            ui.setStatus(deviceStatus, "Another task is running. Select the earphones again when it finishes.", true)
-            return false
-        }
-        return true
-    }
-
-    private fun renderSelected() {
-        val saved = preferences.getString("headphone_address", "")
-        val label = PairedDevices.selectedLabel(saved, preferences.getString("headphone_name", ""))
-        selectedText.text = if (PairedDevices.normalize(saved ?: "") == null) label else "Selected: $label"
-    }
-
-    private fun adapter(): BluetoothAdapter? = (act.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
-
-    private fun has(permission: String) = Build.VERSION.SDK_INT < 31 || act.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-
-    /** Android 12+: BLUETOOTH_CONNECT for names and paired devices, BLUETOOTH_SCAN to discover. Before 12: location for discovery. */
-    private fun ensurePermissions(scan: Boolean): Boolean {
-        val needed = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= 31) {
-            if (!has(Manifest.permission.BLUETOOTH_CONNECT)) needed += Manifest.permission.BLUETOOTH_CONNECT
-            if (scan && !has(Manifest.permission.BLUETOOTH_SCAN)) needed += Manifest.permission.BLUETOOTH_SCAN
-        } else if (scan && act.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            needed += Manifest.permission.ACCESS_FINE_LOCATION
-        }
-        if (needed.isEmpty()) return true
-        pendingScan = scan
-        act.requestPermissions(needed.toTypedArray(), BT_PERMISSION)
-        ui.setStatus(deviceStatus, "Allow nearby devices when asked, then the list appears.")
-        return false
-    }
-
-    fun onPermissionResult(requestCode: Int) {
-        if (requestCode != BT_PERMISSION) return
-        val scan = pendingScan
-        if (ensureGranted(scan)) { if (scan) scanNearby() else showPaired() }
-        else ui.setStatus(deviceStatus, "Bluetooth permission was refused. Allow Nearby devices for this app in the phone's app settings, or use Enter address.", true)
-    }
-
-    private fun ensureGranted(scan: Boolean): Boolean =
-        if (Build.VERSION.SDK_INT >= 31) has(Manifest.permission.BLUETOOTH_CONNECT) && (!scan || has(Manifest.permission.BLUETOOTH_SCAN))
-        else !scan || act.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-
-    private fun readyAdapter(scan: Boolean): BluetoothAdapter? {
-        val a = adapter()
-        if (a == null) { ui.setStatus(deviceStatus, "This phone has no Bluetooth. Use Enter address.", true); return null }
-        if (!ensurePermissions(scan)) return null
-        if (!a.isEnabled) { ui.setStatus(deviceStatus, "Bluetooth is off. Turn it on, then try again.", true); return null }
-        return a
-    }
-
-    private fun toBt(d: BluetoothDevice, name: String? = null, cls: Int? = null): BtDevice =
-        BtDevice(name ?: runCatching { d.name }.getOrNull(), d.address, cls ?: runCatching { d.bluetoothClass?.deviceClass }.getOrNull())
-
-    private fun showPaired() {
-        stopScan()
-        val a = readyAdapter(false) ?: return
-        val bonded = try { a.bondedDevices.map { toBt(it) } } catch (e: SecurityException) {
-            ui.setStatus(deviceStatus, "Bluetooth permission is missing. Allow Nearby devices for this app, or use Enter address.", true); return
-        }
-        found = bonded.toMutableList(); listMode = 1
-        renderDevices()
-    }
-
-    private fun scanNearby() {
-        if (scanning) { stopScan(); renderDevices(); return }
-        val a = readyAdapter(true) ?: return
-        found = mutableListOf(); listMode = 2
-        val r = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) {
-                when (i.action) {
-                    BluetoothDevice.ACTION_FOUND -> {
-                        @Suppress("DEPRECATION") val d = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) else i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
-                        @Suppress("DEPRECATION") val cls = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(BluetoothDevice.EXTRA_CLASS, BluetoothClass::class.java) else i.getParcelableExtra<BluetoothClass>(BluetoothDevice.EXTRA_CLASS)
-                        if (d != null) {
-                            val item = toBt(d, i.getStringExtra(BluetoothDevice.EXTRA_NAME), cls?.deviceClass)
-                            found.removeAll { it.address.equals(item.address, true) }
-                            found.add(item); renderDevices()
-                        }
-                    }
-                    BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> { stopScan(); renderDevices() }
-                }
-            }
-        }
-        val filter = IntentFilter().apply { addAction(BluetoothDevice.ACTION_FOUND); addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED) }
-        try {
-            if (Build.VERSION.SDK_INT >= 33) act.registerReceiver(r, filter, Context.RECEIVER_EXPORTED) else act.registerReceiver(r, filter)
-            receiver = r
-            if (!a.startDiscovery()) { stopScan(); ui.setStatus(deviceStatus, "Could not start the scan. Try again.", true); return }
-        } catch (e: SecurityException) {
-            stopScan(); ui.setStatus(deviceStatus, "Bluetooth permission is missing. Allow Nearby devices for this app, or use Enter address.", true); return
-        }
-        scanning = true; scanButton.text = "Stop scanning"
-        renderDevices()
-    }
-
-    /** Ends discovery and the receiver; also called from the Activity's onStop. */
-    fun stop() { stopScan(); preview.stop(); if (::results.isInitialized) render() }
-
-    private fun stopScan() {
-        receiver?.let { runCatching { act.unregisterReceiver(it) } }; receiver = null
-        if (scanning) runCatching { adapter()?.cancelDiscovery() }
-        scanning = false
-        if (::scanButton.isInitialized) scanButton.text = "Scan for new devices"
-    }
-
-    private fun renderDevices() {
-        deviceList.removeAllViews()
-        if (listMode == 0) return
-        val rows = PairedDevices.rows(found, showAll, preferences.getString("headphone_address", ""))
-        val title = if (listMode == 1) "Paired devices" else if (scanning) "Searching nearby… (put the earphones in pairing mode)" else "Nearby devices"
-        ui.setStatus(deviceStatus, title)
-        if (rows.isEmpty()) deviceList.addView(ui.muted(
-            if (listMode == 1) "No paired headphones found. Pair them in Bluetooth settings, or show all paired devices." else if (scanning) "Nothing found yet…" else "No nearby headphones found. Check that they are in pairing mode."))
-        rows.forEach { row ->
-            val label = row.title + if (row.selected) "  ✓" else ""
-            deviceList.addView(ui.secondary(label) {
-                if (!working) { stopScan(); listMode = 0; renderDevices() }
-                chooseDevice(row.address, row.title)
-            })
-        }
-        deviceList.addView(ui.secondary(if (showAll) "Show headphones only" else "Show all devices") { showAll = !showAll; renderDevices() })
-        if (listMode == 2 && !scanning) deviceList.addView(ui.muted("Found it but cannot connect? Pair it first in Bluetooth settings, then choose it from the paired devices."))
-    }
+    /** Ends the preview; also called from the Activity's onStop. */
+    fun stop() { preview.stop(); if (::results.isInitialized) render() }
 
     private fun confirmQueue(tracks: List<MusicTrack>) {
         if (working) return
-        val value = PairedDevices.normalize(preferences.getString("headphone_address", "") ?: "")
-        if (value == null) { ui.toast("Choose your earphones before sending.", true); return }
         if (Build.VERSION.SDK_INT >= 31 && act.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             act.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2); ui.toast("Allow Nearby devices, then send again."); return
         }
-        AlertDialog.Builder(act).setTitle(if (tracks.size == 1) "Send 1 song?" else "Send ${tracks.size} songs?")
-            .setMessage("The band is checked first: songs it already holds are skipped, and nothing is sent if the rest does not fit. Songs are sent one after another. A failure stops the queue; unsent songs stay selected.")
-            .setNegativeButton("Cancel", null).setPositiveButton("Send") { _, _ ->
+        /** [resend]: songs the band already holds are removed from it and sent again, instead of skipped. */
+        val go: (Boolean) -> Unit = { resend ->
                 stopQueue.set(false); sendingQueue = true; preview.stop()
                 setQueueControlsEnabled(false)
                 runWork("Sending…", afterBand = true, onFinish = {
@@ -1115,10 +967,50 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                     var unverified = 0                       // songs written in the open session whose band check has not come back
                     val verified = HashSet<String>()         // track ids the band confirmed
                     var planned = emptyList<MusicTrack>()   // the last pass's songs to send (duplicates already left out and counted)
-                    /** One planning and transfer pass over [pending] against [band] (slot i at index i). */
-                    fun attempt(band: List<MusicBand.Slot>, pending: List<MusicTrack>): String {
+                    /** The band's free bytes from its own storage reading (it can be a few minutes old). */
+                    fun freeBytes(): Long = BandLink.use(ctx, timeoutMs = 60_000L, who = "Music space") { files ->
+                        val space = BandSpace.parse(files.read(BandSpace.PATH, BandSpace.MAX))
+                        if (space != null) BandStorageStore.saveSpace(ctx, space, System.currentTimeMillis())
+                        when (space?.part) { 0 -> space.nand?.free; 1 -> space.user?.free; else -> null }
+                    } ?: run { log("send: no valid storage reading on the band"); throw MusicMessages.UserError(MusicMessages.NO_STORAGE_READING) }
+                    /** One planning and transfer pass over [pending] against [listed] (slot i at index i); [fresh]: [listed] is the band's own scan for this command. */
+                    fun attempt(listed: List<MusicBand.Slot>, pending: List<MusicTrack>, fresh: Boolean): String {
+                        var band = listed
+                        planned = pending      // a retry after a check below throws plans these again
                         val keys = pending.associateWith { MusicDuplicates.key(filePrefix(it.file), it.file.length()) }
-                        val split = MusicDuplicates.split(pending, { keys.getValue(it) }, band)
+                        var split = MusicDuplicates.split(pending, { keys.getValue(it) }, band)
+                        if (split.onBand.isNotEmpty() && resend) {
+                            // The user chose to replace what the band holds: clear those slots (playlist references first), then plan as for new songs.
+                            if (stopQueue.get()) throw java.util.concurrent.CancellationException()
+                            // Space before anything is cleared: the reading cannot include what the clear frees, so those songs' sizes count as free.
+                            val freed = split.onBand.distinctBy { it.second }.sumOf { (_, slot) -> band.firstOrNull { it.slot == slot }?.fileBytes ?: 0L }
+                            val need = pending.filter { it in split.send || split.onBand.any { (t, _) -> t == it } }.sumOf { it.file.length() } + MusicTransfer.RESERVE_BYTES
+                            if (freeBytes() + freed < need) { log("send again: not enough space even with the cleared songs"); throw MusicMessages.UserError(MusicMessages.NO_SPACE) }
+                            wrote = true; bandStale = true; saveBand()
+                            BandLink.use(ctx, timeoutMs = (split.onBand.size * 60_000L).coerceIn(60_000L, 30 * 60_000L), who = "Replace band songs") { files ->
+                                for ((t, slot) in split.onBand.distinctBy { it.second }) {
+                                    val before = band.firstOrNull { it.slot == slot }
+                                    invalidateSlot(files, slot)
+                                    MusicBand.clear(files, slot) { current -> if (!MusicBand.stillListed(before, current)) throw MusicBand.ListingChanged("Song in slot ${slot + 1} changed.") }
+                                    log("send: '${t.title}' cleared from slot ${slot + 1} to be sent again")
+                                    band = MusicBand.withSlotAt(band, MusicBand.clearedSlot(slot)); bandSlots = band; saveBand()
+                                }
+                            }
+                            split = MusicDuplicates.split(pending, { keys.getValue(it) }, band)
+                        } else if (split.onBand.isNotEmpty() && !fresh) {
+                            // A cached listing says the band holds these songs: read each header from the band before skipping it, so a band that was
+                            // reset, replaced or changed elsewhere is not taken for done. A mismatch reads the band's scan once (ListingChanged).
+                            BandLink.use(ctx, timeoutMs = (split.onBand.size * 30_000L).coerceIn(60_000L, 30 * 60_000L), who = "Check band songs") { files ->
+                                for ((t, slot) in split.onBand) {
+                                    val k = keys.getValue(t)
+                                    val got = files.readPrefix(MusicTransfer.path(slot), 4096)
+                                    val fp = got?.takeIf { it.first.isNotEmpty() }?.let { MusicPlaylists.fingerprint(slot, it.first) }
+                                    val ok = got != null && fp != null && MusicBand.parse(slot, got.first, got.second).state == MusicBand.State.TRACK &&
+                                        got.second == k.bytes && fp.hash1 == k.hash1 && fp.hash2 == k.hash2
+                                    if (!ok) throw MusicBand.ListingChanged("Song in slot ${slot + 1} is not on the band as listed.")
+                                }
+                            }
+                        }
                         skipped += split.onBand.size + split.repeated.size
                         split.onBand.forEach { (t, slot) -> log("send: '${t.title}' is already on the band in slot ${slot + 1}; skipped") }
                         split.repeated.forEach { t -> log("send: '${t.title}' is in the queue more than once; sent once") }
@@ -1133,14 +1025,10 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                         log("send plan: slots ${plan.slots.map { it + 1 }}, exact markers ${plan.exact.map { it + 1 }}")
                         if (stopQueue.get()) throw java.util.concurrent.CancellationException()
                         // 2. Space, from the band's own storage reading (it can be a few minutes old).
-                        val free = BandLink.use(ctx, timeoutMs = 60_000L, who = "Music space") { files ->
-                            val space = BandSpace.parse(files.read(BandSpace.PATH, BandSpace.MAX))
-                            if (space != null) BandStorageStore.saveSpace(ctx, space, System.currentTimeMillis())
-                            when (space?.part) { 0 -> space.nand?.free; 1 -> space.user?.free; else -> null }
-                        } ?: run { log("send: no valid storage reading on the band"); throw MusicMessages.UserError(MusicMessages.NO_STORAGE_READING) }
+                        val free = freeBytes()
                         if (stopQueue.get()) throw java.util.concurrent.CancellationException()
                         val totalBytes = queue.sumOf { it.file.length() }
-                        val required = totalBytes + MusicTransfer.RESERVE_BYTES + MusicTransfer.ADDRESS_BYTES
+                        val required = totalBytes + MusicTransfer.RESERVE_BYTES
                         if (free < required) { log("send: $free B free, $required B required including reserve"); throw MusicMessages.UserError(MusicMessages.NO_SPACE) }
                         if (totalBytes <= 0L) throw MusicMessages.UserError("The selected music files are empty.")
                         // 3. The transfer. The listing stays marked changed while songs are being written; each written song is patched into it from the
@@ -1173,7 +1061,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                                 val base = (completedBytes * 100 / totalBytes).toInt()
                                 // Reads the destination again first (cleared marker or no file; the exact marker for a planned one) and throws
                                 // MusicBand.ListingChanged before writing anything to it when the listing was wrong.
-                                MusicTransfer.sendInSession(files, track.file, dest, value, before = { session -> invalidateSlot(session, dest, base, base) }, syncAddress = i == 0, requireTombstone = dest in plan.exact, hash = batch) { percent ->
+                                MusicTransfer.sendInSession(files, track.file, dest, before = { session -> invalidateSlot(session, dest, base, base) }, requireTombstone = dest in plan.exact, hash = batch) { percent ->
                                     BandLink.reportProgress(MusicTransfer.queuePercent(completedBytes, track.file.length(), totalBytes, percent))
                                     act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing && !stopQueue.get()) ui.setStatus(status, "Sending ${i + 1} of ${queue.size}… $percent%") }
                                 }
@@ -1195,7 +1083,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                         // 1. The listing: the confirmed one (no band read; the transfer re-reads every destination), else the band's fresh scan.
                         val (band, fresh) = listing { stopQueue.get() }
                         try {
-                            attempt(band, tracks)
+                            attempt(band, tracks, fresh)
                         } catch (e: MusicBand.ListingChanged) {
                             // A destination was not as the cached listing said (nothing written to it, every earlier song verified): read the band's
                             // scan once and plan the rest again. A scan read for this command, or a song still waiting for its check, stops instead.
@@ -1206,7 +1094,7 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                             bandStale = true; saveBand(); noteDesync(e)
                             wrote = false      // the scan holds everything written so far
                             val again = MusicIndex.toSlots(refreshFromIndex { stopQueue.get() })
-                            attempt(again, planned.filterNot { it.id in verified })
+                            attempt(again, planned.filterNot { it.id in verified }, true)
                         }
                     } catch (e: java.util.concurrent.CancellationException) {
                         log("send stopped before any write")
@@ -1217,10 +1105,14 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                         if (done > 0) runCatching { MusicTransfer.requestRefresh(ctx) }
                         // A destination found changed with every written song verified leaves an exact list apart from that slot, which is now
                         // flagged (the next command reads the band's scan); anything else may have changed slots: show the band's list again.
+                        if (e is MusicPlaylists.Unreadable) act.runOnUiThread { askPlaylistsUnreadable(e, null) }
                         failedChange(MusicMessages.sendResult(done, queued, skipped, false, e), wrote && e !is LinkException && !(e is MusicBand.ListingChanged && unverified == 0))
                     }
                 }
-            }.show()
+        }
+        AppDialog.Builder(act).setTitle(if (tracks.size == 1) "Send 1 song?" else "Send ${tracks.size} songs?")
+            .setMessage("The band is checked first: songs it already holds are skipped, and nothing is sent if the rest does not fit. Songs are sent one after another. A failure stops the queue; unsent songs stay selected.\n\nSend again removes the copies the band holds, with their playlist entries, and sends them anew; use it when a song on the band plays wrongly.")
+            .setNegativeButton("Cancel", null).setNeutralButton("Send again") { _, _ -> go(true) }.setPositiveButton("Send") { _, _ -> go(false) }.show()
     }
 
     /** The first bytes of a song file as the band's listing reads them (the header and the playlist fingerprint's span). */
@@ -1277,7 +1169,12 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                             is String -> ui.toast(r)
                             else -> {}
                         }
-                    }.onFailure { noteDesync(it); ui.toast(MusicMessages.failure(it), true) }
+                    }.onFailure {
+                        noteDesync(it)
+                        if (it is MusicPlaylists.Unreadable) askPlaylistsUnreadable(it) { runWork(message, afterBand, onSuccess, onFinish, work) }
+                        else if (it is MusicMessages.UserError && it.message in MusicMessages.BAND_APP_HINTS) askBandAppNeeded(it) { runWork(message, afterBand, onSuccess, onFinish, work) }
+                        else ui.toast(MusicMessages.failure(it), true)
+                    }
                     render(); if (afterBand) renderBand()
                     if (result.isSuccess) onSuccess?.invoke()
                 }

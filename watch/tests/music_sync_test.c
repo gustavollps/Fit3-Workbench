@@ -25,6 +25,20 @@ static void test_discovery(void) {
     assert(e.count==MP_SLOTS && e.slots[254]==254);
     assert(md_sum(&e)!=md_sum(&d));
     assert(ep_library_idle(1,1,0) && !ep_library_idle(0,1,0) && !ep_library_idle(1,0,0) && !ep_library_idle(1,1,1));
+    assert(ep_bt_switch_state(0,0,0,0,20000)==0);
+    assert(ep_bt_switch_state(0,0,1,100,20000)==0);
+    assert(ep_bt_switch_state(1,0,0,200,20000)==0);
+    assert(ep_bt_switch_state(1,0,1,300,20000)==1);
+    assert(ep_bt_switch_state(1,1,1,300,20000)==2);
+    assert(ep_bt_switch_state(0,0,1,20001,20000)==2);
+    assert(ep_discovery_idle(1,1,0,0,0,0,4,4));
+    assert(!ep_discovery_idle(1,1,1,0,0,0,4,4));
+    assert(!ep_discovery_idle(1,1,0,1,0,0,4,4));
+    assert(!ep_discovery_idle(1,1,0,0,1,0,4,4));
+    assert(!ep_discovery_idle(1,1,0,0,0,1,4,4));
+    assert(!ep_discovery_idle(1,1,0,0,0,0,4,5));
+    assert(!ep_discovery_idle(0,1,0,0,0,0,4,4));
+    assert(!ep_discovery_idle(1,0,0,0,0,0,4,4));
     { uint8_t token[MRF_BYTES]={ 'M','R','F','1',1,2,3,4,5,6,7,8 };
       assert(mrf_valid(token,sizeof token)); assert(!mrf_valid(token,sizeof token-1)); token[0]='X'; assert(!mrf_valid(token,sizeof token)); }
     assert(!mrf_due(9,0)); assert(mrf_due(MRF_POLL_MS,0));

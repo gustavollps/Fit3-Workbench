@@ -3,6 +3,10 @@
   {
    "sha256": "7ccfa4ddb0e0b1bf22d184530b3db58b1c55545db44c734ef6a5da7b5a6e41a7",
    "version": "1.0"
+  },
+  {
+   "sha256": "35fbe188a27ea95cf1062cb7c8dc04e47942ff7817bdfc80f0624649669986f3",
+   "version": "1.1"
   }
  ],
  "Counter": [
@@ -269,6 +273,10 @@
   {
    "sha256": "9a14aadc00c7d7ad81811981cd279de6c2326d560efb7451d2781d3a6e781383",
    "version": "1.42"
+  },
+  {
+   "sha256": "27e37f3d4874f96d9e9cbfeb879539db1c1f84a0ebb005ecc6b4e456d2effc93",
+   "version": "1.43"
   }
  ],
  "Map probe": [
@@ -407,6 +415,14 @@
   {
    "sha256": "980a0aa536924d31c3b82646501f3693d765c17190307fe67a6564871ea962fd",
    "version": "1.24"
+  },
+  {
+   "sha256": "d05bd5809d5d51893752da16088a8228416a4c995feb14d41969983d88962cbc",
+   "version": "1.25"
+  },
+  {
+   "sha256": "c5f80c1b19067703e14f10422cf509eb3bdcf39c51733a67e081cd3b405726c4",
+   "version": "1.26"
   }
  ],
  "Notice dump": [
@@ -471,6 +487,10 @@
   {
    "sha256": "efc3589df781dce4cb50562465d911551619177be785bf100e692d2020a55854",
    "version": "1.8"
+  },
+  {
+   "sha256": "0c96341bbb881c59bcce35e0218c691085e77db92105e75d51a84888988c7960",
+   "version": "1.9"
   }
  ],
  "Sensor probe": [
@@ -521,6 +541,10 @@
   {
    "sha256": "512c123f39c2d402574058c4afd4075ad53765c3885f9edd9a9800d9e77a2e60",
    "version": "1.3"
+  },
+  {
+   "sha256": "188de8b900c5b12d1b8fe9113e8ef40e8921008cf30f9fdfe61d5a1b05e148bb",
+   "version": "1.4"
   }
  ],
  "Space probe": [
@@ -619,6 +643,10 @@
   {
    "sha256": "957105998df6ceaf585ea1d50b3189c94343565d38901602a3cfba267d86698a",
    "version": "1.10"
+  },
+  {
+   "sha256": "07055c2b81e251103f205eaf83315c5f70c8672cdb1931d8c8573c568f4a4053",
+   "version": "1.11"
   }
  ]
 }

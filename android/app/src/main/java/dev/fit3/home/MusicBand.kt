@@ -48,6 +48,19 @@ object MusicBand {
         return 4 + sub * ch / 2 + (bits + 7) / 8
     }
 
+    /** Duration in ms from the first 12 header bytes of a stored track (version byte 4, SBC byte 1 at 5, frames at 8..11); 0 when unreadable. */
+    fun durationOfHeader(h: ByteArray): Long {
+        if (h.size < 12) return 0
+        val codec = if (h[4].toInt() == MusicFormat.VERSION_OPUS) MusicCodec.OPUS_96 else MusicCodec.SBC
+        return durationMs(codec, u32(h, 8), h[5].toInt() and 255)
+    }
+
+    /** The codec text of a band row: blank while an Opus rate is only a guess (size unknown, see [stillListed]). */
+    fun codecLabel(slot: Slot): String {
+        val t = slot.track ?: return ""
+        return if (t.codec.isOpus && slot.fileBytes <= 0L && !t.complete) "" else t.codec.label
+    }
+
     /** `sbf_duration_ms`: v1 = frames x samples per frame / sample rate, v2 Opus = packets x 20 ms. */
     fun durationMs(codec: MusicCodec, frames: Long, b1: Int): Long {
         if (codec.isOpus) return frames * 20
@@ -57,6 +70,9 @@ object MusicBand {
     }
 
     /** "3:07" or "1:02:03". */
+    /** Short total length: "3h35min", "48min". */
+    fun shortTotal(ms: Long): String { val m = ms / 60000; return if (m >= 60) "%dh%02dmin".format(m / 60, m % 60) else "${m}min" }
+
     fun clock(ms: Long): String {
         val s = ms / 1000
         return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)

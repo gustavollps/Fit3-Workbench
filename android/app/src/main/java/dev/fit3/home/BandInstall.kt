@@ -44,11 +44,14 @@ object BandInstall {
         return Slot(runCatching { F3x.parse(data).name }.getOrNull(), data.size, sha256(data))
     }
 
-    fun list(files: BandFiles, pause: (Long) -> Unit = { Thread.sleep(it) }, onSlot: (done: Int) -> Unit = {}): List<Slot?> =
-        (0 until SLOTS).map { n ->
+    fun list(files: BandFiles, pause: (Long) -> Unit = { Thread.sleep(it) }, onSlot: (done: Int) -> Unit = {}): List<Slot?> {
+        fun scan(report: Boolean) = (0 until SLOTS).map { n ->
             // A missing file's reply is followed by a quiet wait of at least 300 ms inside [BandFiles.read] (drainQuiet), which is longer than this pause, so none is added.
-            readSlot(files, n).also { if (it != null) pause(250); onSlot(n + 1) }
+            readSlot(files, n).also { if (it != null) pause(250); if (report) onSlot(n + 1) }
         }
+        // A null is the band's generic open error, so a failed link reads as 16 empty slots. A table with no file at all is scanned once more after a pause.
+        return scan(true).takeIf { t -> t.any { it != null } } ?: run { pause(BandFiles.RETRY_PAUSE_MS); scan(false) }
+    }
 
     fun describe(table: List<Slot?>): String = table.withIndex().joinToString("\n") { (n, s) ->
         "slot %2d  %s".format(n, when { s == null -> "-"; s.name == null -> "free (not an app)"; else -> "${s.name} (${s.size} bytes)" })

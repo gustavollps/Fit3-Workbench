@@ -43,6 +43,10 @@ test:
 	../build/watch/mapdraw_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/btprobe_test tests/btprobe_test.c
 	../build/watch/btprobe_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/music_bt_name_test tests/music_bt_name_test.c
+	../build/watch/music_bt_name_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/music_bt_records_test tests/music_bt_records_test.c
+	../build/watch/music_bt_records_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/btaudio_test tests/btaudio_test.c
 	../build/watch/btaudio_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/equalizer_test tests/equalizer_test.c -lm
@@ -88,6 +92,12 @@ test:
 	../build/watch/photofile_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/photojpeg_test tests/photojpeg_test.c
 	cd .. && build/watch/photojpeg_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/tapzoom_test tests/tapzoom_test.c
+	../build/watch/tapzoom_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/wacache_test tests/wacache_test.c
+	../build/watch/wacache_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/photocfg_test tests/photocfg_test.c
+	../build/watch/photocfg_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/camremote_test tests/camremote_test.c
 	../build/watch/camremote_test
 	python3 -I tests/emu_heap_test.py

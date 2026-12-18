@@ -14,11 +14,17 @@ import java.nio.ByteOrder
 import java.util.UUID
 
 /** A track is stored privately on the phone in the exact format sent to the band. */
-data class MusicTrack(val id: String, val title: String, val artist: String, val file: File, val bytes: Long, val codec: MusicCodec = MusicCodec.SBC)
+data class MusicTrack(val id: String, val title: String, val artist: String, val file: File, val bytes: Long, val codec: MusicCodec = MusicCodec.SBC, val durationMs: Long = 0)
 
-/** What an imported track is converted to: Opus 128, 96 or 64 kbit/s (file v2, 48 kHz, 96 is the default) or SBC (file v1, 44.1 kHz pass-through on the band). */
-enum class MusicCodec(val label: String, val opusBitrate: Int = 0) {
-    OPUS_128("Opus 128 kbps", 128_000), OPUS_96("Opus 96 kbps", 96_000), OPUS_64("Opus 64 kbps", 64_000), SBC("SBC 44.1 kHz");
+/**
+ * What an imported track is converted to: Opus 128, 96, 64 or 48 kbit/s (file v2, 48 kHz, 96 is the default) or SBC (file v1, 44.1 kHz pass-through on the band).
+ * [label] is the plain name used in track rows; [tier] and [pickerLabel] are the friendly name and the choice list text.
+ */
+enum class MusicCodec(val label: String, val opusBitrate: Int = 0, val tier: String = "") {
+    OPUS_128("Opus 128 kbps", 128_000, "Excellent"), OPUS_96("Opus 96 kbps", 96_000, "Good"), OPUS_64("Opus 64 kbps", 64_000, "Balanced"),
+    OPUS_48("Opus 48 kbps", 48_000, "Podcast"), SBC("SBC 44.1 kHz");
+    /** The choice list text: friendly name, rate and the estimated playtime of a nearly empty band ("Podcast · 48 kbps · ~4h30"); SBC says when to use it. */
+    val pickerLabel: String get() = if (isOpus) "$tier · ${opusBitrate / 1000} kbps · ~${MusicPlaytime.text(MusicPlaytime.seconds(opusBitrate))}" else "$label · if Opus stutters"
     val isOpus get() = opusBitrate > 0
     companion object {
         /**
@@ -35,8 +41,23 @@ enum class MusicCodec(val label: String, val opusBitrate: Int = 0) {
         fun opusByRate(frames: Long, fileBytes: Long): MusicCodec {
             if (frames <= 0 || fileBytes <= MusicFormat.HEADER) return OPUS_96
             val bps = (fileBytes - MusicFormat.HEADER) * 8L * 50L / frames      // 50 packets per second
-            return listOf(OPUS_128, OPUS_96, OPUS_64).minByOrNull { kotlin.math.abs(it.opusBitrate - bps) }!!
+            return listOf(OPUS_128, OPUS_96, OPUS_64, OPUS_48).minByOrNull { kotlin.math.abs(it.opusBitrate - bps) }!!
         }
+    }
+}
+
+/**
+ * Playtime estimate for the codec picker only. [ESTIMATE_BYTES] is a rough figure for the room a band offers; it is never shown and is not the band's
+ * free-space reading, which the transfer checks use. Each 20 ms packet also costs [PACKET_OVERHEAD_BPS] for its length prefix.
+ */
+object MusicPlaytime {
+    const val ESTIMATE_BYTES = 100_000_000L
+    const val PACKET_OVERHEAD_BPS = 800                        // u16 length per packet, 50 packets per second
+    fun seconds(opusBitrate: Int): Long = ESTIMATE_BYTES * 8L / (opusBitrate + PACKET_OVERHEAD_BPS)
+    /** "4h30" or "50min": rounded to 10 minutes. */
+    fun text(seconds: Long): String {
+        val minutes = (seconds + 300L) / 600L * 10L
+        return if (minutes < 60) "${minutes}min" else "${minutes / 60}h${"%02d".format(minutes % 60)}"
     }
 }
 
@@ -49,7 +70,7 @@ class MusicLibrary(private val context: Context) {
             val audio = File(directory, "$id.f3sb")
             require(audio.isFile && audio.length() in 81..MAX_BYTES)
             val head = ByteArray(12).also { b -> audio.inputStream().use { it.read(b) } }
-            MusicTrack(id, json.getString("title"), json.getString("artist"), audio, audio.length(), MusicCodec.of(head, audio.length()))
+            MusicTrack(id, json.getString("title"), json.getString("artist"), audio, audio.length(), MusicCodec.of(head, audio.length()), MusicBand.durationOfHeader(head))
         }.getOrNull()
     }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, MusicTrack::artist).thenBy(String.CASE_INSENSITIVE_ORDER, MusicTrack::title))
 
@@ -75,7 +96,7 @@ class MusicLibrary(private val context: Context) {
             if (codec.isOpus) convertMp3ToOpus(context, uri, tmp, title, artist, codec.opusBitrate, progress) else convertMp3(context, uri, tmp, title, artist, progress)
             check(tmp.renameTo(audio)) { "Could not save the converted track" }
             meta.writeText(JSONObject().put("title", title).put("artist", artist).toString())
-            return MusicTrack(id, title, artist, audio, audio.length(), codec)
+            return MusicTrack(id, title, artist, audio, audio.length(), codec, runCatching { MusicBand.durationOfHeader(audio.inputStream().use { i -> ByteArray(12).also { i.read(it) } }) }.getOrDefault(0))
         } catch (e: Throwable) { tmp.delete(); audio.delete(); meta.delete(); throw e }
     }
 

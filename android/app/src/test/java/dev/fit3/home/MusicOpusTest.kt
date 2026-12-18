@@ -139,12 +139,24 @@ class MusicOpusTest {
         assertEquals(MusicCodec.SBC, MusicCodec.of(musicHeader(1, 83, "a", "b")))
     }
 
+    @Test fun pickerLabelsNameTheTierAndEstimateTheTime() {
+        assertEquals("Podcast · 48 kbps · ~4h30", MusicCodec.OPUS_48.pickerLabel)
+        assertEquals("Balanced · 64 kbps · ~3h30", MusicCodec.OPUS_64.pickerLabel)
+        assertEquals("Good · 96 kbps · ~2h20", MusicCodec.OPUS_96.pickerLabel)
+        assertEquals("Excellent · 128 kbps · ~1h40", MusicCodec.OPUS_128.pickerLabel)
+        assertEquals("SBC 44.1 kHz · if Opus stutters", MusicCodec.SBC.pickerLabel)
+        assertEquals("Opus 48 kbps", MusicCodec.OPUS_48.label)          // rows keep the plain label
+        assertEquals("50min", MusicPlaytime.text(3000)); assertEquals("1h00", MusicPlaytime.text(3600)); assertEquals("2h10", MusicPlaytime.text(7800))
+    }
+
     @Test fun opusBitrateIsInferredFromAverageRate() {
         // 1,000 packets = 20 s: 96 kbit/s is 240,000 payload bytes, 64 kbit/s is 160,000.
         assertEquals(MusicCodec.OPUS_96, MusicCodec.opusByRate(1000, 80 + 240_000))
         assertEquals(MusicCodec.OPUS_64, MusicCodec.opusByRate(1000, 80 + 160_000))
         assertEquals(MusicCodec.OPUS_128, MusicCodec.opusByRate(1000, 80 + 320_000))
         assertEquals(MusicCodec.OPUS_96, MusicCodec.opusByRate(0, 80 + 160_000))
+        assertEquals(MusicCodec.OPUS_48, MusicCodec.opusByRate(1000, 80 + 120_000))
+        assertEquals(48_000, MusicCodec.OPUS_48.opusBitrate)
         val h = opusMusicHeader(1000, 250, "a", "b")
         assertEquals(MusicCodec.OPUS_64, MusicCodec.of(h, 80 + 160_000))
         assertEquals(MusicCodec.OPUS_96, MusicCodec.of(h, 80 + 240_000))

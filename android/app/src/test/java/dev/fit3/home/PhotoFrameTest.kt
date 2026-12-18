@@ -109,6 +109,7 @@ class PhotoFrameTest {
         val messageTime = 1_797_135_662_000L
         val wa = PhotoFrame.whatsAppStatus(9, PhotoFrame.Code.NO_PHOTO, 4, 6, messageTime)
         assertEquals("/user/waphotost.bin", PhotoFrame.WHATSAPP_STATUS_PATH)
+        assertEquals("/user/waphoto.bin", PhotoFrame.WHATSAPP_PHOTO_PATH)
         assertEquals(16, wa.size)
         assertArrayEquals(PhotoFrame.status(9, PhotoFrame.Code.NO_PHOTO, 4, 6), wa.copyOfRange(0, 8))
         assertEquals(messageTime, ByteBuffer.wrap(wa).order(ByteOrder.LITTLE_ENDIAN).getLong(8))

@@ -31,7 +31,7 @@ class Capture(Harness):
         key, seq, pkg, title, timestamp = n
         self.e.write(rec, bytes([0x20, 1])); self.e.w32(rec + 0x118, key); self.e.w32(rec + 0x124, seq)
         self.e.write(rec + 0x1b0, struct.pack("<Q", timestamp))
-        for off, value in ((0x1b8, title), (0x524, pkg)):
+        for off, value in ((0x1b8, title), (0x25a, "\U0001F4F7 Photo"), (0x524, pkg)):   # the camera emoji: the list keeps picture messages only
             self.e.write(rec + off, value.encode() + b"\0")
     def fetch_notice(self, em):
         group = [n for n in self.notices if n[0] == em.arg(2)]

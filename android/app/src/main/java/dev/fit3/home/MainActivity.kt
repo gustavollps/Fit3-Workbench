@@ -2,7 +2,6 @@ package dev.fit3.home
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -329,7 +328,6 @@ class MainActivity : Activity() {
     override fun onStop() { BandLink.listeners.remove(linkListener); MusicImportJob.listeners.remove(linkListener); BandPrepare.listeners.remove(linkListener); BandUiJobs.remove(linkJobListener); mapTab.stop(); musicTab.stop(); settings.stop(); window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); super.onStop() }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        musicTab.onPermissionResult(requestCode)
         if (requestCode == 31) todoLists.permissionResult(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {

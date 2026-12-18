@@ -20,6 +20,16 @@ class MusicBandTest {
         assertEquals(MusicBand.State.EMPTY, MusicBand.parse(3, MusicBand.TOMBSTONE, 8).state)
         assertTrue(MusicBand.isTombstone(MusicBand.TOMBSTONE)); assertFalse(MusicBand.isTombstone(ByteArray(8)))
     }
+    @Test fun headerDurationAndBandCodecLabel() {
+        assertEquals(180_000L, MusicBand.durationOfHeader(header(2, 9000)))
+        assertEquals(9_999L, MusicBand.durationOfHeader(header(1, 3445)))
+        assertEquals(0L, MusicBand.durationOfHeader(ByteArray(4)))
+        val known = MusicBand.parse(0, header(2, 9000), 80 + 9000L * 240)
+        assertEquals(MusicCodec.opusByRate(9000, 80 + 9000L * 240).label, MusicBand.codecLabel(known))
+        val guess = MusicBand.Slot(1, MusicBand.State.TRACK, MusicBand.Track("t", "a", MusicCodec.OPUS_96, 10, 200, false), 0)
+        assertEquals("", MusicBand.codecLabel(guess))
+        assertEquals("", MusicBand.codecLabel(MusicBand.Slot(2, MusicBand.State.EMPTY)))
+    }
     @Test fun opusDurationIs20msPerPacketAndNamesAreRead() {
         val s = MusicBand.parse(0, header(2, 9000, "Hello", "Adele"), 80 + 9000L * 240)
         assertEquals(MusicBand.State.TRACK, s.state)

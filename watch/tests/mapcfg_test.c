@@ -33,8 +33,8 @@ int main(void) {
     }
     {
         md_u8 ext[22] = {'M','C','F','1', 0,0,45,0, 0,0,75,0, 1,0}; md_u32 enabled=9, p=9, t=9, f=9;   /* mc_patch writes MC_BYTES */
-        CHECK(mc_alerts(ext, 8, &p, &t, &f) && p == 25 && t == 3 && f == 3);          /* shorter records: the defaults */
-        CHECK(mc_alerts(ext, 14, &p, &t, &f) && p == 25 && t == 3 && f == 3);
+        CHECK(mc_alerts(ext, 8, &p, &t, &f) && p == 25 && t == 5 && f == 3);          /* shorter records: the defaults */
+        CHECK(mc_alerts(ext, 14, &p, &t, &f) && p == 25 && t == 5 && f == 3);
         ext[14]=0; ext[16]=0; CHECK(!mc_alerts(ext, 20, &p, &t, &f));                  /* seconds 0 is out of range */
         ext[14]=0; ext[16]=10; ext[18]=2; CHECK(mc_alerts(ext, 20, &p, &t, &f) && p == 0 && t == 10 && f == 2);
         ext[14]=51; CHECK(!mc_alerts(ext, 20, &p, &t, &f) && p == 0);
@@ -47,7 +47,7 @@ int main(void) {
         CHECK(!mc_patch(ext,20,1,2));
         ext[14]=50; ext[16]=7; ext[18]=1; CHECK(mc_patch(ext,20,0,30)); CHECK(ext[4]==30 && ext[14]==50 && ext[16]==7 && ext[18]==1);
         { md_u8 old[22] = {'M','C','F','1', 0,0,45,0, 0,0,75,0, 1,0};                  /* an old record grows to 22 bytes with the defaults */
-          CHECK(mc_patch(old,14,0,30)); CHECK(old[4]==30 && old[14]==25 && old[16]==3 && old[18]==3 && old[19]==0 && old[20]==0 && old[21]==0); }
+          CHECK(mc_patch(old,14,0,30)); CHECK(old[4]==30 && old[14]==25 && old[16]==5 && old[18]==3 && old[19]==0 && old[20]==0 && old[21]==0); }
         CHECK(mc_music_route_only(ext, 20, &enabled) && enabled == 0);
     }
     {   /* the alert distance (22-byte record) */

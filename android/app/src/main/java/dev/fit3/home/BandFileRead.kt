@@ -10,7 +10,7 @@ object BandFileRead {
     const val INLINE_TEXT = 6000
     const val INLINE_HEX = 256
 
-    fun allowed(path: String) = path.length <= 120 && path.all { it.code in 0x21..0x7e } && BandFiles.readable(path) && ".." !in path
+    fun allowed(path: String) = path.length <= 120 && path.all { it.code in 0x21..0x7e } && (BandFiles.readable(path) || BandFiles.probeReadable(path)) && ".." !in path
 
     fun read(files: BandFiles, path: String, save: (String, ByteArray) -> Unit, progress: (Int, Int) -> Unit = { _, _ -> }): String {
         val data = files.read(path, LIMIT, progress) ?: throw BandFiles.BandException("no file $path on the band")

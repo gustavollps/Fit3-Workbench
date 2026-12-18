@@ -111,7 +111,7 @@ class TilesAndGpsTest {
         assertTrue(present.log.none { it == "300" })
 
         val corrupt = MockBand(mutableMapOf(BandInstall.TILES_CFG to ByteArray(13)))
-        assertThrows(BandInstall.InstallException::class.java) {
+        assertThrows(DamagedBandFile::class.java) {
             TilesModel.readOrInitialize(BandFiles(corrupt.input, corrupt.output) { }, companion)
         }
         assertArrayEquals(ByteArray(13), corrupt.files[BandInstall.TILES_CFG])

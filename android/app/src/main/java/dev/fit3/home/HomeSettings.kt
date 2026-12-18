@@ -1,7 +1,6 @@
 package dev.fit3.home
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -109,7 +108,7 @@ class HomeSettings(private val activity: Activity, private val ui: Ui, private v
                             if (added == null) ui.setStatus(message, "No scene slots available. Delete a duplicate first.", true)
                             else { refreshMappings(); ui.setStatus(message, "Added ${HomeLayoutModel.iconNames[icon]} ${added.number}.") }
                         } else {
-                            AlertDialog.Builder(activity).setTitle("Delete $title?")
+                            AppDialog.Builder(activity).setTitle("Delete $title?")
                                 .setMessage("This removes its scene assignment and any matching band button. Save the updated buttons to the band from the Home screen.")
                                 .setNegativeButton(activity.getString(R.string.cancel), null)
                                 .setPositiveButton("Delete") { _, _ ->
@@ -147,12 +146,12 @@ class HomeSettings(private val activity: Activity, private val ui: Ui, private v
                         addView(ui.body("Enter the scene name exactly as it appears in Tuya. Leave empty to remove the assignment. If the scene changed in Tuya, tap Refresh."))
                         addView(field)
                     }
-                    val dialog = AlertDialog.Builder(activity).setTitle(actionTitle).setView(body)
+                    val dialog = AppDialog.Builder(activity).setTitle(actionTitle).setView(body)
                         .setNegativeButton(activity.getString(R.string.cancel), null)
                         .setNeutralButton("Refresh", null)
                         .setPositiveButton(activity.getString(R.string.save), null).create()
                     dialog.setOnShowListener {
-                        val save = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                        val save = dialog.getButton(AppDialog.BUTTON_POSITIVE)
                         fun resolve(refresh: Boolean) {
                             val name = field.text.toString().trim()
                             if (name.isEmpty()) { if (updateScene(key, null)) { refreshMappings(); dialog.dismiss() }; return }
@@ -164,7 +163,7 @@ class HomeSettings(private val activity: Activity, private val ui: Ui, private v
                             }
                             val homeId = home.text.toString().trim()
                             save.isEnabled = false
-                            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = false
+                            dialog.getButton(AppDialog.BUTTON_NEUTRAL).isEnabled = false
                             field.error = null
                             ui.setStatus(message, "Checking scene name with Tuya…")
                             try {
@@ -173,7 +172,7 @@ class HomeSettings(private val activity: Activity, private val ui: Ui, private v
                                     activity.runOnUiThread {
                                         if (activity.isFinishing || activity.isDestroyed || !dialog.isShowing) return@runOnUiThread
                                         save.isEnabled = true
-                                        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = true
+                                        dialog.getButton(AppDialog.BUTTON_NEUTRAL).isEnabled = true
                                         result.onSuccess { scenes ->
                                             val matches = scenes.filter { it.name == name }
                                             when (matches.size) {
@@ -187,7 +186,7 @@ class HomeSettings(private val activity: Activity, private val ui: Ui, private v
                                                 }
                                                 else -> {
                                                     dialog.dismiss()
-                                                    AlertDialog.Builder(activity).setTitle("Choose $name")
+                                                    AppDialog.Builder(activity).setTitle("Choose $name")
                                                         .setItems(matches.map { "${it.name} (${it.sceneId})" }.toTypedArray()) { _, i ->
                                                             if (config(emptyMap()) != draft || home.text.toString().trim() != homeId) {
                                                                 ui.setStatus(message, "Credentials or Home ID changed. Try again.", true)
@@ -201,26 +200,26 @@ class HomeSettings(private val activity: Activity, private val ui: Ui, private v
                                     }
                                 }
                             } catch (_: java.util.concurrent.RejectedExecutionException) {
-                                save.isEnabled = true; dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = true
+                                save.isEnabled = true; dialog.getButton(AppDialog.BUTTON_NEUTRAL).isEnabled = true
                                 ui.setStatus(message, activity.getString(R.string.busy), true)
                             }
                         }
                         save.setOnClickListener { resolve(false) }
-                        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { resolve(true) }
+                        dialog.getButton(AppDialog.BUTTON_NEUTRAL).setOnClickListener { resolve(true) }
                     }
                     dialog.show()
                     }
                     val g = registry.generic()[assigned.command]
                     val currentName = registry.customName(assigned.command)
                     val options = if (g == null) arrayOf("Edit button name", "Choose scene") else arrayOf("Edit device and button names", "${g.onLabel}: ${selected[Settings.key(assigned.command)]?.name ?: "Not assigned"}", "${g.offLabel}: ${selected[Settings.key(g.off)]?.name ?: "Not assigned"}")
-                    AlertDialog.Builder(activity).setTitle(title).setItems(options) { _, choice ->
+                    AppDialog.Builder(activity).setTitle(title).setItems(options) { _, choice ->
                         if (choice == 0) {
                             val name = ui.input(if (g == null) "Button name" else "Device name").apply { setText(currentName ?: g?.name ?: ""); setSingleLine(true) }
                             val on = ui.input("On button name").apply { setText(g?.onLabel ?: "On"); setSingleLine(true) }
                             val off = ui.input("Off button name").apply { setText(g?.offLabel ?: "Off"); setSingleLine(true) }
                             val fields = ui.column().apply { setPadding(ui.dp(22), ui.dp(4), ui.dp(22), 0); addView(name); if (g != null) { addView(on); addView(off) } }
-                            val edit = AlertDialog.Builder(activity).setTitle("Button names").setView(fields).setNegativeButton(activity.getString(R.string.cancel), null).setPositiveButton(activity.getString(R.string.save), null).create()
-                            edit.setOnShowListener { edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                            val edit = AppDialog.Builder(activity).setTitle("Button names").setView(fields).setNegativeButton(activity.getString(R.string.cancel), null).setPositiveButton(activity.getString(R.string.save), null).create()
+                            edit.setOnShowListener { edit.getButton(AppDialog.BUTTON_POSITIVE).setOnClickListener {
                                 val result = runCatching { if (g == null) registry.renameScene(assigned.command, name.text.toString().trim()) else registry.rename(assigned.command, name.text.toString().trim(), on.text.toString().trim(), off.text.toString().trim()) }
                                 if (result.isFailure) name.error = "Use up to 23 printable ASCII characters; device and action names cannot be empty."
                                 else { refreshMappings(); edit.dismiss(); ui.setStatus(message, "Names saved. Save buttons to the band to apply them.") }

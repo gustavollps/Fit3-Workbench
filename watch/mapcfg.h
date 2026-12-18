@@ -13,7 +13,7 @@
 #define MC_ALERT_BYTES 20u
 #define MC_BYTES 22u
 #define MC_DEF_ALERT_PCT 25u
-#define MC_DEF_ALERT_S 3u
+#define MC_DEF_ALERT_S 5u
 #define MC_MAX_ALERT_PCT 50u
 #define MC_MAX_ALERT_S 10u
 #define MC_F_VIBRATE 1u
@@ -72,7 +72,7 @@ MC_FN int mc_music_route_only(const md_u8 *b, md_u32 n, md_u32 *enabled) {
     *enabled = value; return 1;
 }
 /* The run alerts (docs/map-run-ui-proposal.md): u16 alert step in % (0 off, 1..50), u16 seconds shown (1..10), u16 flags (MC_F_*).
-   Shorter records keep the defaults: every 25 %, 3 s, vibrate and laps on. */
+   Shorter records keep the defaults: every 25 %, 5 s, vibrate and laps on. */
 MC_FN int mc_alerts(const md_u8 *b, md_u32 n, md_u32 *pct, md_u32 *secs, md_u32 *flags) {
     md_u32 unused, p, t, f;
     if (!mc_parse(b, n, &unused)) return 0;

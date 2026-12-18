@@ -1,17 +1,19 @@
 #ifndef FIT3_WHATSAPP_NOTICES_H
 #define FIT3_WHATSAPP_NOTICES_H
-/* Live band notification candidates, not evidence that an image is present. */
+/* Live band notification candidates; with images_only they are the ones whose text starts a picture message (camera emoji). */
 #include "notice.h"
 #define WA_MAX 10u
 #define WA_TITLE 28u
 #define WA_STATUS_PATH "/user/waphotost.bin"
+#define WA_PHOTO_PATH "/user/waphoto.bin"       /* the one file the companion writes a WhatsApp picture to (never a camera ring slot) */
 #define WA_STATUS_BYTES 16u
 /* PST1 plus timestamp; reject incomplete, invalid or another request's reply. */
 static __attribute__((unused)) int wa_status(const hc_u8 *b, unsigned n, hc_u32 lo, hc_u32 hi) {
     return n==WA_STATUS_BYTES && b[0]=='P' && b[1]=='S' && b[2]=='T' && b[3]=='1' && b[4] && b[6]<10u && b[7]<=10u && nt_u32(b+8)==lo && nt_u32(b+12)==hi;
 }
 typedef struct { hc_u32 seq, key_hash, tag_hash, time_lo, time_hi, title_hash, text_hash; unsigned key_len, tag_len; char title[WA_TITLE]; } WaNotice;
-typedef struct { WaNotice item[WA_MAX]; unsigned count; } WaNotices;
+/* images_only: wa_visit keeps only notifications whose text carries the camera emoji WhatsApp puts in front of a picture message. */
+typedef struct { WaNotice item[WA_MAX]; unsigned count; unsigned images_only; } WaNotices;
 /* Format the raw 64-bit timestamp without compiler 64-bit division helpers.
    20 digits cover UINT64_MAX; caller supplies at least 48 bytes including the hashes. */
 static __attribute__((unused)) int wa_command(char *out, hc_u32 hi, hc_u32 lo, hc_u32 title, hc_u32 text) {
@@ -51,6 +53,12 @@ static __attribute__((unused)) unsigned wa_text_prefix(const hc_u8 *p, unsigned 
     }
     return i;
 }
+/* U+1F4F7 (F0 9F 93 B7) anywhere in the n text bytes. A message that really contains the emoji also passes: accepted. */
+static __attribute__((unused)) int wa_has_camera(const hc_u8 *p, unsigned n) {
+    unsigned i;
+    for (i=0; i+3u<n; ++i) if (p[i]==0xf0u && p[i+1]==0x9fu && p[i+2]==0x93u && p[i+3]==0xb7u) return 1;
+    return 0;
+}
 static __attribute__((unused)) int wa_package(const hc_u8 *r, const char *pkg) {
     unsigned n=nt_len(pkg);
     return nt_field(r+NT_OFF_PKG, NT_PKG_MAX)==n && nt_find(r+NT_OFF_PKG,n,pkg)==1;
@@ -58,6 +66,7 @@ static __attribute__((unused)) int wa_package(const hc_u8 *r, const char *pkg) {
 static __attribute__((unused)) void wa_visit(void *v, const hc_u8 *r) {
     WaNotices *w=(WaNotices *)v; unsigned i, j, n; hc_u32 seq=nt_seq(r);
     if (!wa_package(r,"com.whatsapp") && !wa_package(r,"com.whatsapp.w4b")) return;
+    if (w->images_only && !wa_has_camera(r+NT_OFF_TEXT,nt_field(r+NT_OFF_TEXT,NT_TEXT_MAX))) return;
     for (i=0; i<w->count; ++i) {
         if (w->item[i].seq==seq) return;
         if (nt_after(seq,w->item[i].seq)) break;

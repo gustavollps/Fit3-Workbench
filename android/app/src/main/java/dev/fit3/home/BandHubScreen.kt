@@ -69,11 +69,11 @@ class BandHubScreen(private val act: Activity, private val ui: Ui, private val o
         // The band body is a crop of the Samsung app's own picture (assets/band-visuals/band_frame.png, screen area transparent, 392x562 px with the screen
         // at x 35..349, y 32..535); the face picture sits underneath it, slightly larger than the hole so the bezel covers its edge.
         val bodyW = ui.dp(150); val bodyH = bodyW * 562 / 392; val k = bodyW / 392f
-        val face = BandFace.cached(act)
+        val face = BandFace.cached(act) ?: runCatching { act.assets.open("band-visuals/default_face.png").use { android.graphics.BitmapFactory.decodeStream(it) } }.getOrNull()
         val img = ImageView(act).apply { scaleType = ImageView.ScaleType.CENTER_CROP; contentDescription = "Band watch face, tap to open Galaxy Wearable" }
         faceImage = img
         if (face != null) img.setImageBitmap(face)
-        val fallback = face == null && BandVisuals.tilePreview(img, "Home Controls").also { if (it) img.scaleType = ImageView.ScaleType.FIT_CENTER }
+        val fallback = face == null && BandVisuals.tilePreview(img, "Home Controls").also { if (it) img.scaleType = ImageView.ScaleType.FIT_CENTER }   // only if the packaged default picture is also missing
         val body = runCatching { act.assets.open("band-visuals/band_frame.png").use { android.graphics.BitmapFactory.decodeStream(it) } }.getOrNull()
         if ((face != null || fallback) && body != null) {
             val pad = (3 * k).toInt()
@@ -141,7 +141,7 @@ class BandHubScreen(private val act: Activity, private val ui: Ui, private val o
         act.startActivity(intent)
     }
 
-    /** Automatic checks are silent; manual checks report their outcome and keep the existing picture on failure. */
+    /** Automatic checks are silent; manual checks report their outcome. On failure the picture shown so far stays (the Home Controls picture is only for when none was ever cached); a face read before comes from the cache. */
     private fun refreshFace(manual: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!manual && (BandFace.cacheAgeMs(act) < BandFace.MAX_AGE_MS || now - lastTry < RETRY_MS)) return
@@ -153,7 +153,7 @@ class BandHubScreen(private val act: Activity, private val ui: Ui, private val o
         lastTry = now
         val app = act.applicationContext
         Thread {
-            val r = runCatching { BandLink.use(app, timeoutMs = 60_000, lockWaitMs = 1_000, who = "Band face") { BandFace.refresh(app, it, reuseUnchanged = !manual) } }
+            val r = runCatching { BandLink.use(app, timeoutMs = 60_000, lockWaitMs = 1_000, who = "Band face") { BandFace.refresh(app, it, reuseUnchanged = true) } }
             r.exceptionOrNull()?.let { android.util.Log.w("BandFace", "refresh failed: $it", it) }
             r.getOrNull()?.let { android.util.Log.i("BandFace", "face $it cached") }
             act.runOnUiThread {
@@ -162,7 +162,7 @@ class BandHubScreen(private val act: Activity, private val ui: Ui, private val o
                     if (r.isSuccess) BandFace.cached(act)?.let { face ->
                         faceImage?.apply { scaleType = ImageView.ScaleType.CENTER_CROP; setImageBitmap(face) }
                     }
-                    if (manual) android.widget.Toast.makeText(act, if (r.isSuccess) "Watch face refreshed." else "Could not refresh watch face.", android.widget.Toast.LENGTH_SHORT).show()
+                    if (manual) android.widget.Toast.makeText(act, when { r.getOrNull() == BandFace.ALBUM_ID -> BandFace.CUSTOM_IMAGES; r.isSuccess -> "Watch face refreshed."; r.exceptionOrNull() is BandFace.NoFaceList -> BandFace.UNREGISTERED; else -> "Could not refresh watch face: ${r.exceptionOrNull()?.message}" }, android.widget.Toast.LENGTH_LONG).show()
                 }
             }
         }.start()

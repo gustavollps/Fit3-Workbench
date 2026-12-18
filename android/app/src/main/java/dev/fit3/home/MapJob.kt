@@ -283,6 +283,7 @@ object MapJob {
                 MapStore(app).bandAreaMap = map.route.isEmpty()
                 setSend(Phase.IDLE, text(app, R.string.map_sent, data.size))
             } catch (e: Exception) {
+                if (e is BandFiles.BandException && e !is LinkException && e !is BandFiles.WriteNotStarted) DesyncStore.flag(app, BandSection.MAPS, "a map send stopped part-way: ${e.message}")
                 val s = SyncErrors.classify(e)
                 val shown = if (s.error == null || s.error == SyncError.BAND_ERROR || s.error == SyncError.BAND_BUSY) s.message else app.getString(app.resources.getIdentifier("err_${s.error.name}", "string", app.packageName))
                 setSend(Phase.IDLE, text(app, R.string.map_send_failed, shown), true)
@@ -291,18 +292,39 @@ object MapJob {
     }
 
     /** Query the band rather than presenting stale names when choosing a slot. */
-    @Synchronized fun refreshSlotNames(ctx: Context, done: (List<String?>, String?) -> Unit) {
-        if (phase != Phase.IDLE || PosFeedJob.running) { done(slotNames, "Stop live position or wait for the current task."); return }
+    @Synchronized fun refreshSlotNames(ctx: Context, done: (List<String?>, String?, Boolean) -> Unit) {
+        if (phase != Phase.IDLE || PosFeedJob.running) { done(slotNames, "Stop live position or wait for the current task.", false); return }
         val app = ctx.applicationContext
         set(Phase.SENDING, text(app, R.string.map_sending))
         Thread({
             try {
                 val names = BandLink.use(app, who = "Map slots") { MapSend.index(it, app, BandLink::reportProgress).map { entry -> entry?.name } }
-                slotNames = names; DesyncStore.clear(app, BandSection.MAPS); set(Phase.IDLE, ""); done(names, null)
-            } catch (e: Exception) { set(Phase.IDLE, ""); done(slotNames, e.message ?: "Could not read band map slots") }
+                slotNames = names; DesyncStore.clear(app, BandSection.MAPS); set(Phase.IDLE, ""); done(names, null, false)
+            } catch (e: Exception) { set(Phase.IDLE, ""); done(slotNames, e.message ?: "Could not read band map slots", e is MapIndexUnreadable) }
         }, "map-slots").start()
     }
+
+    /** User-confirmed recovery after [MapIndexUnreadable]: rebuilds the band's index from its slot files. */
+    @Synchronized fun recreateIndex(ctx: Context, done: (List<String?>, String?) -> Unit) {
+        if (phase != Phase.IDLE || PosFeedJob.running) { done(slotNames, "Stop live position or wait for the current task."); return }
+        val app = ctx.applicationContext
+        set(Phase.SENDING, text(app, R.string.map_sending))
+        Thread({
+            try {
+                val names = BandLink.use(app, who = "Map index recovery") { files ->
+                    val entries = MapSend.rebuildIndex(files, BandLink::reportProgress)
+                    val prefs = app.getSharedPreferences("map-slots-protocol", Context.MODE_PRIVATE)
+                    if (!prefs.edit().putBoolean("initialized", true).remove("pending_index").commit()) throw BandFiles.BandException("Could not save map index state")
+                    entries.map { it?.name }
+                }
+                slotNames = names; DesyncStore.clear(app, BandSection.MAPS); set(Phase.IDLE, ""); done(names, null)
+            } catch (e: Exception) { set(Phase.IDLE, ""); done(slotNames, e.message ?: "Could not recreate the band map index") }
+        }, "map-index-recover").start()
+    }
 }
+
+/** The band's map index (or the files it describes) cannot be trusted: the user may retry or recreate it from the band's files. */
+class MapIndexUnreadable(message: String) : BandFiles.BandException(message)
 
 /** The band write for the map file; split out so it can be tested with a mock band. */
 object MapSend {
@@ -315,7 +337,7 @@ object MapSend {
     fun ensureGuard(files: BandFiles) {
         val guard = files.read(MapSlots.GUARD_PATH, MapSlots.GUARD.size)
         if (guard == null) checked(files, MapSlots.GUARD_PATH, MapSlots.GUARD, MapSlots.GUARD.size)
-        else if (!guard.contentEquals(MapSlots.GUARD)) throw BandFiles.BandException("Band map guard is invalid; recovery is required.")
+        else if (!guard.contentEquals(MapSlots.GUARD)) throw MapIndexUnreadable("Band map guard is invalid; recovery is required.")
     }
     fun writeIndex(files: BandFiles, slots: List<MapSlots.Entry?>) = checked(files, MapSlots.PATH, MapSlots.encode(slots), MapSlots.SIZE)
     fun writeSlot(files: BandFiles, slot: Int, data: ByteArray, refs: ByteArray) {
@@ -355,37 +377,43 @@ object MapSend {
         progress(40)
         val pendingText = prefs.getString("pending_index", null)
         if (pendingText != null) {
-            val pending = try { android.util.Base64.decode(pendingText, android.util.Base64.NO_WRAP) } catch (e: Exception) { throw BandFiles.BandException("Pending band map migration is invalid; recovery is required.") }
-            val expected = try { MapSlots.decode(pending) } catch (e: Exception) { throw BandFiles.BandException("Pending band map migration is invalid; recovery is required.") }
+            val pending = try { android.util.Base64.decode(pendingText, android.util.Base64.NO_WRAP) } catch (e: Exception) { throw MapIndexUnreadable("Pending band map migration is invalid; recovery is required.") }
+            val expected = try { MapSlots.decode(pending) } catch (e: Exception) { throw MapIndexUnreadable("Pending band map migration is invalid; recovery is required.") }
             if (raw != null && !raw.contentEquals(pending) && runCatching { MapSlots.decode(raw) }.isSuccess)
-                throw BandFiles.BandException("Band map index changed during migration; recovery is required.")
+                throw MapIndexUnreadable("Band map index changed during migration; recovery is required.")
             ensureGuard(files); progress(70)
             if (raw == null || !raw.contentEquals(pending)) {
                 val maps = MapSlots.maps.map { files.read(it, MapFile.BUDGET_BYTES) }
                 val refs = MapSlots.refs.map { files.read(it, 464) }
-                if (!MapSlots.matchesPending(expected, maps, refs)) throw BandFiles.BandException("Band map files changed during migration; not replacing the index.")
+                if (!MapSlots.matchesPending(expected, maps, refs)) throw MapIndexUnreadable("Band map files changed during migration; not replacing the index.")
                 writeIndex(files, expected)
             }
             if (!prefs.edit().putBoolean("initialized", true).remove("pending_index").commit()) throw BandFiles.BandException("Could not finish map migration state")
             return expected
         }
         if (raw != null) {
-            val decoded = try { MapSlots.decode(raw) } catch (e: IllegalArgumentException) { throw BandFiles.BandException("Band map index is invalid; not replacing it.") }
+            val decoded = try { MapSlots.decode(raw) } catch (e: IllegalArgumentException) { throw MapIndexUnreadable("Band map index is invalid; not replacing it.") }
             ensureGuard(files); progress(90)
             prefs.edit().putBoolean("initialized", true).commit()
             return decoded
         }
-        if (prefs.getBoolean("initialized", false)) throw BandFiles.BandException("Band map index could not be read; not replacing it.")
-        if (files.read(MapSlots.GUARD_PATH, MapSlots.GUARD.size) != null) throw BandFiles.BandException("Band map index is unavailable but multi-map storage exists; recovery is required.")
+        if (prefs.getBoolean("initialized", false)) {
+            // A reset band has none of the map files. Anything present means the index merely failed to read: keep refusing.
+            val blank = files.read(MapSlots.GUARD_PATH, MapSlots.GUARD.size) == null &&
+                MapSlots.maps.all { files.read(it, MapFile.BUDGET_BYTES) == null } && MapSlots.refs.all { files.read(it, 464) == null }
+            if (!blank) throw MapIndexUnreadable("Band map index could not be read; not replacing it.")
+            if (!prefs.edit().remove("initialized").commit()) throw BandFiles.BandException("Could not reset map migration state")
+        }
+        if (files.read(MapSlots.GUARD_PATH, MapSlots.GUARD.size) != null) throw MapIndexUnreadable("Band map index is unavailable but multi-map storage exists; recovery is required.")
         for (i in 1..3) if (files.read(MapSlots.maps[i], MapFile.BUDGET_BYTES) != null || files.read(MapSlots.refs[i], 464) != null)
-            throw BandFiles.BandException("Band map index is unavailable but slot data exists; recovery is required.")
+            throw MapIndexUnreadable("Band map index is unavailable but slot data exists; recovery is required.")
         progress(70)
         val legacy = files.read(MapSlots.maps[0], MapFile.BUDGET_BYTES)
         val legacyRefs = files.read(MapSlots.refs[0], 464)
-        if (legacy == null && legacyRefs != null) throw BandFiles.BandException("Legacy map could not be read; not replacing the index.")
+        if (legacy == null && legacyRefs != null) throw MapIndexUnreadable("Legacy map could not be read; not replacing the index.")
         val first = if (legacy == null) null else {
-            if (legacyRefs == null || legacyRefs.size != 464) throw BandFiles.BandException("Legacy map pins could not be read; not replacing the index.")
-            try { MapFile.decode(legacy) } catch (e: Exception) { throw BandFiles.BandException("Legacy map is invalid; not replacing the index.") }
+            if (legacyRefs == null || legacyRefs.size != 464) throw MapIndexUnreadable("Legacy map pins could not be read; not replacing the index.")
+            try { MapFile.decode(legacy) } catch (e: Exception) { throw MapIndexUnreadable("Legacy map is invalid; not replacing the index.") }
             MapSlots.Entry(MapSlots.crc(legacy), legacy.size, MapSlots.crc(legacyRefs), "Map")
         }
         val result = listOf(first, null, null, null)
@@ -395,6 +423,21 @@ object MapSend {
         writeIndex(files, result)
         if (!prefs.edit().remove("pending_index").commit()) throw BandFiles.BandException("Could not finish map migration state")
         return result
+    }
+    /** Forced recovery: trust the band's own slot files, not the index. A slot whose map decodes and whose pins are 464 bytes is kept (named "Map N"); anything else becomes empty. */
+    fun rebuildIndex(files: BandFiles, progress: (Int) -> Unit = {}): List<MapSlots.Entry?> {
+        progress(0)
+        val entries = MapSlots.maps.indices.map { i ->
+            val map = files.read(MapSlots.maps[i], MapFile.BUDGET_BYTES)
+            val refs = files.read(MapSlots.refs[i], 464)
+            progress(10 + 15 * (i + 1))
+            if (map == null || refs == null || refs.size != 464 || runCatching { MapFile.decode(map) }.isFailure) null
+            else MapSlots.Entry(MapSlots.crc(map), map.size, MapSlots.crc(refs), "Map ${i + 1}")
+        }
+        checked(files, MapSlots.GUARD_PATH, MapSlots.GUARD, MapSlots.GUARD.size)
+        writeIndex(files, entries)
+        progress(100)
+        return entries
     }
     fun write(files: BandFiles, data: ByteArray) {
         files.write(PATH, data)

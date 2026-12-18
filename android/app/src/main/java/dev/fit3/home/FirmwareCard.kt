@@ -3,7 +3,6 @@ package dev.fit3.home
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -55,6 +54,9 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     private lateinit var setupSystemApps: Button
     private lateinit var setupProbe: Button
     private lateinit var setupProbeStatus: TextView
+    private lateinit var modeGroup: RadioGroup
+    private lateinit var modeStock: RadioButton
+    private lateinit var stockBox: View
     @Volatile private var probingSetup = false
     private lateinit var batteryHint: TextView
     private lateinit var cFirstInstall: CheckBox
@@ -103,19 +105,34 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         sendUpdate = ui.primary(act.getString(R.string.fw_send_update)) { sendUpdateCommand() }.apply { background = ui.rounded(ui.color(R.color.danger_strong), 22); setTextColor(0xFFFFFFFF.toInt()) }
         verifiedText = ui.body("").apply { setPadding(0, ui.dp(8), 0, 0) }
         stop = ui.secondary(act.getString(R.string.fw_stop)) { FirmwareFlashService.stop(act) }
+        val modeUpdate = RadioButton(act).apply { id = View.generateViewId(); text = act.getString(R.string.fw_mode_update); textSize = 14f; setTextColor(ui.color(R.color.text)) }
+        modeStock = RadioButton(act).apply { id = View.generateViewId(); text = act.getString(R.string.fw_mode_stock); textSize = 14f; setTextColor(ui.color(R.color.text)) }
+        // The safe default is the update path: it always needs the Space probe reading. First installation is chosen deliberately.
+        modeGroup = RadioGroup(act).apply {
+            addView(modeUpdate); addView(modeStock); this.check(modeUpdate.id)
+            setOnCheckedChangeListener { _, _ -> if (!modeStock.isChecked) cFirstInstall.isChecked = false; render() }
+        }
+        stockBox = ui.outlinedBox().apply {
+            addView(ui.text("", 17f, ui.color(R.color.text), bold = true).apply { text = styledGuideText(ui, act.getString(R.string.fw_setup_title)); setPadding(0, 0, 0, ui.dp(8)) })
+            addView(ui.muted("").apply { text = styledGuideText(ui, act.getString(R.string.fw_setup_steps)) })
+            addView(setupBluetooth); addView(setupSystemApps); addView(setupProbe); addView(setupProbeStatus)
+            addView(cFirstInstall)
+        }
         val body = ui.column().apply {
             addView(ui.muted(act.getString(R.string.fw_hint)))
             addView(ui.text(act.getString(R.string.fw_storage_warning), 17f, ui.color(R.color.danger), bold = true).apply { setPadding(0, ui.dp(12), 0, ui.dp(12)) })
             addView(storageStatus)
             addView(ui.text(act.getString(R.string.fw_warning), 13f, ui.color(R.color.danger)).apply { setPadding(0, ui.dp(8), 0, ui.dp(8)) })
-            addView(ui.collapsible(act.getString(R.string.fw_setup_title), ui.muted(act.getString(R.string.fw_setup_steps)), setupBluetooth, setupSystemApps, setupProbe, setupProbeStatus).view)
+            addView(ui.text(act.getString(R.string.fw_mode_title), 15f, bold = true).apply { setPadding(0, ui.dp(8), 0, 0) })
+            addView(modeGroup)
+            addView(stockBox)
             addView(ui.text(act.getString(R.string.fw_requirements), 15f, bold = true))
             addView(ui.row(grantNearby, grantNotifications, removeBatteryOpt)); addView(batteryHint)
             addView(ui.text(act.getString(R.string.fw_step_package), 15f, bold = true).apply { setPadding(0, ui.dp(12), 0, 0) })
             addView(ui.row(stockButton).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL }); addView(versionStatus)
             addView(chooseButton); addView(fileStatus)
             confirmHeading = ui.text("Confirm before upload", 15f, bold = true).apply { setPadding(0, ui.dp(12), 0, 0) }; addView(confirmHeading)
-            addView(cFirstInstall); addView(cSpace); addView(cPhone); addView(cVersion); addView(cCharger); addView(cRisk); addView(typed)
+            addView(cSpace); addView(cPhone); addView(cVersion); addView(cCharger); addView(cRisk); addView(typed)
             addView(needed); addView(progress); addView(progressText); addView(ui.row(start, stop)); addView(verifiedText); addView(sendUpdate); addView(lastText)
             addView(ui.collapsible(act.getString(R.string.fw_details), fileDetails, ui.muted(act.getString(R.string.fw_pc_hint)).apply { setPadding(0, ui.dp(6), 0, 0) }).view)
         }
@@ -262,7 +279,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         if (probingSetup || uploadMissing().isNotEmpty()) { render(); return }
         val firstInstallBand = if (cFirstInstall.isChecked) setupTestedAddress ?: return else null
         val warning = ui.text(act.getString(if (firstInstallBand != null) R.string.fw_first_install_dialog else R.string.fw_storage_dialog), 17f, ui.color(R.color.danger), bold = true).apply { setPadding(ui.dp(24), ui.dp(12), ui.dp(24), ui.dp(12)) }
-        AlertDialog.Builder(act).setTitle("Confirm band storage").setView(warning)
+        AppDialog.Builder(act).setTitle("Confirm band storage").setView(warning)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton("I checked; upload") { _, _ ->
                 if (probingSetup || uploadMissing().isNotEmpty() || staged?.info?.sha256 != info.sha256 ||
@@ -332,7 +349,9 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
             act.getString(R.string.fw_storage_confirm, inp.bandFreeBytes?.let { BandSpace.size(it) } ?: act.getString(R.string.fw_storage_not_read))
         cPhone.setTextColor(ui.color(if (phoneOk) R.color.text else R.color.danger))
         cSpace.setTextColor(ui.color(if (spaceOk) R.color.text else R.color.danger))
-        listOf(cFirstInstall, cPhone, cSpace).forEach { it.visibility = if (installMode) View.GONE else View.VISIBLE }
+        listOf(cPhone, cSpace).forEach { it.visibility = if (installMode) View.GONE else View.VISIBLE }
+        modeGroup.visibility = if (installMode) View.GONE else View.VISIBLE
+        stockBox.visibility = if (installMode || !modeStock.isChecked) View.GONE else View.VISIBLE
         listOf<View>(cVersion, cCharger, cRisk, typed).forEach { it.visibility = if (installMode) View.VISIBLE else View.GONE }
         val missingUpdate = FirmwareRequirements.missing(inputs(forUpdate = true)) +
             if (ver != null && !FirmwareRequirements.matchesVerifiedSelection(info?.sha256, ver.sha256)) listOf("The selected file differs from the verified upload. Upload the selected file first, or clear the selection.") else emptyList()
@@ -356,6 +375,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         ui.enable(chooseButton, !running && !checking)
         ui.enable(stockButton, !running && !checking)
         listOf<View>(cVersion, cCharger, cRisk, typed, cFirstInstall, cPhone, cSpace).forEach { it.isEnabled = !running }
+        for (k in 0 until modeGroup.childCount) modeGroup.getChildAt(k).isEnabled = !running
         start.visibility = if (running || installMode) View.GONE else View.VISIBLE
         stop.visibility = if (running) View.VISIBLE else View.GONE
         ui.enable(stop, FirmwareJob.stoppable && !FirmwareJob.stopRequested.get())

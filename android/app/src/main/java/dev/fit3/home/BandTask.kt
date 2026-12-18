@@ -16,7 +16,7 @@ data class BandRequest(val task: String, val action: String, val data: ByteArray
             if (slot != null) require(slot in 0 until BandInstall.SLOTS) { "the slot must be 0..${BandInstall.SLOTS - 1}" }
             if (action == "REMOVE") require(slot != null) { "remove needs a slot" }
             if (action == "MAPTEST") require(slot == 0 && force) { "maptest requires explicit replacement of slot 0" }
-            if (action == "READ") require(path != null && BandFileRead.allowed(path)) { "read needs a path under /user/ or ${BandFiles.READ_PREFIXES.joinToString()} (printable ASCII, up to 120 characters)" }
+            if (action == "READ") require(path != null && BandFileRead.allowed(path)) { "read needs a path under /user/ or ${BandFiles.READ_PREFIXES.joinToString()} (printable ASCII, up to 120 characters); any other path only in a read-any probe build" }
             if (action == "INSTALL_PRIVATE" || action == "PUBLISH_PRIVATE") {
                 require(data == null) { "private action must not supply data" }
                 require(path != null && Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,59}\\.f3x").matches(path)) { "bad private app filename" }

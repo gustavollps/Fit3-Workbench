@@ -1,7 +1,6 @@
 package dev.fit3.home
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.graphics.Color
 import android.text.TextUtils
 import android.view.Gravity
@@ -16,14 +15,14 @@ object MapLibraryScreen {
     fun show(act: Activity, ui: Ui, library: MapLibrary, onSelect: (MapLibrary.Entry) -> Unit) {
         val entries = library.entries()
         if (entries.isEmpty()) {
-            AlertDialog.Builder(act).setMessage("Create or download a map, then save it to your library.")
+            AppDialog.Builder(act).setMessage("Create or download a map, then save it to your library.")
                 .setPositiveButton("OK", null).show()
             return
         }
         val executor = Executors.newSingleThreadExecutor()
         val grid = ui.column().apply { setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4)) }
         val scroll = ScrollView(act).apply { isFillViewport = false; addView(grid) }
-        val dialog = AlertDialog.Builder(act).setTitle("My maps (${entries.size}/${MapLibrary.LIMIT})")
+        val dialog = AppDialog.Builder(act).setTitle("My maps (${entries.size}/${MapLibrary.LIMIT})")
             .setView(scroll).setNegativeButton("Done", null).create()
         dialog.setOnDismissListener { executor.shutdownNow() }
         val grey = ui.color(R.color.text_secondary)

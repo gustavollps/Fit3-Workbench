@@ -126,7 +126,7 @@ class MapTab(private val act: Activity, private val ui: Ui) {
         saveButton = ui.secondary("Save to library") { saveMap() }
         layersButton = ui.secondary("Choose layers & preview") {
             if (store.hasLayerSource()) MapLayerEditor.show(act, ui, store) { render() }
-            else android.app.AlertDialog.Builder(act).setMessage("Download the map again to choose from all available layers. Saved maps contain only the layers selected when they were saved.").setPositiveButton("OK", null).show()
+            else AppDialog.Builder(act).setMessage("Download the map again to choose from all available layers. Saved maps contain only the layers selected when they were saved.").setPositiveButton("OK", null).show()
         }.apply { (layoutParams as LinearLayout.LayoutParams).gravity = android.view.Gravity.CENTER_HORIZONTAL }
         val managePinsButton = ui.secondary("Manage reference pins") { managePins() }.apply {
             (layoutParams as LinearLayout.LayoutParams).gravity = android.view.Gravity.CENTER_HORIZONTAL
@@ -233,16 +233,16 @@ class MapTab(private val act: Activity, private val ui: Ui) {
             val map = decodedMap
             if (map != null) {
                 if (pinStore.get(map).size >= MapPins.MAX) {
-                    android.app.AlertDialog.Builder(act).setMessage("You can add up to ${MapPins.MAX} pins. Remove one first.").setPositiveButton("OK", null).show()
+                    AppDialog.Builder(act).setMessage("You can add up to ${MapPins.MAX} pins. Remove one first.").setPositiveButton("OK", null).show()
                 } else {
                     val input = ui.input("Pin label (up to 20 characters)").apply {
                         filters = arrayOf(android.text.InputFilter.LengthFilter(MapPins.LABEL))
                         isSingleLine = true
                     }
-                    val dialog = android.app.AlertDialog.Builder(act).setTitle("Add reference pin").setView(input)
+                    val dialog = AppDialog.Builder(act).setTitle("Add reference pin").setView(input)
                         .setNegativeButton("Cancel", null).setPositiveButton("Add", null).create()
                     dialog.setOnShowListener {
-                        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        dialog.getButton(AppDialog.BUTTON_POSITIVE).setOnClickListener {
                             val label = input.text.toString().trim()
                             if (label.isEmpty() || label.any { it !in ' '..'~' }) {
                                 input.error = "Use 1–20 basic Latin characters"
@@ -259,12 +259,12 @@ class MapTab(private val act: Activity, private val ui: Ui) {
 
     private fun managePins() {
         val map = decodedMap
-        if (map == null) { android.app.AlertDialog.Builder(act).setMessage("Download a band map first, then long-press it to add pins.").setPositiveButton("OK", null).show(); return }
+        if (map == null) { AppDialog.Builder(act).setMessage("Download a band map first, then long-press it to add pins.").setPositiveButton("OK", null).show(); return }
         val pins = pinStore.get(map)
-        if (pins.isEmpty()) { android.app.AlertDialog.Builder(act).setMessage("Long-press the map to add a reference pin.").setPositiveButton("OK", null).show(); return }
-        android.app.AlertDialog.Builder(act).setTitle("Remove a reference pin")
+        if (pins.isEmpty()) { AppDialog.Builder(act).setMessage("Long-press the map to add a reference pin.").setPositiveButton("OK", null).show(); return }
+        AppDialog.Builder(act).setTitle("Remove a reference pin")
             .setItems(pins.map { it.label }.toTypedArray()) { _, index ->
-                android.app.AlertDialog.Builder(act).setMessage("Remove ${pins[index].label}?")
+                AppDialog.Builder(act).setMessage("Remove ${pins[index].label}?")
                     .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
                         savePins(map, pins.filterIndexed { i, _ -> i != index })
                     }.show()
@@ -388,15 +388,15 @@ class MapTab(private val act: Activity, private val ui: Ui) {
     }
 
     private fun libraryError(t: Throwable) {
-        android.app.AlertDialog.Builder(act).setMessage(t.message ?: "Could not update the map library.").setPositiveButton("OK", null).show()
+        AppDialog.Builder(act).setMessage(t.message ?: "Could not update the map library.").setPositiveButton("OK", null).show()
     }
 
     private fun askName(title: String, initial: String, done: (String) -> Unit) {
         val input = ui.input("Map name (up to 20 characters)").apply {
             isSingleLine = true; filters = arrayOf(android.text.InputFilter.LengthFilter(20)); setText(initial)
         }
-        val d = android.app.AlertDialog.Builder(act).setTitle(title).setView(input).setNegativeButton("Cancel", null).setPositiveButton("Save", null).create()
-        d.setOnShowListener { d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        val d = AppDialog.Builder(act).setTitle(title).setView(input).setNegativeButton("Cancel", null).setPositiveButton("Save", null).create()
+        d.setOnShowListener { d.getButton(AppDialog.BUTTON_POSITIVE).setOnClickListener {
             try { done(MapLibrary.validName(input.text.toString())); d.dismiss() } catch (e: Exception) { input.error = e.message }
         } }
         d.show()
@@ -410,9 +410,9 @@ class MapTab(private val act: Activity, private val ui: Ui) {
     private fun openLibrary() {
         if (MapJob.phase != MapJob.Phase.IDLE || RouteImportJob.state.running) return
         MapLibraryScreen.show(act, ui, library) { item ->
-            android.app.AlertDialog.Builder(act).setTitle(item.name).setItems(arrayOf("Open", "Rename", "Delete")) { _, action ->
+            AppDialog.Builder(act).setTitle(item.name).setItems(arrayOf("Open", "Rename", "Delete")) { _, action ->
                 when (action) {
-                    0 -> android.app.AlertDialog.Builder(act).setMessage("Open this map? Save any changes to the current map first.").setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
+                    0 -> AppDialog.Builder(act).setMessage("Open this map? Save any changes to the current map first.").setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
                         try {
                             library.open(item.id); route = store.route(); corridorM = store.widthM
                             widthSeek.progress = (corridorM.coerceIn(100, 1000) - 100) / 50
@@ -420,7 +420,7 @@ class MapTab(private val act: Activity, private val ui: Ui) {
                         } catch (e: Exception) { libraryError(e) }
                     }.show()
                     1 -> askName("Rename map", item.name) { name -> library.rename(item.id, name); render() }
-                    2 -> android.app.AlertDialog.Builder(act).setMessage("Delete ${item.name} from the companion library?").setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ ->
+                    2 -> AppDialog.Builder(act).setMessage("Delete ${item.name} from the companion library?").setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ ->
                         try { library.delete(item.id); render() } catch (e: Exception) { libraryError(e) }
                     }.show()
                 }
@@ -448,17 +448,33 @@ class MapTab(private val act: Activity, private val ui: Ui) {
     private fun chooseBandSlot(bytes: ByteArray, name: String) {
         // Slot names are fetched from the band; an unavailable connection must not masquerade as empty slots.
         sendNote = "Checking band slots…"; sendNoteError = false; render()
-        MapJob.refreshSlotNames(act) { names, error -> act.runOnUiThread {
+        MapJob.refreshSlotNames(act) { names, error, recoverable -> act.runOnUiThread {
             if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+            if (error != null && recoverable) { sendNote = ""; render(); askIndexRecovery(error, bytes, name); return@runOnUiThread }
             if (error != null) { sendNote = error; sendNoteError = true; render(); return@runOnUiThread }
             val labels = names.mapIndexed { i, n -> "Slot ${i + 1} · ${n ?: "Empty"}" }.toTypedArray()
-            android.app.AlertDialog.Builder(act).setTitle("Send $name to band").setItems(labels) { _, slot ->
+            AppDialog.Builder(act).setTitle("Send $name to band").setItems(labels) { _, slot ->
                 val old = names[slot]
                 val run = { sendNote = ""; MapJob.send(act, bytes, slot, name); render() }
-                if (old == null) run() else android.app.AlertDialog.Builder(act).setMessage("Replace $old in slot ${slot + 1}?").setNegativeButton("Cancel", null).setPositiveButton("Replace") { _, _ -> run() }.show()
+                if (old == null) run() else AppDialog.Builder(act).setMessage("Replace $old in slot ${slot + 1}?").setNegativeButton("Cancel", null).setPositiveButton("Replace") { _, _ -> run() }.show()
             }.setNegativeButton("Cancel", null).show()
             sendNote = ""; render()
         } }
+    }
+
+    /** The band's map index could not be trusted: offer a retry, or a rebuild of the index from the band's own slot files. */
+    private fun askIndexRecovery(error: String, bytes: ByteArray, name: String) {
+        AppDialog.Builder(act).setTitle("Band map index unreadable")
+            .setMessage("$error\n\nThe connection may simply have dropped: try again first. If it keeps failing, recreate the index: the band's four slots are scanned and every valid map is kept as \"Map 1\" to \"Map 4\" (original names are lost); anything unreadable becomes empty. No map files are deleted.")
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Try again") { _, _ -> chooseBandSlot(bytes, name) }
+            .setPositiveButton("Recreate index") { _, _ ->
+                sendNote = "Recreating band map index…"; sendNoteError = false; render()
+                MapJob.recreateIndex(act) { _, err -> act.runOnUiThread {
+                    if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                    if (err != null) { sendNote = err; sendNoteError = true; render() } else chooseBandSlot(bytes, name)
+                } }
+            }.show()
     }
 
     private fun renderWidth() { widthLabel.text = act.getString(R.string.map_width_label) + " · " + act.getString(R.string.map_width_value, corridorM); area.title(act.getString(R.string.map_area, corridorM)) }

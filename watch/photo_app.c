@@ -16,7 +16,7 @@
    - Zoom: "-" and "+" (left and right of Shoot) step the shown picture through 1x (fitted to the screen), 2x and 4x around the screen
      centre; a drag pans it, clamped to its edges. Only the visible window is drawn into the frame, from the file's palette indices, which
      stay loaded while the picture is shown (no second frame). A large-box picture shows 2x2-averaged at 1x and its own pixels at 2x.
-   - A tap on the picture (a release that moved less than TAP_SLOP) hides or shows the controls. At 1x a right swipe leaves the app
+   - A tap on the picture (a release that moved less than TZ_TAP_SLOP, watch/tapzoom.h; a second tap within TZ_DTAP_MS zooms fully in, or back to 1x) hides or shows the controls. At 1x a right swipe leaves the app
      (the picture keeps GESTURE_BUBBLE); zoomed in, the picture keeps its swipes so a drag never closes the app.
    - Nothing is loaded on open. The picture button opens two buttons under it: "Load cached" shows the newest of the up to ten pictures kept from earlier requests; a tap anywhere outside the two buttons closes them. Two arrow buttons (previous below the timer, next below the picture button; only while a picture is shown) step through the kept pictures, older and newer,
      "Load latest" requests the newest picture from the phone (PF_REQUEST). Shoot starts the timer when the camera is ready;
@@ -28,6 +28,8 @@
 #include "ui.h"
 #include "transport.h"
 #include "photofile.h"
+#include "tapzoom.h"
+#include "photocfg.h"
 #include "photojpeg.h"
 #include "camremote.h"
 
@@ -50,7 +52,6 @@
 #define CAM_LAUNCH_MS 15000u                    /* no answer to the launch in this time: give up */
 #define TICK_MS 40u
 #define PACE_MS 50u                             /* a pan redraws at most this often */
-#define TAP_SLOP 12                             /* a release that moved more than this (|dx| + |dy|) was a drag, not a tap */
 #define BTN_GRAY 0x39c7                         /* the grey of the Map app's buttons */
 #define MSG_Y 200
 /* Touch areas: x0, y0, x1, y1 (screen pixels, x1 and y1 exclusive). Each reaches the screen edge or the middle of the gap to its neighbour; the lower two
@@ -86,7 +87,7 @@ typedef struct {
     u32 t_beat, t0, pending, t_req, t_poll, seq0, msg_until, msg_on, hidden, has_photo, has_src, dirty, t_draw;
     u32 newest, kept, cur;                                   /* the kept pictures (status file): newest slot, how many, shown one (0: newest) */
     u32 subscribed, launched, cam, cam_t, cam_ev, phone, menu, timer_i, counting, count_end, res_i;   /* res_i: 0 phone setting, 1 small, 2 normal, 3 large */
-    i32 pt[2], down_x, down_y, last_x, last_y; u32 drift;
+    i32 pt[2], down_x, down_y, last_x, last_y; u32 drift; TapState tap; u32 t_tap;
     char c1[TXT_MAX], c2[TXT_MAX], ct[TXT_MAX], ctm[TXT_MAX], cres[TXT_MAX], req[TXT_MAX];
 } PhotoApp;
 
@@ -140,16 +141,15 @@ static void sync_controls(PhotoApp *a) {
     u32 i;
     for (i = 0; i < sizeof all / sizeof all[0]; i++) { if (a->hidden) lv_obj_add_flag(all[i], FL_HIDDEN); else lv_obj_clear_flag(all[i], FL_HIDDEN); }
     if (a->hidden) a->menu = 0;
-    if (!a->hidden && a->has_photo) lv_obj_clear_flag(a->prev, FL_HIDDEN); else lv_obj_add_flag(a->prev, FL_HIDDEN);
-    if (!a->hidden && a->has_photo && !a->menu) lv_obj_clear_flag(a->next, FL_HIDDEN); else lv_obj_add_flag(a->next, FL_HIDDEN);
-    set_bg_color(a->prev_v, a->cur + 1u < a->kept ? BTN_GRAY : C_CARD);          /* dimmed: no older / newer picture kept */
-    set_bg_color(a->next_v, a->cur > 0 ? BTN_GRAY : C_CARD);
+    /* a control with nothing to do disappears: no older / newer picture kept, nothing to zoom or at the limit */
+    if (!a->hidden && a->has_photo && a->cur + 1u < a->kept) lv_obj_clear_flag(a->prev, FL_HIDDEN); else lv_obj_add_flag(a->prev, FL_HIDDEN);
+    if (!a->hidden && a->has_photo && !a->menu && a->cur > 0) lv_obj_clear_flag(a->next, FL_HIDDEN); else lv_obj_add_flag(a->next, FL_HIDDEN);
+    if (a->hidden || !a->has_src || a->view.z <= 1u) lv_obj_add_flag(a->zout, FL_HIDDEN);
+    if (a->hidden || !a->has_src || a->view.z >= PF_ZOOM_MAX) lv_obj_add_flag(a->zin, FL_HIDDEN);
     if (a->menu) lv_obj_clear_flag(a->scrim, FL_HIDDEN); else lv_obj_add_flag(a->scrim, FL_HIDDEN);
     if (a->menu) { lv_obj_clear_flag(a->m_title, FL_HIDDEN); lv_obj_clear_flag(a->m_cache, FL_HIDDEN); lv_obj_clear_flag(a->m_new, FL_HIDDEN); }
     else { lv_obj_add_flag(a->m_title, FL_HIDDEN); lv_obj_add_flag(a->m_cache, FL_HIDDEN); lv_obj_add_flag(a->m_new, FL_HIDDEN); }
     if (!a->hidden && a->msg_on) lv_obj_clear_flag(a->box, FL_HIDDEN); else lv_obj_add_flag(a->box, FL_HIDDEN);
-    set_bg_color(a->zout_v, a->has_src && a->view.z > 1u ? BTN_GRAY : C_CARD);         /* dimmed: nothing to zoom, or at the limit */
-    set_bg_color(a->zin_v, a->has_src && a->view.z < PF_ZOOM_MAX ? BTN_GRAY : C_CARD);
 }
 /* ms 0: shown until replaced or cleared */
 static void message(PhotoApp *a, const char *t1, const char *t2, u32 ms) {
@@ -323,9 +323,11 @@ static void camera_launch(PhotoApp *a) {
     cr_fw_launch();
     message(a, "Opening camera...", "on the phone", 0);
 }
+/* The second tap of a double tap can land on a control the first tap just revealed: control clicks right after a picture tap are ignored. */
+static int after_tap(const PhotoApp *a) { return a->t_tap && lv_tick_get() - a->t_tap < TZ_DTAP_MS; }
 static void shoot_ev(lv_event_t *e) {
     PhotoApp *a = (PhotoApp *)lv_event_get_user_data(e);
-    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS) return;
+    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS || after_tap(a)) return;
     if (a->counting) { a->counting = 0; lv_obj_add_flag(a->count, FL_HIDDEN); message(a, "Timer cancelled", "", MSG_FAIL_MS); return; }
     if (a->pending || a->cam == CAM_LAUNCHING) return;
     if (!nt_fw_linked()) { message(a, "Phone disconnected", "Reconnect the phone", MSG_FAIL_MS); return; }
@@ -341,15 +343,29 @@ static void res_label(PhotoApp *a) {
     static const char *const names[] = { "Auto", "Small", "Normal", "Large" };
     set_txt(a->res_l, a->cres, names[a->res_i % 4u]);
 }
+/* The last timer and size choices, kept in /user/photocfg.bin (photocfg.h) so they survive closing the app. */
+static void cfg_save(PhotoApp *a) {
+    u8 raw[PC_BYTES]; i32 fd = f_open(PC_PATH, "w");
+    if (fd < 0) return;
+    pc_encode(raw, a->timer_i, a->res_i);
+    f_write(fd, raw, PC_BYTES); f_close(fd);
+}
+static void cfg_load(PhotoApp *a) {
+    u8 raw[PC_BYTES + 1u]; u32 n = 0, t, r; i32 fd = f_open(PC_PATH, "r");
+    if (fd < 0) return;
+    { i32 k = f_read(fd, raw, sizeof raw); if (k > 0) n = (u32)k; }
+    f_close(fd);
+    if (pc_parse(raw, n, CR_TIMERS, &t, &r)) { a->timer_i = t; a->res_i = r; }
+}
 static void res_ev(lv_event_t *e) {
     PhotoApp *a = (PhotoApp *)lv_event_get_user_data(e);
-    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS || a->counting) return;
-    a->res_i = (a->res_i + 1u) % 4u; res_label(a);                 /* Auto (the companion's setting), Small, Normal, Large: sent with each request */
+    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS || after_tap(a) || a->counting) return;
+    a->res_i = (a->res_i + 1u) % 4u; res_label(a); cfg_save(a);                 /* Auto (the companion's setting), Small, Normal, Large: sent with each request */
 }
 static void tmr_ev(lv_event_t *e) {
     PhotoApp *a = (PhotoApp *)lv_event_get_user_data(e);
-    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS || a->counting) return;
-    a->timer_i = (a->timer_i + 1u) % CR_TIMERS; timer_label(a);
+    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS || after_tap(a) || a->counting) return;
+    a->timer_i = (a->timer_i + 1u) % CR_TIMERS; timer_label(a); cfg_save(a);
 }
 static void tick(lv_timer_t *t) {
     PhotoApp *a = (PhotoApp *)timer_user_data(t); u32 now = lv_tick_get();
@@ -361,12 +377,12 @@ static void tick(lv_timer_t *t) {
 }
 static void btn_ev(lv_event_t *e) {
     PhotoApp *a = (PhotoApp *)lv_event_get_user_data(e);
-    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS || a->counting) return;
+    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS || after_tap(a) || a->counting) return;
     a->menu = !a->menu; sync_controls(a);                          /* the picture button opens or closes the two load buttons */
 }
 static void menu_ev(lv_event_t *e) {
     PhotoApp *a = (PhotoApp *)lv_event_get_user_data(e); u32 c0 = 0;
-    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS || a->counting) return;
+    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS || after_tap(a) || a->counting) return;
     a->menu = 0;
     if (lv_event_get_target(e) == a->m_new) { sync_controls(a); request(a, 0); return; }
     if (a->pending) { sync_controls(a); return; }                  /* the answer to a request is on its way */
@@ -383,7 +399,7 @@ static void scrim_ev(lv_event_t *e) {
 /* previous (older) and next (newer) of the kept pictures */
 static void nav_ev(lv_event_t *e) {
     PhotoApp *a = (PhotoApp *)lv_event_get_user_data(e); u32 to;
-    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS || a->counting || a->pending) return;
+    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS || after_tap(a) || a->counting || a->pending) return;
     if (lv_event_get_target(e) == a->prev) { if (a->cur + 1u >= a->kept) return; to = a->cur + 1u; }
     else { if (!a->cur) return; to = a->cur - 1u; }
     a->cur = to; sync_controls(a);
@@ -391,7 +407,7 @@ static void nav_ev(lv_event_t *e) {
 }
 static void zoom_ev(lv_event_t *e) {
     PhotoApp *a = (PhotoApp *)lv_event_get_user_data(e);
-    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS) return;
+    if (lv_event_get_code(e) != EV_CLICKED || lv_tick_get() - a->t0 < GUARD_MS || after_tap(a)) return;
     if (lv_event_get_target(e) == a->zin) zoom_to(a, a->view.z * 2u); else zoom_to(a, a->view.z / 2u);
 }
 /* press, drag, release on the picture: a drag pans the zoomed picture, a release without movement toggles the controls */
@@ -399,7 +415,10 @@ static void img_ev(lv_event_t *e) {
     PhotoApp *a = (PhotoApp *)lv_event_get_user_data(e); u32 code = lv_event_get_code(e);
     if (code != EV_PRESSED && code != EV_PRESSING && code != EV_RELEASED) return;
     if (code == EV_RELEASED) {
-        if (!a->drift && lv_tick_get() - a->t0 >= GUARD_MS && a->has_photo) { a->menu = 0; a->hidden = !a->hidden; sync_controls(a); }
+        if (!a->drift && lv_tick_get() - a->t0 >= GUARD_MS && a->has_photo) {
+            a->t_tap = lv_tick_get() | 1u; a->menu = 0; a->hidden = !a->hidden; sync_controls(a);      /* the first tap of a double tap toggles too; the second undoes it */
+            if (tz_tap(&a->tap, lv_tick_get())) { a->hidden = !a->hidden; sync_controls(a); zoom_to(a, tz_target(a->view.z, PF_ZOOM_MAX)); }
+        } else tz_break(&a->tap);
         if (a->dirty) redraw(a);                                  /* the last bit of a drag */
         return;
     }
@@ -407,7 +426,7 @@ static void img_ev(lv_event_t *e) {
     if (code == EV_PRESSED) { a->down_x = a->pt[0]; a->down_y = a->pt[1]; a->drift = 0; }
     else {
         i32 mx = a->pt[0] - a->down_x, my = a->pt[1] - a->down_y, dx = a->pt[0] - a->last_x, dy = a->pt[1] - a->last_y;
-        if ((mx < 0 ? -mx : mx) + (my < 0 ? -my : my) > TAP_SLOP) a->drift = 1;
+        if (tz_drag(mx, my)) a->drift = 1;
         if (a->drift && a->has_src && a->view.z > 1u && (dx || dy)) {
             i32 ox = a->view.ox, oy = a->view.oy;
             pf_view_pan(&a->view, dx, dy);
@@ -422,7 +441,7 @@ static void *photo_create(lv_obj_t *root) {
     lv_obj_t *vis;
     if (!a) return 0;
     fill8(a, 0, sizeof(PhotoApp));
-    a->magic = PH_MAGIC; a->t0 = lv_tick_get(); a->timer_i = CR_TIMER_DEFAULT; a->view.z = 1;
+    a->magic = PH_MAGIC; a->t0 = lv_tick_get(); a->timer_i = CR_TIMER_DEFAULT; a->view.z = 1; cfg_load(a);
     a->anchor = lv_obj_create(root);                               /* first child of the root: how the topic callback finds this state */
     lv_obj_set_size(a->anchor, 1, 1); lv_obj_add_flag(a->anchor, FL_HIDDEN); OBJ_USER_DATA(a->anchor) = a;
     a->pix = (u8 *)app_malloc(FRAME_BYTES);

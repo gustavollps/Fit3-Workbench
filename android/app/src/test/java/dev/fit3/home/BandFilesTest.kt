@@ -75,6 +75,21 @@ class BandFilesTest {
         assertThrows(BandFiles.WriteNotStarted::class.java) { bad.write("/user/x", byteArrayOf(1)) }
     }
     @Test fun missingFileIsNull() = assertNull(client(MockBand()).read("/user/nope"))
+    @Test fun readRetryAsksAgainAfterThePauseOnlyWhenTheFirstReadIsNull() {
+        val pauses = ArrayList<Long>()
+        val band = MockBand(hashMapOf("/user/a" to byteArrayOf(1, 2, 3)))
+        val files = BandFiles(band.input, band.output) { pauses.add(it) }
+        assertArrayEquals(byteArrayOf(1, 2, 3), files.readRetry("/user/a"))
+        assertFalse(pauses.contains(BandFiles.RETRY_PAUSE_MS))
+        assertNull(files.readRetry("/user/nope"))
+        assertTrue(pauses.contains(BandFiles.RETRY_PAUSE_MS))
+    }
+    @Test fun appListOfAnEmptyBandIsScannedTwiceAndAFilledOneOnce() {
+        val pauses = ArrayList<Long>()
+        val empty = MockBand(); val ef = BandFiles(empty.input, empty.output) { }
+        assertTrue(BandInstall.list(ef, { pauses.add(it) }).all { it == null })
+        assertEquals(listOf(BandFiles.RETRY_PAUSE_MS), pauses)
+    }
     @Test fun unexpectedReadResponseIsAnErrorNotMissing() {
         val b = MockBand(readReplyOverride = "ERROR")
         assertThrows(BandFiles.BandException::class.java) { client(b).read("/user/nope") }
@@ -87,6 +102,7 @@ class BandFilesTest {
         assertTrue(b.log.none { it == "300" })
     }
     @Test fun rejectsPathsOutsideUser() {
+        org.junit.Assume.assumeFalse("a read-any probe build allows reading other paths", BuildConfig.PROBE_READ_ANY)
         assertThrows(IllegalArgumentException::class.java) { client(MockBand()).write("/system/x", byteArrayOf(1)) }
         assertThrows(IllegalArgumentException::class.java) { client(MockBand()).read("/etc/passwd") }
         assertThrows(IllegalArgumentException::class.java) { client(MockBand()).write("/user/a,b", byteArrayOf(1)) }

@@ -1,7 +1,6 @@
 package dev.fit3.home
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.location.Geocoder
 import android.os.Build
 import android.view.ViewGroup
@@ -40,9 +39,9 @@ object MapAreaSelector {
         panel.addView(map, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(360)))
         val attribution = TextView(act).apply { text = "© OpenStreetMap contributors · openstreetmap.org/copyright"; textSize = 11f }
         panel.addView(attribution)
-        val dialog = AlertDialog.Builder(act).setTitle("Select map area").setView(panel).setNegativeButton("Cancel", null).setPositiveButton("Download", null).create()
+        val dialog = AppDialog.Builder(act).setTitle("Select map area").setView(panel).setNegativeButton("Cancel", null).setPositiveButton("Download", null).create()
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            dialog.getButton(AppDialog.BUTTON_POSITIVE).setOnClickListener {
                 map.evaluateJavascript("JSON.stringify(selection())") { answer ->
                     try {
                         val decoded = org.json.JSONTokener(answer).nextValue() as String

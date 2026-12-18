@@ -1,7 +1,6 @@
 package dev.fit3.home
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
@@ -39,18 +38,19 @@ class SetupGuide(
         content.addView(ui.body(act.getString(R.string.setup_intro)))
         val steps = listOf(R.string.setup_prepare, R.string.setup_firmware, R.string.setup_pair,
             R.string.setup_permissions, R.string.setup_apps, R.string.setup_notification, R.string.setup_test)
-        lateinit var dialog: AlertDialog
+        lateinit var dialog: AppDialog
         val pingStatus = ui.muted(BandProof.status(act)).apply { setPadding(0, ui.dp(8), 0, 0) }
         val notificationStatus = ui.muted("")
         val pingActionStatus = ui.muted("")
-        fun action(label: Int, click: () -> Unit) {
-            content.addView(ui.secondary(act.getString(label), click), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(6) })
+        fun actionIn(parent: LinearLayout, label: Int, click: () -> Unit) {
+            parent.addView(ui.secondary(act.getString(label), click), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(6) })
         }
+        fun action(label: Int, click: () -> Unit) = actionIn(content, label, click)
         fun navigate(click: () -> Unit) { dialog.dismiss(); click() }
         steps.forEachIndexed { index, text ->
             val key = "step_$index"
             content.addView(CheckBox(act).apply {
-                this.text = act.getString(text)
+                this.text = styledGuideText(ui, act.getString(text))
                 textSize = 15f
                 setTextColor(ui.color(R.color.text))
                 setPadding(0, ui.dp(12), 0, ui.dp(12))
@@ -60,11 +60,21 @@ class SetupGuide(
             when (index) {
                 0 -> action(R.string.setup_permissions_button, requestPermissions)
                 1 -> {
-                    action(R.string.setup_bluetooth) { openSetupSystemSettings(act, Settings.ACTION_BLUETOOTH_SETTINGS) }
-                    action(R.string.setup_system_apps) { openSetupSystemSettings(act, Settings.ACTION_APPLICATION_SETTINGS) }
-                    action(R.string.setup_firmware_button) { navigate(openFirmware) }
+                    val box = ui.outlinedBox()
+                    box.addView(ui.text("", 16f, ui.color(R.color.text), bold = true).apply { this.text = styledGuideText(ui, act.getString(R.string.setup_firmware_stock_title)); setPadding(0, 0, 0, ui.dp(8)) })
+                    box.addView(ui.body("").apply { this.text = styledGuideText(ui, act.getString(R.string.setup_firmware_stock)) })
+                    actionIn(box, R.string.setup_wearable_info) { openAppInfo(act, WEARABLE_PACKAGE) }
+                    actionIn(box, R.string.setup_plugin_info) { openAppInfo(act, FIT3_PLUGIN_PACKAGE) }
+                    actionIn(box, R.string.setup_bluetooth) { openSetupSystemSettings(act, Settings.ACTION_BLUETOOTH_SETTINGS) }
+                    actionIn(box, R.string.setup_system_apps) { openSetupSystemSettings(act, Settings.ACTION_APPLICATION_SETTINGS) }
+                    actionIn(box, R.string.setup_firmware_button) { navigate(openFirmware) }
+                    content.addView(box)
                 }
-                2 -> action(R.string.setup_wearable_button) { navigate(openWearable) }
+                2 -> {
+                    action(R.string.setup_wearable_info) { openAppInfo(act, WEARABLE_PACKAGE) }
+                    action(R.string.setup_plugin_info) { openAppInfo(act, FIT3_PLUGIN_PACKAGE) }
+                    action(R.string.setup_wearable_button) { navigate(openWearable) }
+                }
                 3 -> {
                     action(R.string.setup_permissions_button, requestPermissions)
                     action(R.string.setup_permissions_settings, openAppPermissions)
@@ -108,7 +118,7 @@ class SetupGuide(
         }
         content.addView(ui.body(act.getString(R.string.setup_optional)))
         val scroll = ScrollView(act).apply { addView(content) }
-        dialog = AlertDialog.Builder(act).setTitle(R.string.setup_title).setView(scroll)
+        dialog = AppDialog.Builder(act).setTitle(R.string.setup_title).setView(scroll)
             .setPositiveButton(R.string.setup_close, null)
             .setNeutralButton(R.string.setup_open_settings) { _, _ -> openSettings() }
             .create()
@@ -130,4 +140,33 @@ class SetupGuide(
 internal fun openSetupSystemSettings(act: Activity, action: String) {
     runCatching { act.startActivity(Intent(action)) }
         .onFailure { Toast.makeText(act, R.string.setup_action_unavailable, Toast.LENGTH_LONG).show() }
+}
+
+private const val WEARABLE_PACKAGE = "com.samsung.android.app.watchmanager"
+private const val FIT3_PLUGIN_PACKAGE = "com.samsung.wearable.fit3plugin"
+
+/** Android's own app-info screen for [pkg] (the standard details action works without package visibility). */
+internal fun openAppInfo(act: Activity, pkg: String) {
+    runCatching { act.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$pkg"))) }
+        .onFailure { Toast.makeText(act, R.string.setup_action_unavailable, Toast.LENGTH_LONG).show() }
+}
+
+/**
+ * Two-level emphasis in guide strings: {{text}} is a hazard (bold, danger colour, also the Samsung app names to act on),
+ * **text** is a key action (bold only). Markers do not nest.
+ */
+internal fun styledGuideText(ui: Ui, raw: String): CharSequence {
+    val out = android.text.SpannableStringBuilder()
+    val marker = Regex("""\{\{(.+?)\}\}|\*\*(.+?)\*\*""")
+    var at = 0
+    for (m in marker.findAll(raw)) {
+        out.append(raw, at, m.range.first)
+        val hazard = m.groups[1] != null
+        val start = out.length
+        out.append((m.groups[1] ?: m.groups[2])!!.value)
+        out.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, out.length, 0)
+        if (hazard) out.setSpan(android.text.style.ForegroundColorSpan(ui.color(R.color.danger_strong)), start, out.length, 0)
+        at = m.range.last + 1
+    }
+    return out.append(raw, at, raw.length)
 }

@@ -2,7 +2,6 @@ package dev.fit3.home
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.view.View
 import android.widget.*
@@ -145,7 +144,7 @@ class ShortcutsCard(private val act: Activity, private val ui: Ui, private val o
         if (missing()) { openInstallPage(); return }
         val slots = ShortcutsModel.options(names, cells, cell).let { base -> if (cells[cell] != ShortcutsModel.NONE && cells[cell] !in base) base + cells[cell] else base }
         val list = ui.column().apply { setPadding(ui.dp(20), ui.dp(4), ui.dp(20), ui.dp(8)) }
-        val dialog = AlertDialog.Builder(act).setTitle(act.getString(R.string.shortcuts_pick, cell + 1))
+        val dialog = AppDialog.Builder(act).setTitle(act.getString(R.string.shortcuts_pick, cell + 1))
             .setView(ScrollView(act).apply { addView(list) }).setNegativeButton(R.string.cancel, null).create()
         fun apply(change: () -> Unit) { change(); dirty = true; prefs.edit().putBoolean("dirty", true).apply(); remember(); render(); dialog.dismiss() }
         list.addView(ui.muted("Choose an app. To reorder, hold a chosen app for a second, then drag it to another cell."))
@@ -161,7 +160,7 @@ class ShortcutsCard(private val act: Activity, private val ui: Ui, private val o
 
     private fun confirmRead() {
         if (!dirty) { run(false); return }
-        AlertDialog.Builder(act).setTitle("Replace draft?").setMessage("Reading from the band will replace your unsaved shortcuts.")
+        AppDialog.Builder(act).setTitle("Replace draft?").setMessage("Reading from the band will replace your unsaved shortcuts.")
             .setPositiveButton("Read") { _, _ -> run(false) }.setNegativeButton(R.string.cancel, null).show()
     }
 
@@ -182,7 +181,7 @@ class ShortcutsCard(private val act: Activity, private val ui: Ui, private val o
                         if (write) { BandInstall.writeShortcutsCfg(files, BandInstall.encodeShortcutsCfg(toWrite)) { BandLink.reportProgress(InstallProgress.cfgPercent(it)) }; null }
                         else {
                             val table = BandInstall.list(files) { done -> BandLink.reportProgress(done * 90 / BandInstall.SLOTS) }
-                            val cfg = runCatching { files.read(BandInstall.SHORTCUTS_CFG, 64 * 1024, BandLink.rangeCallback(90, 100)) }.getOrNull()
+                            val cfg = files.readRetry(BandInstall.SHORTCUTS_CFG, 64 * 1024, BandLink.rangeCallback(90, 100))
                             ReadResult(table, ShortcutsModel.fromBand(cfg))
                         }
                     }
@@ -198,11 +197,13 @@ class ShortcutsCard(private val act: Activity, private val ui: Ui, private val o
                             runCatching { BandAppsCache.save(act.applicationContext, table, System.currentTimeMillis()) }
                             names = table.map { it?.name }; cells = cfg.first; dirty = false; prefs.edit().putBoolean("dirty", false).apply(); remember()
                             BandUiJobs.finish(act.getString(if (cfg.second) R.string.shortcuts_read_empty else R.string.shortcuts_read_done, names.count { it != null }))
+                            if (cfg.second) ui.failureDialog("No shortcuts found", "The band has no shortcuts, so all cells are empty. If you expected some, read again before saving: saving replaces what the band holds.")
                         }
                     }.onFailure {
                         // A write that stopped after it started leaves the file on the band in an unknown state (the read-back is the check).
                         if (write && it is BandInstall.WriteFailed) DesyncStore.flag(act.applicationContext, BandSection.SHORTCUTS, "saving to the band stopped part-way: ${it.message}")
                         BandUiJobs.finish(errorText(it), true, write)
+                        ui.failureDialog(if (write) "Shortcuts not saved" else "Shortcuts not read", "shortcuts", it, write, retry = { run(write) }, readFromBand = { run(false) })
                     }
                 }
             }

@@ -32,5 +32,13 @@ int main(void) {
       assert(full.e[BP_EVENTS-BP_CONTROL_RESERVE].kind==BP_COMPLETE);
     }
     assert(l.e[3].format==2);
+    { uint8_t eir[240]={3,8,'A','B',5,9,'T','e','s','t',0}; BpLog names={0};
+      bp_add_eir(&names,1,BP_FOUND,0,a,0,2,eir);
+      assert(names.e[0].name_type==9 && names.e[0].name_len==4 && names.e[0].name[0]=='T');
+      eir[0]=240; bp_add_eir(&names,2,BP_FOUND,0,a,0,2,eir);
+      assert(names.e[1].name_type==0 && names.e[1].name_len==0);
+      eir[0]=3; eir[4]=0; bp_add_eir(&names,3,BP_FOUND,0,a,0,2,eir);
+      assert(names.e[2].name_type==8 && names.e[2].name_len==2);
+    }
     puts("btprobe tests passed"); return 0;
 }

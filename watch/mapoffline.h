@@ -117,6 +117,17 @@ MO_FN md_u32 mo_fraction(md_u32 part, md_u32 total) {
     return q;
 }
 MO_FN md_u32 mo_scale(md_u32 n, md_u32 q) { return (n >> 16) * q + (((n & 65535u) * q) >> 16); }
+/* The estimate (distance16 of total, 1/16 m) against the GPS (done_m of a route len_m, which may be a different route): the gap in seconds at the
+   configured pace (tenths of km/h). *late = 1 when the estimate is ahead of the GPS, so the walker is behind the plan. Compared as route fractions. */
+MO_FN md_u32 mo_delta_s(md_u32 distance16, md_u32 total, md_u32 done_m, md_u32 len_m, md_u32 speed, int *late) {
+    md_u32 est_m, d, secs;
+    *late = 0;
+    if (!total || !len_m || !speed) return 0;
+    est_m = mo_scale(len_m, mo_fraction(distance16, total));
+    *late = est_m > done_m; d = *late ? est_m - done_m : done_m - est_m;
+    secs = d * 36u / speed;                               /* metres per second = tenths of km/h / 36 */
+    return secs > 5999u ? 5999u : secs;
+}
 /* floor(n * part / total) without a 64-bit divide. Route lengths are bounded
    by MO_MAX_LENGTH * 16, so twice a remainder plus part fits in 32 bits. */
 MO_FN md_u32 mo_route_scale(md_u32 n, md_u32 part, md_u32 total) {

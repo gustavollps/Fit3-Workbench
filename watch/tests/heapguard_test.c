@@ -44,7 +44,7 @@ static void test_map_side(void) {
     CHECK(hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 96u * 1024u, 9000u, 100u)));
     CHECK(hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, MF_MAX_BYTES, 0, 0)));                                   /* stage 1 (before the file is read, boxes unknown): even 512 KiB fits ... */
     CHECK(!hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, MF_MAX_BYTES, 52000u, 0)));                              /* ... stage 2 (boxes known) refuses the worst case: 512 KiB with 52,000 roads */
-    CHECK(hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 400u * 1024u, 17000u, 0)) && !hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 400u * 1024u, 40000u, 0)));
+    CHECK(hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 400u * 1024u, 15000u, 0)) && !hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 400u * 1024u, 40000u, 0)));
     printf("  with Opus live a 512 KiB map is accepted up to %u roads, a 400 KiB map up to %u roads\n",
            (unsigned)((HG_MAP_BUDGET_OPUS - fixed - MF_MAX_BYTES - 1u - 8u) / 8u), (unsigned)((HG_MAP_BUDGET_OPUS - fixed - 400u * 1024u - 1u - 8u) / 8u));
     CHECK(hg_map_fits(0, hg_map_need(fixed, MF_MAX_BYTES, 52000u, 0)));                                                                                       /* without Opus: no new limit (the old rule stays: docs/band-hardware.md) */

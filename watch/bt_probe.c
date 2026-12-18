@@ -2,7 +2,7 @@
  * Register two native listeners in the BT thread. Never replace the global callback.
  * No unregistration ABI is established; use a verified resident image, never GUI code.
  * The normalized adapter payload contains address, class and RSSI; the source
- * structure also carries an inquiry format byte. No EIR/name pointer is followed.
+ * structure also carries an inquiry format byte and an inline EIR buffer.
  * The probe sends HCI Inquiry/Inquiry Cancel only, never AT^/FI^ or pairing commands. */
 #pragma GCC diagnostic ignored "-Wunused-function"
 #include "ui.h"
@@ -101,7 +101,7 @@ static void bp_adapter(const u8 *p1,u32 event,const u8 *p3) {
      * RSSI at +7 and class-of-device (24 bits) at +12. p1[0x101]
      * is the parser's type (0 ordinary, 1 RSSI, 2 EIR). */
     cod=(u32)p3[12]|((u32)p3[13]<<8)|((u32)p3[14]<<16);
-    bp_add(&r->log,lv_tick_get(),BP_FOUND,cod,p3,p3[7],p1[0x101]);
+    bp_add_eir(&r->log,lv_tick_get(),BP_FOUND,cod,p3,p3[7],p1[0x101],p1[0x101]==2?p1+17:0);
 }
 /* The list dispatcher initializes the code and a second byte for events 2/3.
  * For event 2 the upstream HCI dispatcher copies controller status to byte 0
@@ -264,12 +264,15 @@ static int bp_save(BpResident *r) {
     q=put(q," start_ms="); q=putn(q,t0,1); q=put(q," snapshot_ms="); q=putn(q,lv_tick_get(),1);
     q=put(q," phone_before="); q=putn(q,bp_load(&r->phone_before),1); q=put(q," phone_after="); q=putn(q,bp_load(&r->phone_after),1);
     q=put(q," phone_now="); q=putn(q,F(BP_LINKED,u32,(void))()!=0,1);
-    q=put(q," dropped="); q=putn(q,bp_load(&r->log.dropped),1); q=put(q,"\nms kind value raw_addr raw_rssi format\n");
+    q=put(q," dropped="); q=putn(q,bp_load(&r->log.dropped),1); q=put(q,"\nms kind value raw_addr raw_rssi format name_type name_hex\n");
     for(i=0;i<n;i++) {
         const BpEvent *e=&r->log.e[i];
-        if((u32)(q-buf)>BP_LOG_MAX-80u) { ok=0; break; }
+        unsigned j;
+        if((u32)(q-buf)>BP_LOG_MAX-160u) { ok=0; break; }
         q=putn(q,e->ms,1); q=put(q," "); q=putn(q,e->kind,1); q=put(q," "); q=putn(q,e->value,1); q=put(q," ");
-        q=bp_addr(q,e->addr); q=put(q," "); q=bp_hex(q,e->rssi); q=put(q," "); q=putn(q,e->format,1); q=put(q,"\n");
+        q=bp_addr(q,e->addr); q=put(q," "); q=bp_hex(q,e->rssi); q=put(q," "); q=putn(q,e->format,1); q=put(q," "); q=putn(q,e->name_type,1); q=put(q," ");
+        if(!e->name_len) *q++='-'; else for(j=0;j<e->name_len;j++) q=bp_hex(q,e->name[j]);
+        q=put(q,"\n");
     }
     len=(u32)(q-buf); if(!ok) { app_free(buf); return 0; }
     fd=f_open(BP_PATH,"w"); if(fd<0) { app_free(buf); return 0; }

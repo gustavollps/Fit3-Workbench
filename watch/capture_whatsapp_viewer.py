@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise WhatsApp viewer selection, response matching and picture navigation.
+"""Exercise WhatsApp viewer selection, response matching, the images stacked in one notification, the cache and History.
 
 Run CAPTURE_SCRIPT=watch/capture_whatsapp_viewer.py scripts/capture-watch.
 Notifications and transferred photos are synthetic; this does not test Bluetooth,
@@ -17,12 +17,16 @@ parser = make_parser(__doc__, hub_options=False)
 args = parser.parse_args(); args.install = []
 env = prepare(args, kind="project-hub")
 
+CAMERA = "\U0001F4F7 Photo"
 class Capture(Harness):
     def __init__(self):
-        super().__init__(env, hub_virtual(args, "whatsapp_viewer"), writable=lambda p: p == "/user/noticedump.txt")
-        self.notices = [(1, 11, "com.whatsapp", "First", 1700000000123),
-                        (2, 12, "com.whatsapp", "Second", 1700000001456),
-                        (3, 50, "dev.fit3.home", "Fit 3 Link", 0)]
+        super().__init__(env, hub_virtual(args, "whatsapp_viewer"), writable=lambda p: p == "/user/noticedump.txt" or p.startswith("/user/wac"))
+        self.notices = [(1, 11, "com.whatsapp", "First", 1700000000123, CAMERA),
+                        (2, 12, "com.whatsapp", "Second", 1700000001456, CAMERA),        # three records of one band stack (same key and title)
+                        (2, 8, "com.whatsapp", "Second", 1700000000456, CAMERA),
+                        (2, 7, "com.whatsapp", "Second", 1700000000056, CAMERA),
+                        (4, 13, "com.whatsapp", "Chat", 1700000002000, "hello"),          # no camera emoji: not listed
+                        (3, 50, "dev.fit3.home", "Fit 3 Link", 0, "")]
         self.sent = []; self.point = (128, 200)
         self.e.hook(0x2c0e6ef4, lambda em: 1)
         self.e.hook(0x2c0ed1f8, self.fetch_notice)
@@ -31,10 +35,10 @@ class Capture(Harness):
         self.e.hook(0x2c224f2c, lambda em: 0)
         self.e.hook(0x2c279310, lambda em: self.e.write(em.arg(1), struct.pack("<ii", *self.point)) or 0)
     def put_notice(self, rec, n):
-        key, seq, pkg, title, timestamp = n
+        key, seq, pkg, title, timestamp, text = n
         self.e.write(rec, bytes([0x20, 1])); self.e.w32(rec + 0x118, key); self.e.w32(rec + 0x124, seq)
         self.e.write(rec + 0x1b0, struct.pack("<Q", timestamp))
-        for off, value in ((0x1b8, title), (0x524, pkg)):
+        for off, value in ((0x1b8, title), (0x25a, text), (0x524, pkg)):
             self.e.write(rec + off, value.encode() + b"\0")
     def fetch_notice(self, em):
         group = [n for n in self.notices if n[0] == em.arg(2)]
@@ -92,24 +96,45 @@ def fingerprint(value):
     h = 2166136261
     for b in value.encode("utf-8"): h = ((h ^ b) * 16777619) & 0xffffffff
     return f"{h:08x}"
-def command(timestamp, title): return f"WA PHOTO {timestamp} {fingerprint(title)} {fingerprint('')}"
+def command(timestamp, title, text=CAMERA): return f"WA PHOTO {timestamp} {fingerprint(title)} {fingerprint(text)}"
 def back(): e.call(A["event_send"], app, 12, 0, max_insns=400_000_000)
 def bubble(image): return bool(e.u32(image + 0x24) & (1 << 15))
-# Picture is the last root child, with image, status and two zoom targets.
-picture = children(e, app)[-1]; image, message, minus, plus = children(e, picture)
+def deliver(seq, timestamp):
+    s.virtual["/user/waphoto.bin"] = photo(seq); s.virtual["/user/waphotost.bin"] = status(seq, timestamp); pump()
+    for path, data in s.written.items():                       # the band's cache copies become readable
+        if path.startswith("/user/wac") and path != "/user/wacidx.bin": s.virtual[path] = bytes(data)
+def sent(): return len(s.sent)
+# Picture is the last root child: image, status, zoom out, zoom in, previous, next.
+picture = children(e, app)[-1]; image, message, minus, plus, older, newer = children(e, picture)
 assert hidden(picture)
-click(find("Second")); assert s.sent[-1] == (50, command(1700000001456, "Second")), s.sent
-assert not hidden(picture) and "Requesting photo..." in labels(picture)
-s.virtual["/user/photo0.bin"] = photo(1)
-s.virtual["/user/waphotost.bin"] = status(1, 1700000000123); pump()
-assert "Requesting photo..." in labels(picture), "response for another timestamp must be ignored"
-s.virtual["/user/waphotost.bin"] = status(1, 1700000001456); pump()
-assert hidden(message), "matched response should load the photo"
-assert bubble(image); click(plus); assert not bubble(image), "zoom must retain pan gestures"
-back(); assert hidden(picture), "back from picture returns to the list"
+assert "Chat" not in labels(app) and "Fit 3 Link" not in labels(app), "only notifications with the camera emoji are listed"
 click(find("First")); assert s.sent[-1] == (50, command(1700000000123, "First")), s.sent
-s.virtual["/user/photo0.bin"] = photo(2); s.virtual["/user/waphotost.bin"] = status(2, 1700000000123); pump()
-assert hidden(message) and bubble(image), "reopening after zoom must restore back gestures at 1x"
+deliver(1, 1700000000123)
+assert hidden(message) and hidden(older) and hidden(newer), "a picture alone in its band stack has no arrows"
+back(); assert hidden(picture), "back from picture returns to the list"
+# "Second": the newest of three band records stacked in one notification (056, 456, 1456).
+T = 1700000001456
+click(find("Second")); assert s.sent[-1] == (50, command(T, "Second")), s.sent
+assert not hidden(picture) and "Requesting photo..." in labels(picture)
+s.virtual["/user/waphotost.bin"] = status(2, 1700000000123); pump()
+assert "Requesting photo..." in labels(picture), "response for another timestamp must be ignored"
+deliver(2, T)
+assert hidden(message) and not hidden(older) and hidden(newer), "the stack's newest picture: only the previous arrow"
+assert bubble(image); click(plus); assert not bubble(image), "zoom must retain pan gestures"
+s.tick += 1000; click(older); assert s.sent[-1] == (50, command(T - 1000, "Second")), "a step asks for that band record's own picture"
+deliver(3, T - 1000)
+assert hidden(message) and not hidden(older) and not hidden(newer) and bubble(image), "the middle picture: both arrows, back at full view"
+n = sent(); click(newer); assert sent() == n and hidden(newer) and not hidden(older), "stepping back to a seen picture uses the band's copy"
+click(older); assert sent() == n and not hidden(newer), "and so does stepping forward again"
+click(older); assert s.sent[-1] == (50, command(T - 1400, "Second")), s.sent
+deliver(4, T - 1400)
+assert hidden(older) and not hidden(newer), "the stack's oldest picture: only the next arrow"
+n = sent(); click(newer); click(newer); assert sent() == n and hidden(newer), "the whole stack is cached"
+back(); assert hidden(picture)
+# History: the stack on top in message order (1456, 456, 056), then First; arrows cross notifications only here.
+click(find("History")); assert not hidden(picture) and hidden(newer) and not hidden(older)
+for _ in range(3): assert not hidden(older); click(older)
+assert hidden(older) and not hidden(newer) and sent() == n, "four cached pictures, walked without a request"
 back(); assert hidden(picture)
 e.call(0x2c27b164, app, max_insns=400_000_000)
 # A BL with a destination outside the loader must not be dereferenced.
@@ -127,8 +152,8 @@ e.write(mailbox, struct.pack("<IIII", 0x31484157, 2, 12, s.tick))
 app = e.call(e.u32(record + 0x1c) & ~1, argument, max_insns=400_000_000)
 assert e.u32(mailbox)==0, "fresh handoff must be consumed"
 assert e.u32(0x200f6be0)==0x57414732, "opening the viewer must arm recognized firmware"
-assert s.sent[-1] == (50, command(1700000001456, "Second")), s.sent
+assert s.sent[-1] == (50, command(1700000001456, "Second")), s.sent     # the new instance's cache index is empty (the index file is not handed back)
 assert "Requesting photo..." in labels(app)
 e.call(0x2c27b164, app, max_insns=400_000_000)
 s.assert_clean("WhatsApp viewer")
-print("WhatsApp viewer selection, matching, zoom and back checks passed")
+print("WhatsApp viewer selection, matching, stack steps, cache, History, zoom and back checks passed")

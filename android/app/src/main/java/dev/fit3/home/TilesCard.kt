@@ -2,7 +2,6 @@ package dev.fit3.home
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.view.View
 import android.view.MotionEvent
@@ -224,7 +223,7 @@ class TilesCard(private val act: Activity, private val ui: Ui) : BandUiJobs.List
 
     private fun confirmRead() {
         if (!dirty) { run(false); return }
-        AlertDialog.Builder(act).setTitle("Replace draft?").setMessage("Reading from the band will replace your unsaved tile choices.")
+        AppDialog.Builder(act).setTitle("Replace draft?").setMessage("Reading from the band will replace your unsaved tile choices.")
             .setPositiveButton("Read") { _, _ -> run(false) }.setNegativeButton(R.string.cancel, null).show()
     }
 
@@ -265,11 +264,13 @@ class TilesCard(private val act: Activity, private val ui: Ui) : BandUiJobs.List
                             runCatching { BandAppsCache.save(act.applicationContext, table, System.currentTimeMillis()) }
                             names = table.map { it?.name }; selection = cfg.first; dirty = false; prefs.edit().putBoolean("dirty", false).apply(); remember()
                             BandUiJobs.finish(act.getString(if (cfg.second) R.string.tiles_read_defaults else R.string.tiles_read_done, names.count { it != null }))
+                            if (cfg.second) ui.failureDialog("No tile settings found", "The band has no tile settings, so yours were written to it. If you expected the band to have its own, read again before changing anything.")
                         }
                     }.onFailure {
                         // A write that stopped after it started leaves the file on the band in an unknown state (the read-back is the check).
                         if (it is BandInstall.WriteFailed) DesyncStore.flag(act.applicationContext, BandSection.TILES, "saving to the band stopped part-way: ${it.message}")
                         BandUiJobs.finish(errorText(it), true, write)
+                        ui.failureDialog(if (write) "Tiles not saved" else "Tiles not read", "tiles", it, write, retry = { run(write) }, readFromBand = { run(false) }, overwrite = { run(true) })
                     }
                 }
             }

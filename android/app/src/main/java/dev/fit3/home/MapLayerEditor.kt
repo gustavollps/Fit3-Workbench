@@ -21,7 +21,7 @@ object MapLayerEditor {
     fun show(act: Activity, ui: Ui, store: MapStore, onApplied: () -> Unit) {
         if (!store.hasLayerSource()) return
         val source = try { store.layerSourceFile.readBytes() } catch (_: Exception) {
-            android.app.AlertDialog.Builder(act).setMessage("The downloaded map is no longer available. Download it again to choose layers.").setPositiveButton("OK", null).show()
+            AppDialog.Builder(act).setMessage("The downloaded map is no longer available. Download it again to choose layers.").setPositiveButton("OK", null).show()
             return
         }
         val dialog = Dialog(act, android.R.style.Theme_Translucent_NoTitleBar)

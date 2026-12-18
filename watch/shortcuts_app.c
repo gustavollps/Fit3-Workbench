@@ -172,7 +172,7 @@ static void sc_pick_close(Sc *t) {
 static void sc_pick_tap(lv_event_t *e) {
     Sc *t = (Sc *)lv_event_get_user_data(e); lv_obj_t *o = lv_event_get_target(e); int k;
     if (lv_event_get_code(e) != EV_CLICKED) return;
-    for (k = 0; k < SC_SLOTS; k++) if (t->prow[k] == o) { u8 slot = t->pslot[k]; motor_once(1, 1); sc_set(t, t->target, slot); sc_pick_close(t); return; }
+    for (k = 0; k < SC_SLOTS; k++) if (t->prow[k] == o) { u8 slot = t->pslot[k]; sc_set(t, t->target, slot); sc_pick_close(t); return; }
 }
 static void sc_pick_open(Sc *t, int cell) {
     int s, k = 0, g, in_grid; char nm[24];
@@ -238,14 +238,13 @@ static void sc_cell(lv_event_t *e) {
     if (code == EV_PRESSED) { t->lp = 0; if (t->note) lv_obj_add_flag(t->note, FL_HIDDEN); return; }
     if (code == EV_LONG_PRESSED) {                              /* the cell is emptied in place (its widget stays: it is the object being pressed) */
         t->lp = 1;                                              /* also on an empty cell: its release must not open the picker */
-        if (t->slot[i] != SC_NONE) { motor_once(1, 1); sc_set(t, i, SC_NONE); }
+        if (t->slot[i] != SC_NONE) { sc_set(t, i, SC_NONE); }
         return;
     }
     if (code != EV_CLICKED) return;
     if (t->lp) { t->lp = 0; return; }                           /* the release of a long press is a click too */
     if (t->slot[i] == SC_NONE) sc_pick_open(t, i);
     else {
-        motor_once(1, 1);
         if (!t->tile) sc_open(t, t->slot[i]);
         else if (!sc_host_open(t, t->slot[i]) && t->note) lv_obj_clear_flag(t->note, FL_HIDDEN);   /* never inside the tile: a map there would lose its drags to the carousel */
     }

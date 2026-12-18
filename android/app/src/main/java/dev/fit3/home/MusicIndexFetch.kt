@@ -26,7 +26,20 @@ object MusicIndexFetch {
 
     /** [fresh], or a [MusicMessages.UserError] telling the user what to do. */
     fun require(ctx: Context, cancelled: () -> Boolean = { false }): MusicIndex.Snapshot =
-        fresh(ctx, cancelled) ?: throw IndexTimeout()
+        fresh(ctx, cancelled) ?: throw (if (bandMusicOutdated(ctx)) MusicMessages.UserError(MusicMessages.INDEX_OUTDATED) else IndexTimeout())
+
+    /** The band's Music app is not the build this companion bundles (an older build publishes no index), judged from the last app table read. */
+    private fun bandMusicOutdated(ctx: Context): Boolean = runCatching {
+        outdated(BandAppUpdates.load(ctx.applicationContext).index, BandAppsCache.load(ctx.applicationContext)?.table)
+    }.getOrDefault(false)
+
+    /** Pure: the table holds a Music app that differs from the bundled entry. Unknown, absent or current is false. */
+    fun outdated(index: BandApps.Index, table: List<BandInstall.Slot?>?): Boolean {
+        val entry = index.entries.firstOrNull { it.file == MUSIC_FILE } ?: return false
+        return BandApps.status(entry, table).state == BandApps.State.DIFFERENT
+    }
+
+    const val MUSIC_FILE = "music_app.f3x"
 
     /** No fresh index in time; nothing on the band was changed. */
     class IndexTimeout : MusicMessages.UserError(MusicMessages.INDEX_TIMEOUT)

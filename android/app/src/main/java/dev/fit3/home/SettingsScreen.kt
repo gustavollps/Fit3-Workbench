@@ -22,6 +22,9 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
     private val firmware = FirmwareCard(act, ui)
     /** The firmware picker's answer, forwarded by MainActivity. */
     fun onFirmwarePicked(uri: android.net.Uri) = firmware.onPicked(uri)
+    private lateinit var permCard: LinearLayout
+    private lateinit var permText: TextView
+    private val permDialog = PermissionsDialog(act, ui) { if (::permCard.isInitialized) renderPermissions() }
     private lateinit var note: TextView
     private lateinit var notifState: TextView
     private lateinit var notifButton: Button
@@ -48,6 +51,10 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
     fun build(): View {
         val (scroll, col) = ui.subScreen(act.getString(R.string.settings_screen_title), act.getString(R.string.settings_screen_subtitle), act.getString(R.string.tab_band)) { onBack() }
         column = col; scrollView = scroll
+        // Permissions: exists only while something the app needs is not granted; re-checked on every visit.
+        permText = ui.body("")
+        permCard = ui.card(ui.heading(act.getString(R.string.perm_settings_title)), permText, ui.secondary(act.getString(R.string.perm_check)) { permDialog.show() })
+        col.addView(permCard)
         // Keep transfers in background.
         val keep = Switch(act).apply {
             text = act.getString(R.string.app_open_title); textSize = 15f; setTextColor(ui.color(R.color.text)); isChecked = AppOpenPolicy.dontOpenIfRunning(act)
@@ -131,7 +138,7 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
         }
         debug = ui.sectionCollapsible(act.getString(R.string.debug_title), tools)
         col.addView(ui.sectionCard(debug))
-        render(); renderPc(); renderPhoto()
+        render(); renderPc(); renderPhoto(); renderPermissions()
         return scroll
     }
 
@@ -185,10 +192,31 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
             scrollView.smoothScrollTo(0, rect.top)
         }
     }
-    fun start() { PosProbeJob.listeners.add(listener); BandLink.listeners.add(listener); firmware.start(); render() }
+    private var shownMissing: List<AppPermissions.Need>? = null
+    /** Shows the section only while a permission is missing; a change also removes the notifications of what was granted. */
+    fun renderPermissions() {
+        if (!::permCard.isInitialized) return
+        val missing = AppPermissions.missing(act)
+        if (missing != shownMissing) { shownMissing = missing; PermissionPrompt.clearGranted(act, missing) }
+        permCard.visibility = if (missing.isEmpty()) View.GONE else View.VISIBLE
+        permText.text = act.getString(R.string.perm_missing, missing.joinToString(", ") { act.getString(PermissionsDialog.titleOf(it)).lowercase() })
+    }
+    /** A permission notification was tapped: scroll to the section and open its pop-up with that button blinking. */
+    fun showPermissions(need: AppPermissions.Need) {
+        renderPermissions()
+        scrollView.post { scrollView.scrollTo(0, 0) }
+        if (AppPermissions.missing(act).isNotEmpty()) permDialog.show(need)
+    }
+    /** A feature found [need] missing while the app is on screen: the pop-up over whatever tab is shown (refreshed, not reopened, if already open). */
+    fun promptPermission(need: AppPermissions.Need) {
+        renderPermissions()
+        if (need in AppPermissions.missing(act)) permDialog.show(need)
+    }
+    fun onPermissionsResult() { renderPermissions(); permDialog.refresh() }
+    fun start() { renderPermissions(); PosProbeJob.listeners.add(listener); BandLink.listeners.add(listener); firmware.start(); render() }
     fun stop() { PosProbeJob.listeners.remove(listener); BandLink.listeners.remove(listener); firmware.stop() }
     /** Once a second while the app is resumed. */
-    fun tick() { if (::receipt.isInitialized) { receipt.text = BandProof.status(act); renderPc(); renderNotification(); renderPhoto(); firmware.tick() } }
+    fun tick() { if (::receipt.isInitialized) { receipt.text = BandProof.status(act); renderPc(); renderNotification(); renderPhoto(); renderPermissions(); if (permDialog.showing) permDialog.refresh(); firmware.tick() } }
 
     private fun renderPhoto() {
         val ok = PhotoRequests.allowed(act)

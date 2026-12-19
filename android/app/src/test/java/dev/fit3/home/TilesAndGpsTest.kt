@@ -30,6 +30,9 @@ class TilesAndGpsTest {
         assertEquals(GpsRequest.Action.NEED_ROUTE, GpsRequest.decide(false, false, true))
         assertEquals(GpsRequest.Action.NEED_LOCATION, GpsRequest.decide(false, true, false))
         assertEquals(GpsRequest.Action.START, GpsRequest.decide(false, true, true))
+        assertEquals(GpsRequest.Action.NEED_PERMISSIONS, GpsRequest.decide(false, true, true, false))
+        assertEquals(GpsRequest.Action.NEED_LOCATION, GpsRequest.decide(false, true, false, false))   // location is asked first
+        assertEquals(GpsRequest.Action.IGNORE, GpsRequest.decide(true, true, true, false))
     }
 
     @Test fun encodeMatchesToolkitFormat() {

@@ -151,11 +151,10 @@ class MainActivity : Activity() {
     }
 
     private fun requestSetupLocation() {
-        if (hasLocationPermission(this)) {
-            Toast.makeText(this, R.string.setup_location_granted, Toast.LENGTH_LONG).show()
-        } else {
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION), 3)
-        }
+        // Location first, then "all the time" (Android asks for them one after the other).
+        val missing = AppPermissions.missingForGps(this)
+        if (AppPermissions.Need.LOCATION !in missing && AppPermissions.Need.BACKGROUND !in missing) Toast.makeText(this, R.string.setup_location_granted, Toast.LENGTH_LONG).show()
+        else mapTab.requestAllPermissions()
     }
 
     private fun requestSetupBattery() {
@@ -168,7 +167,7 @@ class MainActivity : Activity() {
 
     private fun enableSetupNotification(): String {
         val manager = getSystemService(android.app.NotificationManager::class.java)
-        if (!manager.areNotificationsEnabled()) return "Notifications are blocked. Allow them in app settings, then try again."
+        if (!manager.areNotificationsEnabled()) { PermissionPrompt.ask(this, AppPermissions.Need.NOTIFICATIONS, R.string.perm_why_notifications); return "Notifications are blocked. Allow them in app settings, then try again." }
         return runCatching {
             Notifications.show(this)
             NoticeRecovery.reconcile(this)
@@ -179,7 +178,7 @@ class MainActivity : Activity() {
 
     private fun postSetupPing(): String {
         val manager = getSystemService(android.app.NotificationManager::class.java)
-        if (!manager.areNotificationsEnabled()) return "Notifications are blocked. Allow them in app settings, then try again."
+        if (!manager.areNotificationsEnabled()) { PermissionPrompt.ask(this, AppPermissions.Need.NOTIFICATIONS, R.string.perm_why_notifications); return "Notifications are blocked. Allow them in app settings, then try again." }
         return runCatching {
             BandProof.post(this)
             if (manager.getNotificationChannel("fit3-safe-ping")?.importance == android.app.NotificationManager.IMPORTANCE_NONE)
@@ -206,7 +205,7 @@ class MainActivity : Activity() {
         val percent = holder?.let { h ->
             h.progress ?: BandUiJobs.progress.takeIf { BandUiJobs.running && BandUiJobs.owner == h.label && it >= 0 }
         }
-        linkOverlay.text = holder?.let { getString(R.string.band_link_in_use, it.label) + (percent?.let { p -> " · $p%" } ?: "") } ?: ""
+        linkOverlay.text = holder?.let { getString(R.string.band_link_in_use, it.label) + (BandUiJobs.queueText()?.takeIf { BandUiJobs.running && BandUiJobs.owner == holder.label }?.let { " · $it" } ?: "") + (percent?.let { p -> " · $p%" } ?: "") } ?: ""
         linkProgress.visibility = if (percent == null) View.GONE else View.VISIBLE
         if (percent != null) linkProgress.set(percent / 100.0, 0xFFFFCF73.toInt())
         linkOverlay.contentDescription = linkOverlay.text
@@ -233,7 +232,13 @@ class MainActivity : Activity() {
 
     private fun handle(intent: android.content.Intent?) {
         if (intent == null) return
-        if (intent.getStringExtra("tab") == "todo") {
+        val need = intent.getStringExtra(PermissionPrompt.EXTRA_NEED)?.let { n -> AppPermissions.Need.values().firstOrNull { it.name == n } }
+        if (need != null) {
+            // A permission notification (PermissionPrompt): Settings > Permissions, its pop-up open with that button blinking.
+            intent.removeExtra(PermissionPrompt.EXTRA_NEED)
+            showBandSettings(); settings.showPermissions(need)
+        }
+        else if (intent.getStringExtra("tab") == "todo") {
             val item = intent.getStringExtra(TodoLists.EXTRA_ITEM)
             intent.removeExtra("tab"); intent.removeExtra(TodoLists.EXTRA_ITEM)
             select(TAB_TODO); todoLists.openItem(item)
@@ -328,6 +333,7 @@ class MainActivity : Activity() {
     override fun onStop() { BandLink.listeners.remove(linkListener); MusicImportJob.listeners.remove(linkListener); BandPrepare.listeners.remove(linkListener); BandUiJobs.remove(linkJobListener); mapTab.stop(); musicTab.stop(); settings.stop(); window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); super.onStop() }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        mapTab.onPermissionsResult(); settings.onPermissionsResult()
         if (requestCode == 31) todoLists.permissionResult(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
@@ -344,9 +350,12 @@ class MainActivity : Activity() {
         if (tab == TAB_TODO) todoLists.show()
         receiptHandler.removeCallbacks(receiptRefresh)
         receiptHandler.post(receiptRefresh)
+        // A feature that finds a permission missing while the app is on screen opens the pop-up over the current tab (PermissionPrompt).
+        PermissionPrompt.foreground = { need -> if (!isFinishing && !isDestroyed) settings.promptPermission(need) }
     }
     override fun onPause() {
         if (labelsOpen) homeSettings?.saveOnExit()
+        PermissionPrompt.foreground = null
         receiptHandler.removeCallbacks(receiptRefresh)
         if (tab == TAB_TODO) todoLists.hide()
         resumed = false

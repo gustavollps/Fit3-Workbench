@@ -10,7 +10,7 @@ import java.nio.ByteOrder
  */
 data class GpsStatus(val seq: Int, val state: State, val reason: Reason) {
     enum class State(val code: Int) { IDLE(0), ACQUIRING(1), UNAVAILABLE(2), STOPPED(3) }
-    enum class Reason(val code: Int) { NONE(0), PERMISSION(1), LOCATION_OFF(2), TIMEOUT(3), PROVIDER(4), NO_ROUTE(5), START_REQUIRED(6) }
+    enum class Reason(val code: Int) { NONE(0), PERMISSION(1), LOCATION_OFF(2), TIMEOUT(3), PROVIDER(4), NO_ROUTE(5), START_REQUIRED(6), PERMISSIONS(7) }
 
     fun encode(): ByteArray =
         ByteBuffer.allocate(SIZE).order(ByteOrder.LITTLE_ENDIAN).put(MAGIC).putInt(seq).put(state.code.toByte()).put(reason.code.toByte()).putShort(0).array()
@@ -38,14 +38,15 @@ data class GpsStatus(val seq: Int, val state: State, val reason: Reason) {
 
         /**
          * Report unavailable permissions/providers even if a recent fix remains on screen. Otherwise a current fix means IDLE;
-         * no usable fix after [timeoutMs] means timeout, and before then still ACQUIRING.
+         * no usable fix after [timeoutMs] means timeout (or [Reason.PERMISSIONS] when another blocking permission, such as background location, is missing: the likely cause), and before then still ACQUIRING.
          */
-        fun evaluate(permission: Boolean, providerExists: Boolean, providerEnabled: Boolean, hasFix: Boolean, elapsedMs: Long, timeoutMs: Long = FIX_TIMEOUT_MS): Pair<State, Reason> = when {
+        fun evaluate(permission: Boolean, providerExists: Boolean, providerEnabled: Boolean, hasFix: Boolean, elapsedMs: Long, timeoutMs: Long = FIX_TIMEOUT_MS,
+                     otherPermissionsMissing: Boolean = false): Pair<State, Reason> = when {
             !permission -> State.UNAVAILABLE to Reason.PERMISSION
             !providerExists -> State.UNAVAILABLE to Reason.PROVIDER
             !providerEnabled -> State.UNAVAILABLE to Reason.LOCATION_OFF
             hasFix -> State.IDLE to Reason.NONE
-            elapsedMs >= timeoutMs -> State.UNAVAILABLE to Reason.TIMEOUT
+            elapsedMs >= timeoutMs -> State.UNAVAILABLE to if (otherPermissionsMissing) Reason.PERMISSIONS else Reason.TIMEOUT
             else -> State.ACQUIRING to Reason.NONE
         }
     }

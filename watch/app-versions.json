@@ -277,6 +277,10 @@
   {
    "sha256": "27e37f3d4874f96d9e9cbfeb879539db1c1f84a0ebb005ecc6b4e456d2effc93",
    "version": "1.43"
+  },
+  {
+   "sha256": "68d270432179de3ac1fec630ab5935b012f713e0b5f8ca3473a0e7c354627182",
+   "version": "1.44"
   }
  ],
  "Map probe": [

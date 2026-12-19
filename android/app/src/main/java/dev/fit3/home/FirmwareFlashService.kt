@@ -283,7 +283,8 @@ class FirmwareFlashService : Service() {
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Firmware update", NotificationManager.IMPORTANCE_LOW))
         val b = Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_notification_band).setContentTitle("Fit 3 firmware update")
             .setContentText(text).setOngoing(true).setOnlyAlertOnce(true).setProgress(100, percent, indeterminate)
-            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).putExtra("tab", "band").addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            // Its own request code: extras do not tell PendingIntents apart, so sharing BandLinkNotice's 0 made FLAG_UPDATE_CURRENT send the link notice's tap to Settings > Debug.
+            .setContentIntent(PendingIntent.getActivity(this, 3, Intent(this, MainActivity::class.java).putExtra("tab", "band").addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         if (FirmwareJob.stoppable || !FirmwareJob.running.get())
             b.addAction(Notification.Action.Builder(null, "Stop", PendingIntent.getService(this, 1, Intent(this, FirmwareFlashService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)).build())
         if (android.os.Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION, b.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)

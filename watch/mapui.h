@@ -196,14 +196,14 @@ MU_FN void mu_rbox_col(MdCanvas *c, int x0, int y0, int x1, int y1, int r, md_u1
     }
 }
 MU_FN void mu_rbox(MdCanvas *c, int x0, int y0, int x1, int y1, int r) { mu_rbox_col(c, x0, y0, x1, y1, r, MU_DARK); }
-MU_FN void mu_gps_card(MdCanvas *c) { mu_rbox(c, 12, 104, 244, 190, 18); }
 /* Popups retain LVGL hit targets and labels; these bitmap surfaces share the
    same smoothed corners as the controls, including over a changing map. */
+#define MU_PANEL 0x1082u                   /* the rounded background box of every modal message */
+MU_FN void mu_modal_card(MdCanvas *c, int y0, int y1) { mu_rbox_col(c, 8, y0, 248, y1, 22, MU_PANEL); }
 MU_FN void mu_popup(MdCanvas *c, int kind, int top, int buttons) {
     int i;
     if (kind == 1) {
-        mu_rbox_col(c,28,110,228,260,24,0x1082u);
-        if (buttons) { mu_rbox(c,36,190,124,238,24); mu_rbox(c,132,190,220,238,24); }
+        if (buttons) for (i=0; i<2; i++) mu_rbox(c,48,top+i*68,208,top+i*68+56,16);
     } else if (kind == 2) {
         for (i=0; i<3; i++) mu_rbox(c,48,top+i*68,208,top+i*68+56,16);
     } else if (kind == 3) {

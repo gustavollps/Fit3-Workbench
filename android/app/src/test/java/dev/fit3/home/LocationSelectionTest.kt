@@ -54,4 +54,14 @@ class LocationSelectionTest {
         assertEquals(20.0, LocationSelection.ageAdjusted(fix(20.0), 10_000).accuracyM, 1e-9)
         assertEquals(20.0 + 2.0 * 90, LocationSelection.ageAdjusted(fix(20.0), 100_000).accuracyM, 1e-9)
     }
+
+    @Test fun usableFixOutlivesTheFreshWindowButNotTheCachedOne() {
+        val sel = LocationSelection()
+        assertFalse(sel.hasUsableFix(0))
+        assertTrue(sel.offer(Fix(1.0, 1.0, 10.0), 100_000, 100_000))
+        assertFalse(sel.hasFreshFix(100_000 + LocationSelection.MAX_AGE_MS + 1))
+        assertTrue(sel.hasUsableFix(100_000 + LocationSelection.MAX_AGE_MS + 1))
+        assertTrue(sel.hasUsableFix(100_000 + LocationSelection.CACHED_MAX_AGE_MS))
+        assertFalse(sel.hasUsableFix(100_000 + LocationSelection.CACHED_MAX_AGE_MS + 1))
+    }
 }

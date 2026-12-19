@@ -21,7 +21,7 @@ object GpsRequest {
     private const val NOTIFICATION = 21
     const val EXTRA_START = "start_gps"
 
-    enum class Action { IGNORE, NEED_ROUTE, NEED_LOCATION, START }
+    enum class Action { IGNORE, NEED_ROUTE, NEED_LOCATION, NEED_PERMISSIONS, START }
 
     // An OFF reply may arrive after startForegroundService returns but before its
     // onStartCommand. Remember that cancellation until the service consumes it.
@@ -35,22 +35,29 @@ object GpsRequest {
         return cancelled
     }
 
-    /** Pure decision, in this order: a feed already running is left alone; a route is needed; then the location permission. */
-    fun decide(running: Boolean, hasRoute: Boolean, hasLocation: Boolean): Action = when {
+    /** Pure decision, in this order: a feed already running is left alone; a route is needed; then the location permission, then the other blocking ones ([AppPermissions]). */
+    fun decide(running: Boolean, hasRoute: Boolean, hasLocation: Boolean, hasOtherPermissions: Boolean = true): Action = when {
         running -> Action.IGNORE
         !hasRoute -> Action.NEED_ROUTE
         !hasLocation -> Action.NEED_LOCATION
+        !hasOtherPermissions -> Action.NEED_PERMISSIONS
         else -> Action.START
     }
 
     fun handle(context: Context) {
         val hasLocation = hasLocationPermission(context)
         // The actual map is read on the band connection, so an area map needs no route.
-        val action = decide(PosFeedJob.running, true, hasLocation)
+        val action = decide(PosFeedJob.running, true, hasLocation, !AppPermissions.blockedOtherThanLocation(context))
         when (action) {
             Action.IGNORE -> {}
             Action.NEED_ROUTE -> { post(context, R.string.gps_need_route, openApp(context, start = false)); tellBand(context, GpsStatus.Reason.NO_ROUTE) }
-            Action.NEED_LOCATION -> { post(context, R.string.gps_need_location, openApp(context, start = true)); tellBand(context, GpsStatus.Reason.PERMISSION) }
+            // Notification plus, with the app on screen, the Settings pop-up with that permission's button blinking (PermissionPrompt).
+            Action.NEED_LOCATION -> { cancel(context); PermissionPrompt.ask(context, AppPermissions.Need.LOCATION, R.string.gps_need_location); tellBand(context, GpsStatus.Reason.PERMISSION) }
+            Action.NEED_PERMISSIONS -> {
+                cancel(context)
+                val need = AppPermissions.missing(context).firstOrNull { it.blocking && it != AppPermissions.Need.LOCATION } ?: AppPermissions.Need.BACKGROUND
+                PermissionPrompt.ask(context, need, R.string.gps_need_permissions); tellBand(context, GpsStatus.Reason.PERMISSIONS)
+            }
             Action.START -> try {
                 queueBandStart()
                 PosFeedService.start(context, false, bandRequest = true)

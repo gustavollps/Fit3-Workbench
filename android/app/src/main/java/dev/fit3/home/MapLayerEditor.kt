@@ -24,28 +24,12 @@ object MapLayerEditor {
             AppDialog.Builder(act).setMessage("The downloaded map is no longer available. Download it again to choose layers.").setPositiveButton("OK", null).show()
             return
         }
-        val dialog = Dialog(act, android.R.style.Theme_Translucent_NoTitleBar)
         val executor = Executors.newSingleThreadExecutor()
         val revision = AtomicInteger()
         var closed = false
         var latest: MapLayers? = null
         val initial = store.currentLayers
-        val root = ui.column().apply {
-            setPadding(ui.dp(20), ui.dp(20), ui.dp(20), ui.dp(16)); setBackgroundColor(0xFF111111.toInt())
-            @Suppress("DEPRECATION")
-            setOnApplyWindowInsetsListener { view, insets ->
-                view.setPadding(ui.dp(20) + insets.systemWindowInsetLeft, ui.dp(20) + insets.systemWindowInsetTop,
-                    ui.dp(20) + insets.systemWindowInsetRight, ui.dp(16) + insets.systemWindowInsetBottom)
-                insets
-            }
-        }
-        val heading = ui.heading("Choose map layers")
-        val close = ui.secondary("Close") { dialog.dismiss() }
-        root.addView(ui.titleRow(heading, null, close))
-        root.addView(ui.muted("Choose what to include. The preview and file size update together."))
         val content = ui.column()
-        val scroll = ScrollView(act).apply { isFillViewport = false; addView(content) }
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         val grey = ui.color(R.color.text_secondary)
         val colors = intArrayOf(150, 120, 90, 70).map { Color.argb(it, Color.red(grey), Color.green(grey), Color.blue(grey)) }.toIntArray()
         val preview = MapPreviewView(act, colors, MapTab.ROUTE, MapTab.BACKDROP)
@@ -53,7 +37,8 @@ object MapLayerEditor {
             background = ui.rounded(MapTab.BACKDROP, 16); clipToOutline = true
             addView(preview, FrameLayout.LayoutParams(-1, -1))
         }
-        content.addView(frame, LinearLayout.LayoutParams(-1, ui.dp(210)).apply { topMargin = ui.dp(16) })
+        content.addView(ui.muted("Choose what to include. The preview and file size update together."))
+        content.addView(frame, LinearLayout.LayoutParams(-1, ui.dp(210)).apply { topMargin = ui.dp(12) })
         content.addView(ui.muted("Drag to move · pinch to zoom"))
         val size = ui.text("Calculating…", 17f, bold = true).apply { setPadding(0, ui.dp(16), 0, 0) }
         val detail = ui.muted("")
@@ -80,10 +65,11 @@ object MapLayerEditor {
                 row.addView(box, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(if (column == 0) 0 else ui.dp(4), ui.dp(4), if (column == 0) ui.dp(4) else 0, ui.dp(4)) })
             }
         }
-        val apply = ui.primary("Use this map") {
-            latest?.let { MapJob.applyLayers(act, store, it); dialog.dismiss(); onApplied() }
-        }
-        root.addView(apply, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(10) })
+        val dialog = AppDialog.Builder(act).setTitle("Choose map layers").setLarge(true).setView(content)
+            .setPositiveButton("Use this map") { _, _ -> latest?.let { MapJob.applyLayers(act, store, it); onApplied() } }
+            .setNegativeButton("Close", null)
+            .setOnDismissListener { closed = true; revision.incrementAndGet(); executor.shutdownNow() }.create()
+        val apply = dialog.getButton(AppDialog.BUTTON_POSITIVE)
         fun update() {
             val selected = MapLayers((0..3).filter { boxes[it].isChecked }.toSet(), boxes[4].isChecked, boxes[5].isChecked)
             val requested = revision.incrementAndGet()
@@ -110,10 +96,7 @@ object MapLayerEditor {
             }
         }
         boxes.forEach { it.setOnCheckedChangeListener { _, _ -> update() } }
-        dialog.setOnDismissListener { closed = true; revision.incrementAndGet(); executor.shutdownNow() }
-        dialog.setContentView(root)
         dialog.show()
-        dialog.window?.apply { setLayout(-1, -1); setBackgroundDrawableResource(android.R.color.transparent) }
         update()
     }
 }

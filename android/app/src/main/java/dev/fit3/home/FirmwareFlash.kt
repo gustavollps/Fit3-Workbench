@@ -47,11 +47,13 @@ object FirmwareFlash {
         trace("upload ${data.size} bytes to ${BandFiles.OTA_PATH}")
         stage(Stage.UPLOADING, 0, data.size)
         sessions.run("Firmware upload", UPLOAD_TIMEOUT_MS, IDLE_MS) { f ->
-            // Only an explicitly confirmed first installation on a reset stock band may
-            // proceed without a probe file. A malformed file or a transport error is not absence.
+            // A missing probe file (the band answers the open with a generic failure) is not a stop: the space was never probed on this band
+            // (a reset band, or no Space probe or Music run since), so the upload continues with a warning. A malformed file, a reading with
+            // too little space or a transport error still stops it.
             val raw = f.read(BandSpace.PATH, BandSpace.MAX)
-            FirmwareRequirements.bandStorageProblem(raw, firstInstall)?.let { throw IllegalStateException(it) }
-            if (raw == null && firstInstall) trace("First installation: no storage measurement available; using the confirmed factory-reset assumption, not a measured value.")
+            FirmwareRequirements.bandStorageProblem(raw)?.let { throw IllegalStateException(it) }
+            if (raw == null) trace(if (firstInstall) "First installation: no storage measurement available; using the confirmed factory-reset assumption, not a measured value."
+                else "Warning: the band has no storage file; the space was never probed on this band. Continuing without a measured free-space value.")
             check()
             f.write(BandFiles.OTA_PATH, data) { sent, total -> check(); touch(); stage(Stage.UPLOADING, sent, total) }
         }
@@ -120,9 +122,9 @@ object FirmwareRequirements {
         else -> null
     }
 
-    /** Only a generic file-open failure (null) may be treated as no measurement on a confirmed reset band. */
-    fun bandStorageProblem(raw: ByteArray?, firstInstall: Boolean): String? {
-        if (raw == null) return storageProblem(null, firstInstall)
+    /** A missing file (null: only a generic file-open failure gives null) is not a problem, the space was never probed; a returned file must be valid and show enough space. */
+    fun bandStorageProblem(raw: ByteArray?): String? {
+        if (raw == null) return null
         val free = BandSpace.parse(raw)?.user?.free
             ?: return "Invalid band storage reading. Check the band before uploading."
         return storageProblem(free, false)

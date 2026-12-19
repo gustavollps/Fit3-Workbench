@@ -20,9 +20,11 @@ class GpsStatusTest {
         assertEquals(r, GpsStatus.decode(e))
         val startRequired = GpsStatus(2, State.UNAVAILABLE, Reason.START_REQUIRED)
         assertEquals(startRequired, GpsStatus.decode(startRequired.encode()))
+        val more = GpsStatus(3, State.UNAVAILABLE, Reason.PERMISSIONS)
+        assertEquals(more, GpsStatus.decode(more.encode()))
         assertNull(GpsStatus.decode(e.copyOf(11))); assertNull(GpsStatus.decode(e.copyOf(13)))
         assertNull(GpsStatus.decode(e.copyOf().also { it[0] = 'X'.code.toByte() }))
-        assertNull(GpsStatus.decode(e.copyOf().also { it[8] = 9 })); assertNull(GpsStatus.decode(e.copyOf().also { it[9] = 9 }))
+        assertNull(GpsStatus.decode(e.copyOf().also { it[8] = 9 })); assertNull(GpsStatus.decode(e.copyOf().also { it[9] = 8 }))
     }
 
     @Test fun evaluateOrder() {
@@ -36,6 +38,11 @@ class GpsStatusTest {
         assertEquals(State.UNAVAILABLE to Reason.LOCATION_OFF, ev(fix = true, on = false, ms = 999_999))
         assertEquals(State.UNAVAILABLE to Reason.PROVIDER, ev(fix = true, exists = false))
         assertEquals(State.IDLE to Reason.NONE, ev(fix = true, ms = 999_999))
+        // A missing blocking permission (background location) is the likely cause of a timeout, never of a fix that exists or of the first seconds.
+        fun evp(fix: Boolean = false, ms: Long) = GpsStatus.evaluate(true, true, true, fix, ms, otherPermissionsMissing = true)
+        assertEquals(State.ACQUIRING to Reason.NONE, evp(ms = 1000))
+        assertEquals(State.UNAVAILABLE to Reason.PERMISSIONS, evp(ms = GpsStatus.FIX_TIMEOUT_MS))
+        assertEquals(State.IDLE to Reason.NONE, evp(fix = true, ms = 999_999))
     }
 
     @Test fun feedAnnouncesAcquiringThenOneIdleRecordWhenTheFixArrives() {

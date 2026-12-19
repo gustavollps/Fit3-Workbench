@@ -62,7 +62,7 @@ local Routes key, signs it and checks its bundled apps. Back up both ignored
 `.cache/signing/v01-release.keystore` and `.cache/signing/v01-release.pass`
 privately: subsequent public updates must use this same key. Never upload them.
 
-For v0.2, publish the verified `build/public-release/Fit3-Workbench-0.2.0.apk`
+For v0.3, publish the verified `build/public-release/Fit3-Workbench-0.3.0.apk`
 and its checksum. The previously released `fit3-firmware-v1.1.bin` stays on the
 v0.1 release; the bundled custom image is a different file. Review release
 notes and device validation before publishing. Building does not push or

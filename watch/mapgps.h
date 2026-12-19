@@ -1,6 +1,6 @@
 /* GPS acquisition status the companion writes to /user/mapgps.bin while the band's Map app waits for a fix (docs/map-app.md, "GPS status"):
    12 bytes little endian: "GPS1", u32 sequence (bumped on every write, also by the phone's 2 s heartbeat), u8 state (0 idle, 1 acquiring,
-   2 unavailable, 3 stopped: the phone's answer to "GPS OFF"), u8 reason (0 none, 1 permission denied, 2 location off, 3 no fix before the phone's timeout, 4 no GPS provider, 5 no route on the phone), u16 zero.
+   2 unavailable, 3 stopped: the phone's answer to "GPS OFF"), u8 reason (0 none, 1 permission denied, 2 location off, 3 no fix before the phone's timeout, 4 no GPS provider, 5 no route on the phone, 6 start from the phone app, 7 more phone permissions needed), u16 zero.
    A short or foreign read is "no record". The first record read after the app opened is only a baseline (a file left by an earlier session is not shown).
    mg_text decides what the app shows; freestanding, host-tested (watch/tests/mapgps_test.c). */
 #ifndef FIT3_MAPGPS_H
@@ -15,7 +15,7 @@
 #define MG_FN static __attribute__((unused))
 
 enum { MG_IDLE = 0, MG_ACQUIRING = 1, MG_UNAVAILABLE = 2, MG_STOPPED = 3 };
-enum { MG_R_NONE = 0, MG_R_PERMISSION = 1, MG_R_LOCATION_OFF = 2, MG_R_TIMEOUT = 3, MG_R_PROVIDER = 4, MG_R_NO_ROUTE = 5, MG_R_START_REQUIRED = 6 };
+enum { MG_R_NONE = 0, MG_R_PERMISSION = 1, MG_R_LOCATION_OFF = 2, MG_R_TIMEOUT = 3, MG_R_PROVIDER = 4, MG_R_NO_ROUTE = 5, MG_R_START_REQUIRED = 6, MG_R_PERMISSIONS = 7 };
 enum { MG_SHOW_NONE = 0, MG_SHOW_ACQUIRING = 1, MG_SHOW_UNAVAILABLE = 2, MG_SHOW_NOREPLY = 3, MG_SHOW_REQUESTED = 4 };
 
 typedef struct { md_u32 base, seq, state, reason, t_rec, req, t_req, dismissed, dismissed_reason, stop, t_stop; } MgTrack;   /* base: 0 not polled, 1 polled with no record, 2 baseline taken; t_rec: time the sequence last changed (0 none); req: asked on the band at t_req */
@@ -25,7 +25,7 @@ MG_FN md_u32 mg_u32(const md_u8 *p) { return (md_u32)p[0] | ((md_u32)p[1] << 8) 
 /* 1 and the fields filled when the n bytes read are a whole, known record */
 MG_FN int mg_parse(const md_u8 *b, md_u32 n, md_u32 *seq, md_u32 *state, md_u32 *reason) {
     if (n < MG_BYTES || b[0] != 'G' || b[1] != 'P' || b[2] != 'S' || b[3] != '1') return 0;
-    if (b[8] > MG_STOPPED || b[9] > MG_R_START_REQUIRED) return 0;
+    if (b[8] > MG_STOPPED || b[9] > MG_R_PERMISSIONS) return 0;
     *seq = mg_u32(b + 4); *state = b[8]; *reason = b[9];
     return 1;
 }
@@ -97,6 +97,7 @@ MG_FN const char *mg_detail(md_u32 show, md_u32 reason) {
     if (show == MG_SHOW_ACQUIRING) return "Waiting for a fix";
     if (show != MG_SHOW_UNAVAILABLE) return "";
     return reason == MG_R_PERMISSION ? "Location permission\ndenied" : reason == MG_R_LOCATION_OFF ? "Location is off" : reason == MG_R_TIMEOUT ? "No fix (timed out)" :
-           reason == MG_R_PROVIDER ? "No GPS on the phone" : reason == MG_R_NO_ROUTE ? "No route on the phone" : reason == MG_R_START_REQUIRED ? "Open phone app\nto start GPS" : "";
+           reason == MG_R_PROVIDER ? "No GPS on the phone" : reason == MG_R_NO_ROUTE ? "No route on the phone" : reason == MG_R_START_REQUIRED ? "Open phone app\nto start GPS" :
+           reason == MG_R_PERMISSIONS ? "Phone needs more\npermissions" : "";
 }
 #endif

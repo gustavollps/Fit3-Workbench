@@ -554,14 +554,6 @@ int main(int argc, char **argv) {
       assert(mf_route_heading(&rm, 0, 0, 1, 2, &deg) && deg == 90);
       assert(mf_route_heading(&rm, 0, 0, 1, 99, &deg) && deg > 178 && deg < 182);
       rm.nroute = 1; assert(!mf_route_heading(&rm, 0, 0, 0, 0, &deg)); }
-    /* The raster GPS card stays within its rounded bounds. */
-    { md_u8 pixels[256 * 256 * 2]; MdCanvas c;
-      memset(pixels, 0, sizeof pixels); md_canvas(&c, pixels, 256, 256, 16);
-      mu_gps_card(&c);
-      assert(!c.pix[(104 * 256 + 12) * 2] && !c.pix[(104 * 256 + 12) * 2 + 1]);
-      assert(c.pix[(104 * 256 + 128) * 2] || c.pix[(104 * 256 + 128) * 2 + 1]);
-      assert(!c.pix[(190 * 256 + 128) * 2] && !c.pix[(190 * 256 + 128) * 2 + 1]);
-    }
     /* Approximate location: true radius scales with zoom; huge radii fill only the
        viewport, with guard bytes intact. Unknown legacy accuracy changes nothing. */
     { md_u8 pixels[2 * 32 * 32 + 16]; MdCanvas c; unsigned k;

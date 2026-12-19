@@ -30,6 +30,9 @@ class LocationSelection {
 
     @Synchronized fun hasFreshFix(nowMs: Long): Boolean = accepted != null && nowMs >= acceptedAt && nowMs - acceptedAt <= MAX_AGE_MS
 
+    /** A fix was accepted and is no older than [CACHED_MAX_AGE_MS]: what the band already shows (an old one with a wide, age-marked circle). */
+    @Synchronized fun hasUsableFix(nowMs: Long): Boolean = accepted != null && nowMs >= acceptedAt && nowMs - acceptedAt <= CACHED_MAX_AGE_MS
+
     @Synchronized fun hasAny(): Boolean = accepted != null
 
     @Synchronized fun offer(fix: Fix, elapsedMs: Long, nowMs: Long, maxAgeMs: Long = MAX_AGE_MS): Boolean {

@@ -16,7 +16,7 @@ int main(void) {
     rec(b, 0x01020304u, 2, 3); assert(mg_parse(b, 12, &s, &a, &r) && s == 0x01020304u && a == MG_UNAVAILABLE && r == MG_R_TIMEOUT);
     for (n = 0; n < 12; n++) assert(!mg_parse(b, n, &s, &a, &r));
     rec(b, 1, 4, 0); assert(!mg_parse(b, 12, &s, &a, &r));
-    rec(b, 1, 1, 7); assert(!mg_parse(b, 12, &s, &a, &r));
+    rec(b, 1, 1, 8); assert(!mg_parse(b, 12, &s, &a, &r));
     rec(b, 1, 1, 0); b[0] = 'X'; assert(!mg_parse(b, 12, &s, &a, &r));
 
     /* nothing at all: nothing shown */
@@ -47,6 +47,9 @@ int main(void) {
     assert(!strcmp(mg_detail(MG_SHOW_UNAVAILABLE, MG_R_PROVIDER), "No GPS on the phone"));
     assert(!strcmp(mg_detail(MG_SHOW_UNAVAILABLE, MG_R_NO_ROUTE), "No route on the phone"));
     assert(!strcmp(mg_detail(MG_SHOW_UNAVAILABLE, MG_R_START_REQUIRED), "Open phone app\nto start GPS"));
+    assert(!strcmp(mg_detail(MG_SHOW_UNAVAILABLE, MG_R_PERMISSIONS), "Phone needs more\npermissions"));
+    rec(b, 1, 2, MG_R_PERMISSIONS); assert(mg_parse(b, 12, &s, &a, &r) && r == MG_R_PERMISSIONS);
+    rec(b, 1, 2, MG_R_PERMISSIONS + 1); assert(!mg_parse(b, 12, &s, &a, &r));
     assert(!strcmp(mg_title(MG_SHOW_ACQUIRING), "Acquiring GPS..."));
     assert(!strcmp(mg_title(MG_SHOW_REQUESTED), "Requested GPS...") && !strcmp(mg_detail(MG_SHOW_REQUESTED, 0), "Waiting for phone"));
 

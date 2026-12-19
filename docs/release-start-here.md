@@ -1,10 +1,10 @@
-# Fit3 Workbench 0.2.0 — start here
+# Fit3 Workbench 0.3.0 — start here
 
 Unofficial, experimental software for the Samsung Galaxy Fit3 **SM-R390**, running exactly **R390XXU0AZA3**. Android **8.0 or newer** is required. Check the model and firmware on the band before continuing. Other versions and downgrades are unsupported.
 
 ## What to download
 
-Download **`Fit3-Workbench-0.2.0.apk`** from this project's GitHub release. It includes all 14 regular band apps and both firmware files. For the existing v0.1 release firmware, download [fit3-firmware-v1.1.bin](https://github.com/gustavollps/Fit3-Workbench/releases/download/v0.1/fit3-firmware-v1.1.bin) and select it in the companion. The embedded custom image is a different file. Installing the APK does **not** automatically install firmware or apps on the band.
+Download **`Fit3-Workbench-0.3.0.apk`** from this project's GitHub release. It includes all 14 regular band apps and both firmware files. For the existing v0.1 release firmware, download [fit3-firmware-v1.1.bin](https://github.com/gustavollps/Fit3-Workbench/releases/download/v0.1/fit3-firmware-v1.1.bin) and select it in the companion. The embedded custom image is a different file. Installing the APK does **not** automatically install firmware or apps on the band.
 
 The APK includes 14 regular band apps, stock AZA3 firmware for rollback, and a catalogued custom firmware image. The custom image in the APK is different from the v0.1 firmware download; choose the downloaded file explicitly to use the v0.1 release image. Firmware files were not rebuilt. Diagnostic apps shown in the companion's catalog are deliberately excluded from the download.
 
@@ -26,7 +26,7 @@ Keep the band charging at 50% or more and within 1 m of the device transferring 
 
 ## Companion and band apps
 
-1. Install `Fit3-Workbench-0.2.0.apk` on your Android phone. Android may ask you to allow installation from the app opening the file.
+1. Install `Fit3-Workbench-0.3.0.apk` on your Android phone. Android may ask you to allow installation from the app opening the file.
 2. Open **Fit 3 Companion** (the APK's launcher name) with your Galaxy Fit3 already paired through Galaxy Wearable. The companion finds bonded Galaxy Fit3 devices automatically. Grant the permissions requested for the features you use, and enable Fit 3 Companion notifications in Galaxy Wearable for notification-based band commands.
 3. Open **Band apps**, read the installed apps, select an app and tap **Install**. Wait for verified completion before starting the next transfer. The APK already holds the app files; you do not need to select the separate `.f3x` files.
 4. On Samsung phones, open **Application Hub** on the band (the World Clock entry). On non-Samsung phones where World Clock is absent, install Shortcuts and use the Shortcuts tile to access apps. Configure tile assignments in the companion.
@@ -47,7 +47,7 @@ Select the included `stock-aza3.bin` in the firmware card while the custom firmw
 
 ## Verify your download
 
-Compare the download's SHA-256 with the release's `SHA256SUMS`. On Linux, run `sha256sum --ignore-missing -c SHA256SUMS` beside the downloaded APK. On Windows, use `Get-FileHash .\Fit3-Workbench-0.2.0.apk -Algorithm SHA256`.
+Compare the download's SHA-256 with the release's `SHA256SUMS`. On Linux, run `sha256sum --ignore-missing -c SHA256SUMS` beside the downloaded APK. On Windows, use `Get-FileHash .\Fit3-Workbench-0.3.0.apk -Algorithm SHA256`.
 
 Expected firmware SHA-256:
 

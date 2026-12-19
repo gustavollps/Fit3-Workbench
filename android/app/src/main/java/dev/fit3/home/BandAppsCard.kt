@@ -88,7 +88,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         val outcome = when { BandUiJobs.running -> Ui.Outcome.PENDING; BandUiJobs.error -> Ui.Outcome.FAIL; BandUiJobs.command -> Ui.Outcome.OK; else -> Ui.Outcome.PENDING }
         val fresh = !BandUiJobs.running && BandUiJobs.command && seenRevision != BandUiJobs.revision
         if (!BandUiJobs.running) seenRevision = BandUiJobs.revision
-        ui.bandResult(actionButton(), status, BandUiJobs.message, outcome, fresh)
+        ui.bandResult(actionButton(), status, (if (BandUiJobs.running) BandUiJobs.queueText()?.let { "$it · " } else null).orEmpty() + BandUiJobs.message, outcome, fresh)
     }
 
     /** Told the selected app's name (null: back on the catalog) so the screen header can follow. */
@@ -173,14 +173,14 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
             }
             if (main === read) { read.setBackgroundResource(R.drawable.bg_button_primary); read.setTextColor(ui.onAccent) } else if (main != null) { buttons += main; mainButton = main }
             val confirm = st.slot?.let { slot -> ui.confirm(act.getString(R.string.bandapps_remove_title, e.name), act.getString(R.string.bandapps_remove_message), act.getString(R.string.bandapps_remove)) { removeSlot(slot) } }
-            val uninstall = confirm?.let { box -> ui.secondary(act.getString(R.string.bandapps_remove)) { if (!working) box.visibility = View.VISIBLE }.also { buttons += it; uninstallButton = it; uninstallSlot = st.slot ?: -1 } }
+            val uninstall = confirm?.let { box -> ui.secondary(act.getString(R.string.bandapps_remove)) { box.visibility = View.VISIBLE }.also { buttons += it; uninstallButton = it; uninstallSlot = st.slot ?: -1 } }
             val buttonsRow = listOfNotNull(main, uninstall)
             if (buttonsRow.isNotEmpty()) content.addView(ui.row(*buttonsRow.toTypedArray()))
             confirm?.let { content.addView(it) }
             if (e.discoveredSlot == null && e.file == "music_app.f3x") addOpusCodecSection()
         }
         if (e == null) { read.setBackgroundResource(R.drawable.bg_button_secondary); read.setTextColor(ui.color(R.color.text)) }
-        (buttons + read).forEach { ui.enable(it, !working) }
+        (buttons + read).forEach { ui.enable(it, !working || it === mainButton || it === uninstallButton) }
         if (e == null) ui.enable(saveOrder, !working && orderDirty)
     }
 
@@ -400,7 +400,6 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     private fun formatSize(n: Int) = if (n >= 1024) "%.1f KB".format(n / 1024.0) else "$n B"
 
     private fun confirmRemove(slot: Int, name: String) {
-        if (working) return
         AppDialog.Builder(act).setTitle(act.getString(R.string.bandapps_remove_title, name))
             .setMessage(act.getString(R.string.bandapps_remove_message))
             .setPositiveButton(R.string.bandapps_remove) { _, _ -> removeSlot(slot) }.setNegativeButton(R.string.cancel, null).show()
@@ -462,7 +461,36 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     /** The table the screen shows, as a hint for one session's work: only with the time it was read, so the cache keeps that time ([BandApps.Outcome.fresh]). */
     private fun knownTable(): List<BandInstall.Slot?>? = table?.takeIf { tableAt != null && it.size == BandInstall.SLOTS && !DesyncStore.isFlagged(act.applicationContext, BandSection.APPS) }
 
-    private fun removeSlot(slot: Int) {
+    /** Installs and removals queue behind a running band job; "Action k of N" counts the actions of one batch. */
+    private val queue = ArrayDeque<Triple<String, String, () -> Unit>>()
+    private var batchDone = 0
+    private var ownJob = false          // the running band job is one of this card's actions: only then does a queue behind it drain
+    private var ownKey: String? = null
+
+    private fun enqueue(key: String, label: String, run: () -> Unit) {
+        if (working && !ownJob) { setStatus(BandLink.busyText(act.getString(R.string.map_send_busy)), true); return }
+        if (!working && queue.isEmpty()) { batchDone = 0; ownJob = true; ownKey = key; BandUiJobs.setQueue(1, 1); run(); return }
+        if (key == ownKey || queue.any { it.first == key }) { setStatus("Already queued: $label", false); return }
+        queue.addLast(Triple(key, label, run))
+        BandUiJobs.setQueue(batchDone + 1, batchDone + (if (working) 1 else 0) + queue.size)
+        setStatus("Queued: $label (${queue.size} waiting)", false)
+    }
+
+    /** After an action ended: the next queued one starts (success), or the rest is dropped (failure) so nothing runs on a band in doubt. */
+    private fun queueNext(ok: Boolean) {
+        batchDone++; ownJob = false; ownKey = null
+        if (ok && queue.isNotEmpty()) {
+            val next = queue.removeFirst(); ownJob = true; ownKey = next.first
+            BandUiJobs.setQueue(batchDone + 1, batchDone + 1 + queue.size)
+            next.third(); return
+        }
+        val dropped = queue.size; queue.clear(); batchDone = 0; BandUiJobs.setQueue(0, 0)
+        if (dropped > 0) setStatus("$dropped queued action(s) cancelled after the failure", true)
+    }
+
+    private fun removeSlot(slot: Int) = enqueue("rm$slot", "remove slot $slot") { removeSlotNow(slot) }
+
+    private fun removeSlotNow(slot: Int) {
         val hint = knownTable()
         start(act.getString(R.string.bandapps_removing), act.getString(R.string.bandapps_removed, slot), key = "rm$slot") { files -> BandApps.removeAndList(files, slot, hint = hint) }
     }
@@ -474,7 +502,9 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         } else installNow(e, slot, force)
     }
 
-    private fun installNow(e: BandApps.Entry, slot: Int?, force: Boolean) {
+    private fun installNow(e: BandApps.Entry, slot: Int?, force: Boolean) = enqueue("in${e.file}", "install ${e.name}") { installNowRun(e, slot, force) }
+
+    private fun installNowRun(e: BandApps.Entry, slot: Int?, force: Boolean) {
         val hint = knownTable()
         start(act.getString(R.string.bandapps_installing, e.name, formatSize(e.size)), null, e, "main") { files ->
             // The lock covers only choosing and verifying the bytes. The band session below takes seconds to minutes, and its progress callbacks reach
@@ -558,9 +588,9 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     private fun start(busyText: String, done: String?, entry: BandApps.Entry? = null, key: String? = null, refreshTable: Boolean = true, work: (BandFiles) -> BandApps.Outcome) {
         if (working) return
         if (android.os.Build.VERSION.SDK_INT >= 31 && act.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            act.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2); setStatus(act.getString(R.string.tiles_allow_nearby), false); return
+            act.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2); setStatus(act.getString(R.string.tiles_allow_nearby), false); queueNext(false); return
         }
-        if (busyElsewhere()) { setStatus(BandLink.busyText(act.getString(R.string.map_send_busy)), true); return }
+        if (busyElsewhere()) { setStatus(BandLink.busyText(act.getString(R.string.map_send_busy)), true); queueNext(false); return }
         if (!BandUiJobs.begin("Band apps", busyText)) return
         actionKey = key
         try {
@@ -581,24 +611,25 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
                             prefs.edit().putString("restart_app", i.name).apply()
                         BandUiJobs.finish(if (i != null) act.getString(R.string.bandapps_installed_done, i.name + (entry?.version?.takeIf { it.isNotEmpty() }?.let { " v$it" } ?: ""), i.slot, i.replaced?.let { old -> if (old == i.name) act.getString(R.string.bandapps_updated) else act.getString(R.string.bandapps_replaced, old) } ?: "", formatSize(i.size))
                                   else done ?: "", false, key != null)
+                        queueNext(true)
                     }.onFailure { e ->
                         val full = e as? BandInstall.NoFreeSlotException
                         if (e is BandFiles.HubFolderMissing) {
-                            BandUiJobs.finish(act.getString(R.string.bandapps_mkdir_title), true, key != null)
+                            BandUiJobs.finish(act.getString(R.string.bandapps_mkdir_title), true, key != null); queueNext(false)
                             AppDialog.Builder(act).setTitle(R.string.bandapps_mkdir_title).setMessage(R.string.bandapps_mkdir_message)
                                 .setPositiveButton(R.string.bandapps_mkdir_button) { _, _ -> createHubFolder() }.setNegativeButton(R.string.cancel, null).show()
                         } else
-                        if (full != null && entry != null) { table = full.table; BandUiJobs.appTable = full.table; BandUiJobs.replacement = entry to full.table; BandUiJobs.finish(act.getString(R.string.bandapps_full_status)) }
+                        if (full != null && entry != null) { table = full.table; BandUiJobs.appTable = full.table; BandUiJobs.replacement = entry to full.table; BandUiJobs.finish(act.getString(R.string.bandapps_full_status)); queueNext(false) }
                         else {
                             // An install, removal or order save that failed after its write began leaves a slot or hub.ord in an unknown state.
                             if (e is BandInstall.WriteFailed) DesyncStore.flag(act.applicationContext, BandSection.APPS, "a write to the band stopped part-way")
-                            BandUiJobs.finish(errorText(e), true, key != null)
+                            BandUiJobs.finish(errorText(e), true, key != null); queueNext(false)
                             ui.failureDialog("Band apps action failed", "band apps", e, key != null)
                         }
                     }
                 }
             }
-        } catch (_: java.util.concurrent.RejectedExecutionException) { BandUiJobs.finish(act.getString(R.string.busy), true) }
+        } catch (_: java.util.concurrent.RejectedExecutionException) { BandUiJobs.finish(act.getString(R.string.busy), true); queueNext(false) }
     }
 
     /** After the user confirmed the dialog: one session that sends the fixed MKDIR command and nothing else. */

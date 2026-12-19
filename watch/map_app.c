@@ -125,7 +125,7 @@ typedef struct {
     u8 *pix, *file, *rcls; short *boxes;
     int err; u32 zl, zmin, fsize;
     lv_obj_t *root, *img, *l_pace, *l_scale, *l_total, *l_sh[4], *l_controls[7], *l_settings[8];
-    lv_obj_t *pop, *pop_txt, *pop_detail, *pop_yes, *pop_no; u32 pop_close, loc_fit, pop_disable, gps_pan, gps_pan_t, pop_kind, pop_top, pop_buttons; Transport tr;
+    lv_obj_t *pop, *pop_txt, *pop_detail, *pop_yes, *pop_no; u32 pop_close, loc_fit, pop_disable, gps_pan, gps_pan_t, pop_kind, pop_top, pop_buttons, pop_pin; Transport tr;
     u32 hd_lock, hd_t, hold_t0, hold_last, hold_n, hold_acc;   /* following keeps the route up the screen (checked every HD_MS); a held advance/reverse button: press time, last step, steps taken, fraction carried */
     char csh[4][TXT_MAX], cp[TXT_MAX], cpd[TXT_MAX];
     lv_timer_t *timer;
@@ -327,7 +327,7 @@ static void popup_hide_root_labels(MapApp *a) {
     if (a->g_box) lv_obj_add_flag(a->g_box,FL_HIDDEN);
     if (a->slot_warning) lv_obj_add_flag(a->slot_warning,FL_HIDDEN);
     for (i=0; i<4u; i++) if (a->l_sh[i]) lv_obj_add_flag(a->l_sh[i],FL_HIDDEN);
-    for (i=0; i<7u; i++) if (a->l_controls[i] && !(a->pop_kind == 1 && i < 4u)) lv_obj_add_flag(a->l_controls[i],FL_HIDDEN);
+    for (i=0; i<7u; i++) if (a->l_controls[i]) lv_obj_add_flag(a->l_controls[i],FL_HIDDEN);
     for (i=0; i<8u; i++) if (a->l_settings[i]) lv_obj_add_flag(a->l_settings[i],FL_HIDDEN);
     for (i=0; i<16u; i++) if (a->ref_label[i]) lv_obj_add_flag(a->ref_label[i],FL_HIDDEN);
 }
@@ -404,7 +404,7 @@ static void map_number_center(lv_obj_t *l, int cx, int cy) {
 static void map_number_overlays(MapApp *a) {
     char text[TXT_MAX];
     if (!a->big_label || !a->alert_num || !a->alert_unit) return;
-    if (!a->menu && !a->pop && !a->slot_overlay && a->big && a->fix.has_progress) {
+    if (!a->menu && !a->pop && !a->slot_overlay && a->g_shown == MG_SHOW_NONE && a->big && a->fix.has_progress) {
         ring_text(a, text);
         if (map_number_changed(a->big_cache, text)) {
             map_number_fit(a->big_label, text, 112, 64);
@@ -465,17 +465,23 @@ static void render(MapApp *a) {
     if (!a->menu && a->big && a->fix.has_progress) mu_top_big(&a->cv);
     if (!a->menu && a->toast_on && a->g_shown == MG_SHOW_NONE) mu_strip(&a->cv, CARD_Y0, CARD_Y1);
     if (a->menu == 2 && !off_row(a)) mu_track_disabled(&a->cv);
-    if (!a->pop && a->g_shown != MG_SHOW_NONE) mu_gps_card(&a->cv);
     if (a->menu == 2 && a->offline.playing && off_row(a)) {
         int y = MU_BOTTOM((int)a->mh) + 38;
         mu_rbox_col(&a->cv, 70, MU_BOTTOM((int)a->mh), 124, (int)a->mh - 12, 18, MU_CYAN);
         mu_line(&a->cv, 91, y-10, 91, y+10, C_BLACK, 5);
         mu_line(&a->cv, 103, y-10, 103, y+10, C_BLACK, 5);
     }
-    if (a->slot_overlay) { /* darken the map itself, independent of display alpha blending */
+    if (a->slot_overlay || (!a->pop && a->g_shown != MG_SHOW_NONE)) { /* status messages are modal too: darken the map itself, independent of display alpha blending */
         u32 i; u16 *p = (u16 *)a->pix;
         for (i = 0; i < MAP_W * a->mh; i++) p[i] = (u16)((p[i] & 0xe79cu) >> 2);
     }
+    if (a->pop_kind) {                          /* every modal sits on one rounded background box */
+        int t = (int)a->pop_top, c0, c1;
+        if (a->pop_kind == 1) { c0 = t - 72; c1 = a->pop_buttons ? t + 138 : t + 8; }
+        else if (a->pop_kind == 2) { c0 = t - (a->pop_pin ? 58 : 42) - 14; c1 = t + 206; }
+        else { c0 = t - 14; c1 = t + 226; }
+        mu_modal_card(&a->cv, c0, c1);
+    } else if (!a->pop && a->g_shown != MG_SHOW_NONE) { int by = ((int)a->mh - 86) / 2; mu_modal_card(&a->cv, by - 6, by + 66); }
     if (a->pop_kind) mu_popup(&a->cv,(int)a->pop_kind,(int)a->pop_top,(int)a->pop_buttons);
     t3 = lv_tick_get(); dt = t3 - t0;
     a->rt_sum += dt; if (dt > PACE_MS) a->rt_late++;
@@ -611,7 +617,7 @@ static void show(MapApp *a) {
       for (k = 0; k < 4; k++) if (a->l_sh[k]) { static const short o[4][2] = {{-1,-1},{1,-1},{-1,1},{1,1}}; lv_obj_set_pos(a->l_sh[k],128+o[k][0],IMG_Y+sy+o[k][1]); if (a->menu >= 3) lv_obj_add_flag(a->l_sh[k],FL_HIDDEN); else lv_obj_clear_flag(a->l_sh[k],FL_HIDDEN); }
       for (k = 0; k < 7; k++) if (a->l_controls[k]) {
         if (a->menu && (k == 0 || (a->menu <= 3 && k < 4) || (a->menu == 3 && k >= 4))) lv_obj_clear_flag(a->l_controls[k],FL_HIDDEN); else lv_obj_add_flag(a->l_controls[k],FL_HIDDEN);
-        if (k >= 1 && k <= 3) set_text_color(a->l_controls[k], a->menu == k ? C_BLACK : C_WHITE);
+        if (k <= 3) set_text_color(a->l_controls[k], k && a->menu == k ? C_BLACK : a->g_shown != MG_SHOW_NONE ? 0x39e7 : C_WHITE);   /* dimmed with the map while a status message is up */
       }
       if (a->l_controls[6]) lv_label_set_text(a->l_controls[6], a->off_mode == MC_MODE_STEPS ? "cm" : a->pace_view ? "min / km" : "km / h");
       if (a->l_controls[5]) lv_label_set_text(a->l_controls[5], !off_row(a) ? "Off" : a->off_mode == MC_MODE_STEPS ? "Steps" : a->pace_view ? "Pace" : "Speed");
@@ -676,7 +682,7 @@ static void img_ev(lv_event_t *e) {
         if (!a->drift && z != MU_DEAD && a->g_shown != MG_SHOW_NONE) {
             if (a->g_shown == MR_SHOW_CARD) a->rt_msg_until = 0;
             mg_dismiss(&a->mg, a->g_shown); a->g_shown = MG_SHOW_NONE;
-            lv_obj_add_flag(a->g_box, FL_HIDDEN); a->dirty = a->ui_dirty = 1;
+            lv_obj_add_flag(a->g_box, FL_HIDDEN); a->dirty = a->ui_dirty = 1; slot_dim_labels(a, 0);
         }
         if (!a->drift && z == MU_NONE && (a->menu == 1 || a->menu == 2)) { a->menu = 0; a->dirty = 1; a->ui_dirty = 1; }   /* a tap on the map closes the menu */
         else if (!a->drift && z == MU_NONE && lv_tick_get() - a->t0 >= EXIT_GUARD_MS && pin_at(a, a->pt[0], a->pt[1] - IMG_Y) >= 0) route_popup(a);   /* a tap on a pin: its name and the route choices */
@@ -1224,8 +1230,12 @@ static void gps_end(MapApp *a, const char *msg, const char *detail) {
 }
 static void gps_btn(lv_event_t *e) {
     MapApp *a = (MapApp *)lv_event_get_user_data(e); lv_obj_t *t = lv_event_get_target(e);
+    if (lv_event_get_code(e) == EV_GESTURE && a->pop && !a->pop_route) {      /* a swipe closes it, like the map chooser */
+        if (lv_indev_get_gesture_dir(lv_indev_get_act()) == 2u) { a->pop_close = lv_tick_get() + 1u; ui_gesture_consume(); }
+        return;
+    }
     if (lv_event_get_code(e) != EV_CLICKED || !a->pop || a->pop_close) return;
-    if (t == a->pop_no) { a->pop_close = lv_tick_get() + 1u; return; }
+    if (t != a->pop_yes) { a->pop_close = lv_tick_get() + 1u; return; }        /* No, or a tap on the dark background, just closes */
     if (!transport_open(&a->tr)) { gps_end(a, "Not enough memory", "Reopen the map"); return; }
     if (transport_post_text(&a->tr, a->pop_disable ? NT_GPS_OFF : NT_GPS_ON)) {
         if (a->pop_disable) {      /* the band goes to its no-GPS state at once; the phone's answer comes later as a card (gps_status) */
@@ -1257,22 +1267,32 @@ static void gps_status(MapApp *a, u32 now) {
     reason = a->mg.reason;
     if (show == a->g_shown && (show != MG_SHOW_UNAVAILABLE || reason == a->g_reason) && (show != MR_SHOW_CARD || a->rt_msg_ver == a->rt_msg_shown)) return;
     a->g_shown = show; a->g_reason = reason; a->dirty = 1; a->ui_dirty = 1;
+    slot_dim_labels(a, show != MG_SHOW_NONE);
     if (show == MG_SHOW_NONE) { lv_obj_add_flag(a->g_box, FL_HIDDEN); return; }
     if (show == MR_SHOW_CARD) { a->rt_msg_shown = a->rt_msg_ver; set_txt(a->g_t1, a->g_c1, a->rt_title); set_txt(a->g_t2, a->g_c2, a->rt_detail); }
     else { set_txt(a->g_t1, a->g_c1, mg_title(show)); set_txt(a->g_t2, a->g_c2, mg_detail(show, reason)); }
     lv_obj_clear_flag(a->g_box, FL_HIDDEN);
 }
 static void gps_popup(MapApp *a, int disable) {
+    /* like the map chooser: the map darkened, one centred column of rounded buttons, no back button (a tap outside or a swipe closes) */
+    int top, y0;
     if (a->pop) return;
     a->pop_disable = (u32)disable; a->cp[0] = a->cpd[0] = 0;
-    a->pop = mk_box(a->root, 28, IMG_Y + 110, 200, 150, 24, C_CARD);
-    set_bg_opa(a->pop,0); a->pop_kind=1; a->pop_buttons=1; a->dirty=1;
-    a->pop_txt = mk_text(a->pop, 0, 22, 200, FT_BTN, C_WHITE, ALIGN_CENTER, disable ? "Disable GPS?" : "Enable GPS?");
-    a->pop_detail = mk_text(a->pop, 0, 53, 200, FT_SMALL, C_WHITE, ALIGN_CENTER, "");
-    a->pop_yes = mk_pill(a->pop, 8, 80, 88, "Yes", 0, gps_btn, a);
-    a->pop_no = mk_pill(a->pop, 104, 80, 88, "No", 0, gps_btn, a);
-    set_bg_opa(a->pop_yes,0); set_bg_opa(a->pop_no,0);
-    popup_hide_root_labels(a);
+    top = ((int)a->mh - 190) / 2; y0 = top + 58;
+    a->slot_overlay = 1; render(a); slot_dim_labels(a, 1);
+    a->pop = mk_box(a->root, 0, 0, 256, (int)a->mh, 0, C_BLACK);
+    set_bg_opa(a->pop, 0); lv_obj_clear_flag(a->pop, FL_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(a->pop, gps_btn, 0, a);
+    a->pop_txt = mk_text(a->pop, 8, top, 240, FT_BTN, C_WHITE, ALIGN_CENTER, disable ? "Disable GPS?" : "Enable GPS?");
+    a->pop_detail = mk_text(a->pop, 0, top + 30, 256, FT_SMALL, C_MUTED, ALIGN_CENTER, "");
+    a->pop_yes = mk_box(a->pop, 48, y0, 160, 56, 16, MU_DARK);
+    a->pop_no = mk_box(a->pop, 48, y0 + 68, 160, 56, 16, MU_DARK);
+    set_bg_opa(a->pop_yes, 0); set_bg_opa(a->pop_no, 0);
+    lv_obj_clear_flag(a->pop_yes, FL_GESTURE_BUBBLE); lv_obj_clear_flag(a->pop_no, FL_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(a->pop_yes, gps_btn, 0, a); lv_obj_add_event_cb(a->pop_no, gps_btn, 0, a);
+    mk_text(a->pop_yes, 0, 16, 160, FT_BTN, C_WHITE, ALIGN_CENTER, "Yes");
+    mk_text(a->pop_no, 0, 16, 160, FT_BTN, C_WHITE, ALIGN_CENTER, "No");
+    a->pop_kind = 1; a->pop_buttons = 1; a->pop_top = (u32)y0; a->dirty = 1; popup_hide_root_labels(a);
     a->pop_close = 0;
 }
 /* ---- the held map point: a small popup asks how to travel (car, bike, walk), then the request goes out. The point was measured when the hold fired. ---- */
@@ -1323,7 +1343,7 @@ static void route_popup(MapApp *a) {
     /* like the map chooser: the map darkened, one centred column of rounded buttons, no back button (a tap outside or a swipe closes) */
     { int top = ((int)a->mh - (pin >= 0 ? 238 : 218)) / 2, y0;
       a->slot_overlay = 1; render(a); slot_dim_labels(a, 1);
-      a->pop = mk_box(a->root, 0, 0, 256, (int)a->mh, 0, C_BLACK); a->pop_route = 1;
+      a->pop = mk_box(a->root, 0, 0, 256, (int)a->mh, 0, C_BLACK); a->pop_route = 1; a->pop_pin = pin >= 0;
       set_bg_opa(a->pop, 0); lv_obj_clear_flag(a->pop, FL_GESTURE_BUBBLE);
       lv_obj_add_event_cb(a->pop, route_btn, 0, a);
       if (pin >= 0) {
@@ -1384,8 +1404,6 @@ static void slot_dim_labels(MapApp *a, int dim) {
     u32 i; u16 white = dim ? 0x39e7 : C_WHITE;
     if(a->l_total) set_text_color(a->l_total,white);
     if(a->l_scale) set_text_color(a->l_scale,white);
-    if(a->g_t1) set_text_color(a->g_t1,white);
-    if(a->g_t2) set_text_color(a->g_t2,dim ? 0x2945 : C_MUTED);
     if(a->slot_warning) set_text_color(a->slot_warning,white);
     for(i=0;i<16u;i++) if(a->ref_label[i]) set_text_color(a->ref_label[i],white);
 }
@@ -1586,9 +1604,9 @@ static void *map_create(lv_obj_t *root) {
         a->l_controls[6] = mk_text(root, 20, IMG_Y + MU_PACE_BUTTON((int)a->mh) - (a->mh < 336 ? 25 : 32), 216, FT_SMALL, C_WHITE, ALIGN_CENTER, "km / h");
         { u32 k; for (k=0; k<8; k++) { a->l_settings[k]=mk_text(root,20,80,215,FT_SMALL,C_WHITE,ALIGN_LEFT,""); if (a->l_settings[k]) lv_obj_add_flag(a->l_settings[k],FL_HIDDEN); } }
         a->l_scale = mk_text(root, 128, IMG_Y + MU_SCALE_Y((i32)a->mh) - 34, MU_SCALE_RIGHT - 128, FT_SMALL, C_WHITE, 3, "-");   /* 3 = right aligned */
-        a->g_box = mk_box(root, 12, IMG_Y + 104, 232, 86, 0, C_CARD); set_bg_opa(a->g_box, 0); lv_obj_clear_flag(a->g_box, FL_CLICKABLE); lv_obj_add_flag(a->g_box, FL_HIDDEN);
-        a->g_t1 = mk_text(a->g_box, 0, 7, 232, FT_BTN, C_WHITE, ALIGN_CENTER, "-");
-        a->g_t2 = mk_text(a->g_box, 0, 36, 232, FT_SMALL, C_MUTED, ALIGN_CENTER, "-");
+        a->g_box = mk_box(root, 0, IMG_Y + ((int)a->mh - 86) / 2, 256, 86, 0, C_CARD); set_bg_opa(a->g_box, 0); lv_obj_clear_flag(a->g_box, FL_CLICKABLE); lv_obj_add_flag(a->g_box, FL_HIDDEN);
+        a->g_t1 = mk_text(a->g_box, 8, 7, 240, FT_BTN, C_WHITE, ALIGN_CENTER, "-");
+        a->g_t2 = mk_text(a->g_box, 8, 36, 240, FT_SMALL, C_MUTED, ALIGN_CENTER, "-");
         a->slot_warning=mk_text(root, 20, IMG_Y+200, 216, FT_SMALL, C_WHITE, ALIGN_CENTER, "No valid map\nHold compass to select");
         if(a->slot_warning && a->slot_valid) lv_obj_add_flag(a->slot_warning,FL_HIDDEN);
         poll_cfg(a, a->t0);

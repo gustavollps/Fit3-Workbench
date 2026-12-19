@@ -58,7 +58,7 @@ class AppDialog private constructor(ctx: Context, private val spec: Builder) : D
         }
         setContentView(ScrollView(context).apply { isFillViewport = false; addView(card, ViewGroup.LayoutParams(-1, -2)) })
         window?.apply {
-            val width = minOf((context.resources.displayMetrics.widthPixels * 0.92f).toInt(), ui.dp(420))
+            val width = if (spec.large) minOf((context.resources.displayMetrics.widthPixels * 0.96f).toInt(), ui.dp(640)) else minOf((context.resources.displayMetrics.widthPixels * 0.92f).toInt(), ui.dp(420))
             setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT); setGravity(Gravity.CENTER)
             setDimAmount(0.6f); setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
@@ -96,6 +96,7 @@ class AppDialog private constructor(ctx: Context, private val spec: Builder) : D
         internal val buttons = HashMap<Int, Pair<CharSequence, DialogInterface.OnClickListener?>>()
         internal var cancelable = true
         internal var tone = Tone.NORMAL
+        internal var large = false
         private var onDismiss: DialogInterface.OnDismissListener? = null
 
         fun setTitle(t: CharSequence?) = apply { title = t }
@@ -113,6 +114,8 @@ class AppDialog private constructor(ctx: Context, private val spec: Builder) : D
         fun setNeutralButton(id: Int, l: DialogInterface.OnClickListener?) = setNeutralButton(ctx.getString(id), l)
         fun setCancelable(c: Boolean) = apply { cancelable = c }
         fun setOnDismissListener(l: DialogInterface.OnDismissListener?) = apply { onDismiss = l }
+        /** A wider card for content that needs room (maps, previews); same look, scrim and stacking as every other dialog. */
+        fun setLarge(l: Boolean) = apply { large = l }
         /** [Tone.ERROR] colours the title for a failure. */
         fun setTone(t: Tone) = apply { tone = t }
 

@@ -199,7 +199,8 @@
     <!-- GPS request from the band -->
     <string name="gps_channel">GPS requests</string>
     <string name="gps_need_route">The band asked for GPS. Load a route in the Map tab first.</string>
-    <string name="gps_need_location">The band asked for GPS. Tap to allow location in the Map tab.</string>
+    <string name="gps_need_location">The band asked for GPS. Tap to allow location, and choose \"Allow all the time\".</string>
+    <string name="gps_need_permissions">The band asked for GPS, but the app needs more permissions. Tap to allow them.</string>
     <string name="gps_tap_to_start">The band asked for GPS. Tap to start GPS.</string>
 
     <!-- Band -->
@@ -423,7 +424,7 @@
     <string name="pos_feed_replay">Route replay</string>
     <string name="pos_feed_stop">Stop</string>
     <string name="pos_feed_need_route">Choose a route first.</string>
-    <string name="pos_feed_allow_location">Allow Location for this app (approximate is enough), then start again.</string>
+    <string name="pos_feed_allow_location">Allow Location for this app and choose \"Allow all the time\", then start again.</string>
     <string name="pos_feed_busy">Another band transfer is in progress; try again in a moment.</string>
     <string name="pos_feed_idle">Not sharing</string>
     <string name="pos_feed_connecting">Connecting to the band…</string>
@@ -439,6 +440,41 @@
     <string name="pos_feed_error">Last error: %1$s</string>
     <string name="pos_feed_gps_off">Location is switched off in the phone settings.</string>
     <string name="pos_feed_no_provider">No location provider is available on this phone.</string>
+    <string name="pos_feed_more_permissions">No location received, and the app is missing permissions (see the Map tab). Allow location "all the time" so the band can start GPS in the background.</string>
+    <string name="perm_title">GPS permissions</string>
+    <string name="perm_missing">Missing: %1$s</string>
+    <string name="perm_request_all">Allow all needed permissions</string>
+    <string name="perm_location">location</string>
+    <string name="perm_background">location all the time</string>
+    <string name="perm_nearby">nearby devices</string>
+    <string name="perm_notifications">notifications</string>
+    <string name="perm_battery">no battery limit</string>
+    <string name="perm_restricted">background use</string>
+    <string name="perm_settings_title">Permissions</string>
+    <string name="perm_check">Check permissions</string>
+    <string name="perm_dialog_title">Permissions the app needs</string>
+    <string name="perm_close">Close</string>
+    <string name="perm_allow">Allow</string>
+    <string name="perm_title_location">Location</string>
+    <string name="perm_title_background">Location all the time</string>
+    <string name="perm_title_nearby">Nearby devices</string>
+    <string name="perm_title_notifications">Notifications</string>
+    <string name="perm_title_battery">No battery restriction</string>
+    <string name="perm_why_location">Gives the band your position for the Map and its live GPS. Choose \"Allow all the time\" (precise is best).</string>
+    <string name="perm_why_background">Lets the band start GPS while this app is closed. Choose "Allow all the time".</string>
+    <string name="perm_why_nearby">Lets the app connect to your band over Bluetooth.</string>
+    <string name="perm_why_notifications">Required: the band sends its commands by replying to this app\'s notification, and GPS and permission requests appear as notifications.</string>
+    <string name="perm_why_battery">Optional. Keeps Android from slowing the app down while the phone is idle. GPS and band requests work without it.</string>
+    <string name="perm_title_restricted">Background use</string>
+    <string name="perm_why_restricted">Battery use is set to \"Restricted\", which can stop GPS and band requests while the app is closed. Open Battery and choose \"Unrestricted\" or \"Optimized\".</string>
+    <string name="perm_title_photos">Photos</string>
+    <string name="perm_why_photos">Lets the band\'s Photo app show your newest camera picture.</string>
+    <string name="perm_title_notification_access">Notification access</string>
+    <string name="perm_why_notification_access">Lets the band show WhatsApp photos from your notifications. Turn on Fit 3 Companion in the list.</string>
+    <string name="perm_channel">Permissions</string>
+    <string name="perm_notice_restricted">GPS is on, but battery use is \"Restricted\", so it may stop while the app is closed. Tap to change it.</string>
+    <string name="perm_notice_photos">The band asked for a photo. Tap to allow photo access.</string>
+    <string name="perm_notice_notification_access">The band asked for a WhatsApp photo. Tap to turn on notification access.</string>
     <string name="pos_feed_fix_timeout">No recent location received. Still trying; move near a window or outdoors.</string>
     <string name="pos_feed_notification">Sending your position to the band</string>
     <string name="pos_feed_replay_note">replay</string>
@@ -543,9 +579,9 @@
     <string name="setup_wearable_info">Galaxy Wearable app info</string>
     <string name="setup_plugin_info">Galaxy Fit3 Plugin app info</string>
     <string name="setup_wearable_button">Open Galaxy Wearable</string>
-    <string name="setup_map_location">Step 4.5\n\n- For Map GPS: allow location access on this phone. Approximate location is enough; choose precise for a more accurate position. If Android no longer asks, open app permissions above.</string>
-    <string name="setup_location_button">Allow location for Map</string>
-    <string name="setup_location_granted">Location access is already granted.</string>
+    <string name="setup_map_location">Step 4.5\n\n- For Map GPS: allow location access on this phone, then choose \"Allow all the time\" so the band can start GPS while the app is closed. Precise location gives a more accurate position. If Android no longer asks, open app permissions above and set Location to \"Allow all the time\".</string>
+    <string name="setup_location_button">Allow location (all the time) for Map</string>
+    <string name="setup_location_granted">Location access is already granted. Make sure it is set to \"Allow all the time\".</string>
     <string name="setup_permissions_button">Allow Nearby devices and notifications</string>
     <string name="setup_permissions_settings">Open app permissions</string>
     <string name="setup_notification_access_button">Open notification access</string>

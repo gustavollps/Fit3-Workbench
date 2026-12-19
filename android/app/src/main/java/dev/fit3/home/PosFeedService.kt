@@ -84,6 +84,7 @@ class PosFeedService : Service() {
             return START_NOT_STICKY
         }
         val replay = intent?.getBooleanExtra(EXTRA_REPLAY, false) ?: false
+        GpsDiagnostics.begin(this, replay)
         try { foreground(replay) } catch (e: Exception) { PosFeedJob.update(false, replay, null, "Cannot run in the foreground: ${e.message}"); stopSelf(); return START_NOT_STICKY }
         if (intent?.getBooleanExtra(EXTRA_BAND_REQUEST, false) == true && GpsRequest.consumeBandStart()) {
             if (!PosFeedJob.running) stopSelf()
@@ -93,6 +94,8 @@ class PosFeedService : Service() {
             NoticeRecovery.reconcile(this)
             return START_NOT_STICKY
         }
+        // Battery "Restricted" may stop a feed that runs with the app closed: say so once (notification, plus the pop-up while the app is on screen).
+        if (!replay) PermissionPrompt.ask(this, AppPermissions.Need.RESTRICTED, R.string.perm_notice_restricted, PermissionPrompt.Source.REPEAT)
         val store = MapStore(this)
         val route = store.route()
         if (replay && route == null) { PosFeedJob.update(false, replay, null, getString(R.string.pos_feed_need_route)); stopSelf(); return START_NOT_STICKY }
@@ -143,6 +146,7 @@ class PosFeedService : Service() {
             }
             PosFeedJob.update(PosFeedJob.running, notice = notice)
         }
+        GpsDiagnostics.providersChosen(locationProviders(), runCatching { lm.allProviders }.getOrDefault(emptyList()))
         val f = LocationFeeder(PlatformLocationSource(lm, ::locationProviders, ::updateNotice), selection, { SystemClock.elapsedRealtime() }) { fix, at ->
             into.offer(fix); LastFix.set(fix, at)
         }
@@ -155,8 +159,7 @@ class PosFeedService : Service() {
     private fun locationProviders(): List<String> {
         val all = runCatching { locations?.allProviders.orEmpty() }.getOrDefault(emptyList())
         val fine = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        return listOf("fused", LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
-            .filter { it in all && (it != LocationManager.GPS_PROVIDER || fine) }
+        return GpsDiagnostics.chooseProviders(android.os.Build.VERSION.SDK_INT, all, fine)
     }
 
     /** Called from the feed thread about once a second: what the band is told while it waits (see [GpsStatus.evaluate]). */
@@ -165,16 +168,23 @@ class PosFeedService : Service() {
         val permission = hasLocationPermission(this)
         val providers = locationProviders()
         val enabled = providers.any { runCatching { lm?.isProviderEnabled(it) == true }.getOrDefault(false) }
-        val state = GpsStatus.evaluate(permission, providers.isNotEmpty(), enabled,
-            hasFix && selection.hasFreshFix(SystemClock.elapsedRealtime()), elapsedMs)
+        // Whether a usable fix was accepted, not whether one reached the band: with no active band map nothing is written, yet location works.
+        val state = GpsStatus.evaluate(permission, providers.isNotEmpty(), enabled, selection.hasUsableFix(SystemClock.elapsedRealtime()), elapsedMs,
+            otherPermissionsMissing = AppPermissions.blockedOtherThanLocation(this))
         val notice = if (state.first != GpsStatus.State.UNAVAILABLE) "" else when (state.second) {
             GpsStatus.Reason.PERMISSION -> getString(R.string.pos_feed_allow_location)
             GpsStatus.Reason.LOCATION_OFF -> getString(R.string.pos_feed_gps_off)
             GpsStatus.Reason.PROVIDER -> getString(R.string.pos_feed_no_provider)
+            GpsStatus.Reason.PERMISSIONS -> getString(R.string.pos_feed_more_permissions)
             GpsStatus.Reason.TIMEOUT -> getString(R.string.pos_feed_fix_timeout)
             else -> ""
         }
         if (PosFeedJob.notice != notice) PosFeedJob.update(PosFeedJob.running, notice = notice)
+        // Checked every second, also while the notice text stays the same (the next missing permission after one is granted);
+        // REPEAT prompts once per missing permission until it is granted, never on every check.
+        if (state.second == GpsStatus.Reason.PERMISSION) PermissionPrompt.ask(this, AppPermissions.Need.LOCATION, R.string.gps_need_location, PermissionPrompt.Source.REPEAT)
+        if (state.second == GpsStatus.Reason.PERMISSIONS) AppPermissions.missing(this).firstOrNull { it.blocking && it != AppPermissions.Need.LOCATION }
+            ?.let { PermissionPrompt.ask(this, it, R.string.gps_need_permissions, PermissionPrompt.Source.REPEAT) }
         return state
     }
 
@@ -195,22 +205,23 @@ class PosFeedService : Service() {
 
 /**
  * The platform [LocationManager] as a [LocationSource] (fused, network, GPS; no Play Services). Network and fused ask every 2 s, GPS every 1 s
- * (the feed writes at most once a second). Providers register independently: an unavailable or disallowed one must not block the others.
+ * (the feed writes at most once a second). [GpsDiagnostics.chooseProviders] picks them: the platform fused provider on Android 12+, network on older phones. Providers register independently: an unavailable or disallowed one must not block the others.
  * The one-shot coarse request ([LocationManager.getCurrentLocation], API 30+) uses a [android.os.CancellationSignal] that the handle cancels.
  */
 private class PlatformLocationSource(private val lm: LocationManager, private val providers: () -> List<String>, private val providerChanged: () -> Unit) : LocationSource {
-    private fun sample(loc: Location): LocationSample {
+    private fun sample(loc: Location, provider: String = loc.provider ?: "?"): LocationSample {
+        GpsDiagnostics.sample(provider)
         val acc = if (loc.hasAccuracy()) loc.accuracy.toDouble() else NO_ACCURACY_M
         return LocationSample(Fix(loc.latitude, loc.longitude, acc), loc.elapsedRealtimeNanos / 1_000_000)
     }
 
     override fun lastKnown(): List<LocationSample> = providers().mapNotNull { p ->
-        runCatching { if (lm.isProviderEnabled(p)) lm.getLastKnownLocation(p)?.let(::sample) else null }.getOrNull()
+        runCatching { if (lm.isProviderEnabled(p)) lm.getLastKnownLocation(p)?.let { sample(it, p) } else null }.getOrNull()
     }
 
     override fun updates(onSample: (LocationSample) -> Unit): AutoCloseable {
         val l = object : LocationListener {
-            override fun onLocationChanged(loc: Location) { onSample(sample(loc)) }
+            override fun onLocationChanged(loc: Location) { onSample(sample(loc, loc.provider ?: "?")) }
             override fun onProviderEnabled(provider: String) { providerChanged() }
             override fun onProviderDisabled(provider: String) { providerChanged() }
             @Deprecated("API < 29") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
@@ -218,7 +229,8 @@ private class PlatformLocationSource(private val lm: LocationManager, private va
         for (p in providers()) {
             val interval = if (p == LocationManager.GPS_PROVIDER) 1000L else 2000L
             runCatching { lm.requestLocationUpdates(p, interval, 0f, l, Looper.getMainLooper()) }
-                .onFailure { android.util.Log.w("PosFeedService", "Location provider $p: ${it.javaClass.simpleName}") }
+                .onSuccess { GpsDiagnostics.requested(p, null) }
+                .onFailure { GpsDiagnostics.requested(p, it.javaClass.simpleName); android.util.Log.w("PosFeedService", "Location provider $p: ${it.javaClass.simpleName}") }
         }
         return AutoCloseable { runCatching { lm.removeUpdates(l) } }
     }
@@ -227,7 +239,7 @@ private class PlatformLocationSource(private val lm: LocationManager, private va
         if (android.os.Build.VERSION.SDK_INT < 30) return AutoCloseable {}
         val signal = android.os.CancellationSignal()
         for (p in providers().filter { it != LocationManager.GPS_PROVIDER }) {
-            runCatching { lm.getCurrentLocation(p, signal, java.util.concurrent.Executor { it.run() }) { loc -> if (loc != null) onSample(sample(loc)) } }
+            runCatching { lm.getCurrentLocation(p, signal, java.util.concurrent.Executor { it.run() }) { loc -> if (loc != null) onSample(sample(loc, p)) } }
         }
         return AutoCloseable { runCatching { signal.cancel() } }
     }

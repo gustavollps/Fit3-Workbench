@@ -57,7 +57,7 @@ assert 'PROBE_READ_ANY = false;' in p.read_text(), 'Public APK must disable the 
 PY
 tools="$ANDROID_HOME/build-tools/35.0.0"
 mkdir -p build/public-release
-out=build/public-release/Fit3-Workbench-0.2.0.apk
+out=build/public-release/Fit3-Workbench-0.3.0.apk
 "$tools/zipalign" -f -P 16 4 "$build/outputs/apk/release/app-release-unsigned.apk" build/public-release/aligned.apk
 "$tools/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey \
   --ks-pass "file:$password" \

@@ -61,6 +61,9 @@ class MapTab(private val act: Activity, private val ui: Ui) {
     private lateinit var feedDetail: TextView
     private lateinit var feedButton: Button
     private var feedNote = ""
+    private lateinit var permCard: View
+    private lateinit var permText: TextView
+    private var permStage = 0   // 0 not started, 1 foreground batch asked, 2 background location asked, 3 battery asked: one chain per tap
     /** A pre-check message for Send to band (allow Nearby devices, busy): not a band result, so no glow. */
     private var sendNote = ""; private var sendNoteError = false
     private var seenSendRevision = MapJob.sendRevision
@@ -138,6 +141,9 @@ class MapTab(private val act: Activity, private val ui: Ui) {
         feedDetail = ui.status()
         feedButton = ui.secondary(act.getString(R.string.pos_feed_start)) { if (PosFeedJob.running) PosFeedJob.requestStop(act) else startFeed(false) }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = 0 }
         col.addView(ui.card(ui.titleRow(ui.heading(act.getString(R.string.pos_feed_title)), feedText, feedButton), feedDetail))
+        permText = ui.body("")
+        permCard = ui.card(ui.heading(act.getString(R.string.perm_title)), permText, ui.secondary(act.getString(R.string.perm_request_all)) { requestAllPermissions() })
+        col.addView(permCard)
         col.addView(routingSettings())
         col.addView(mapSettings.build())
         route = if (store.routeFile.exists()) store.route() else null
@@ -185,35 +191,18 @@ class MapTab(private val act: Activity, private val ui: Ui) {
         views.forEach { v -> v.zoom.onChange = { compass.rotation = v.zoom.rotation } }
     }
 
-    /** The full-screen map popup: the same content as the inline view with its own zoom, closed by the x, Back or the scrim. */
+    /** The enlarged map popup: the app's standard dialog (card on the dimmed scrim, above everything), the same content as the inline view with its own zoom. */
     private fun expandMap() {
-        val d = android.app.Dialog(act, android.R.style.Theme_Translucent_NoTitleBar)
         val map = decodedMap
         val big: View = if (map != null) MapPreviewView(act, mapColors, ROUTE, BACKDROP).apply { setMap(map); setupPins(this); expandedPreview = this } else RouteCanvas(act).apply { route = this@MapTab.route }
         val frame = FrameLayout(act).apply {
-            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = ui.dp(12) }
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND; background = ui.rounded(BACKDROP, 17); clipToOutline = true
-            addView(big, FrameLayout.LayoutParams(-1, -1)); addView(overlayButtons(false, big as ZoomView))
+            addView(big, FrameLayout.LayoutParams(-1, (act.resources.displayMetrics.heightPixels * 0.6f).toInt())); addView(overlayButtons(false, big as ZoomView))
         }
-        val close = TextView(act).apply {
-            text = "×"; textSize = 24f; gravity = android.view.Gravity.CENTER; setTextColor(ui.color(R.color.text)); setBackgroundResource(R.drawable.bg_back)
-            contentDescription = act.getString(R.string.map_close); setOnClickListener { d.dismiss() }
-        }
-        val head = LinearLayout(act).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL
-            addView(ui.heading(act.getString(R.string.map_popup_title)).apply { setPadding(0, 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(close, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)))
-        }
-        val panel = ui.column().apply { background = ui.rounded(0xFF1B1B1B.toInt(), 24); setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14)); isClickable = true; addView(head); addView(frame) }
-        val root = FrameLayout(act).apply {
-            setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12)); setOnClickListener { d.dismiss() }
-            addView(panel, FrameLayout.LayoutParams(-1, -1))
-            @Suppress("DEPRECATION") setOnApplyWindowInsetsListener { v, i -> v.setPadding(ui.dp(12) + i.systemWindowInsetLeft, ui.dp(12) + i.systemWindowInsetTop, ui.dp(12) + i.systemWindowInsetRight, ui.dp(12) + i.systemWindowInsetBottom); i }
-        }
-        d.setContentView(root)
-        d.window?.apply { setLayout(-1, -1); setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0xBB000000.toInt())) }
-        d.setOnDismissListener { expandedPreview = null; if (expandDialog === d) expandDialog = null }
-        expandDialog = d; d.show()
+        val d = AppDialog.Builder(act).setTitle(act.getString(R.string.map_popup_title)).setView(frame).setLarge(true)
+            .setNegativeButton("Close", null)
+            .setOnDismissListener { expandedPreview = null; expandDialog = null }.create()
+        expandDialog?.dismiss(); expandDialog = d; d.show()
     }
 
     private fun refreshPins() {
@@ -285,6 +274,7 @@ class MapTab(private val act: Activity, private val ui: Ui) {
             missing += Manifest.permission.ACCESS_COARSE_LOCATION
             missing += Manifest.permission.ACCESS_FINE_LOCATION
         }
+        // Started from the screen the feed works without "all the time" location; the checklist below still asks for it (band-started feeds need it).
         if (missing.isNotEmpty()) {
             act.requestPermissions(missing.toTypedArray(), 3)
             feedNote = act.getString(if (Manifest.permission.ACCESS_FINE_LOCATION in missing) R.string.pos_feed_allow_location else R.string.map_allow_nearby); render(); return
@@ -294,6 +284,46 @@ class MapTab(private val act: Activity, private val ui: Ui) {
         try { PosFeedService.start(act, replay) } catch (e: Exception) { feedNote = "${e.javaClass.simpleName}: ${e.message}" }
         render()
     }
+
+    private fun needName(n: AppPermissions.Need) = act.getString(when (n) {
+        AppPermissions.Need.LOCATION -> R.string.perm_location
+        AppPermissions.Need.BACKGROUND -> R.string.perm_background
+        AppPermissions.Need.NEARBY -> R.string.perm_nearby
+        AppPermissions.Need.NOTIFICATIONS -> R.string.perm_notifications
+        AppPermissions.Need.RESTRICTED -> R.string.perm_restricted
+        AppPermissions.Need.PHOTOS -> R.string.perm_title_photos
+        AppPermissions.Need.NOTIFICATION_ACCESS -> R.string.perm_title_notification_access
+        AppPermissions.Need.BATTERY -> R.string.perm_battery
+    })
+
+    /** Re-checks the permission checklist (on entering the page and after every system answer); the card shows only while something is missing. */
+    private fun renderPermissions() {
+        val missing = AppPermissions.missingForGps(act)
+        permCard.visibility = if (missing.isEmpty()) View.GONE else View.VISIBLE
+        permText.text = act.getString(R.string.perm_missing, missing.joinToString(", ") { needName(it) })
+    }
+
+    /** One tap walks the checklist: foreground permissions together, then "all the time" location (Android asks separately), then the battery exemption. */
+    fun requestAllPermissions() { permStage = 0; stepPermissions() }
+
+    private fun stepPermissions() {
+        val missing = AppPermissions.missingForGps(act)
+        val requestable = AppPermissions.notificationsRequestable(act)
+        val request = AppPermissions.nextRequest(missing, requestable)
+        val stage = if (request.isEmpty()) 3 else if (AppPermissions.Need.LOCATION in missing || request.size > 1 || request[0] != Manifest.permission.ACCESS_BACKGROUND_LOCATION) 1 else 2
+        if (stage <= permStage) { renderPermissions(); return }   // this step was already asked in this chain (denied or ignored): do not loop
+        permStage = stage
+        when {
+            request.isNotEmpty() -> act.requestPermissions(request, 3)
+            // Both are fixed on the app's settings page: notifications switched off there, and the "Restricted" battery setting.
+            AppPermissions.Need.RESTRICTED in missing || (AppPermissions.Need.NOTIFICATIONS in missing && !requestable) -> AppPermissions.openAppSettings(act)
+            AppPermissions.Need.BATTERY in missing -> AppPermissions.requestBatteryExemption(act)
+            else -> renderPermissions()
+        }
+    }
+
+    /** The system's answer to a permission request: show what is still missing and, inside one "allow all" chain, ask for the next step. */
+    fun onPermissionsResult() { renderPermissions(); if (permStage in 1..2) stepPermissions() }
 
     /** The one-line live position state shown beside Start/Stop. */
     private fun feedLine(): String {
@@ -313,10 +343,10 @@ class MapTab(private val act: Activity, private val ui: Ui) {
     private fun feedProblems(): String {
         val st = PosFeedJob.status
         val lines = ArrayList<String>()
-        if (!PosFeedJob.running) { PosFeedJob.notice.ifEmpty { feedNote }.takeIf { it.isNotEmpty() }?.let { lines += it }; st?.error?.let { lines += act.getString(R.string.pos_feed_error, it) }; return lines.joinToString("\n") }
+        if (!PosFeedJob.running) { PosFeedJob.notice.ifEmpty { feedNote }.takeIf { it.isNotEmpty() }?.let { lines += it; if (PosFeedJob.notice.isNotEmpty()) GpsDiagnostics.summary().takeIf { d -> d.isNotEmpty() }?.let { d -> lines += d } }; st?.error?.let { lines += act.getString(R.string.pos_feed_error, it) }; return lines.joinToString("\n") }
         if (st?.state == PosFeed.State.SENDING && st.percent == null) lines += act.getString(R.string.pos_feed_progress_unknown)
         st?.offRouteM?.takeIf { it > 100 }?.let { lines += act.getString(R.string.pos_feed_off_route, it.toInt()) }
-        if (PosFeedJob.notice.isNotEmpty()) lines += PosFeedJob.notice
+        if (PosFeedJob.notice.isNotEmpty()) { lines += PosFeedJob.notice; GpsDiagnostics.summary().takeIf { it.isNotEmpty() }?.let { lines += it } }
         st?.error?.let { lines += act.getString(R.string.pos_feed_error, it) }
         return lines.joinToString("\n")
     }
@@ -485,6 +515,7 @@ class MapTab(private val act: Activity, private val ui: Ui) {
         val fr = PosFeedJob.running
         val count = library.entries().size
         libraryInfo.text = "$count of ${MapLibrary.LIMIT} maps saved"
+        renderPermissions()
         feedText.text = feedLine()
         feedButton.text = act.getString(if (fr) R.string.pos_feed_stop else R.string.pos_feed_start)
         val problems = feedProblems(); ui.setStatus(feedDetail, problems, problems.isNotEmpty())

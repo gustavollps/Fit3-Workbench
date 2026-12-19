@@ -130,11 +130,19 @@ class FirmwareFlashTest {
     }
 
     @Test fun uploadRequiresValidSufficientBandReading() {
-        listOf<ByteArray?>(null, "bad".toByteArray(), "SP1 1\nuser 26214399 100000000\nnand -1 -1\n".toByteArray()).forEach { reading ->
+        listOf<ByteArray?>("bad".toByteArray(), "SP1 1\nuser 26214399 100000000\nnand -1 -1\n".toByteArray()).forEach { reading ->
             val b = MockBand(); val m = Mock(b) { if (it == "Firmware upload") { if (reading == null) b.files.remove(BandSpace.PATH) else b.files[BandSpace.PATH] = reading } }
             assertThrows(IllegalStateException::class.java) { FirmwareFlash.run(data, false, m, noPause) }
             assertNull(b.files[BandFiles.OTA_PATH]); assertFalse(b.log.contains("00AT^OTA_UPDATE"))
         }
+    }
+
+    @Test fun aMissingStorageFileOnTheUpdatePathWarnsAndStillUploads() {
+        val b = MockBand(); val m = Mock(b); b.files.remove(BandSpace.PATH); val trace = ArrayList<String>()
+        val result = FirmwareFlash.run(data, false, m, noPause, trace = { trace += it })
+        assertTrue(result is FirmwareFlash.Result.Verified)
+        assertArrayEquals(data, b.files[BandFiles.OTA_PATH])
+        assertTrue(trace.any { it.contains("never probed") })
     }
 
     @Test fun firstInstallWithNoProbeUploadsAndVerifiesWithoutInstalling() {
@@ -254,6 +262,14 @@ class FirmwareRequirementsTest {
         assertTrue(FirmwareRequirements.uploadMissing(ok.copy(bandFreeBytes = minimum)).isEmpty())
         assertTrue(FirmwareRequirements.uploadMissing(ok.copy(bandFreeBytes = null)).isNotEmpty())
         assertTrue(FirmwareRequirements.missing(ok.copy(bandFreeBytes = minimum - 1)).isEmpty())
+    }
+    @Test fun aMissingBandStorageFileIsOnlyAWarningButABadOneStops() {
+        assertNull(FirmwareRequirements.bandStorageProblem(null))
+        assertNotNull(FirmwareRequirements.bandStorageProblem("garbage".toByteArray()))
+        val small = "SP1 1\nuser ${FirmwareRequirements.MIN_BAND_FREE - 1} 100000000\nnand 1 2\n".toByteArray()
+        assertNotNull(FirmwareRequirements.bandStorageProblem(small))
+        val big = "SP1 1\nuser ${FirmwareRequirements.MIN_BAND_FREE} 100000000\nnand 1 2\n".toByteArray()
+        assertNull(FirmwareRequirements.bandStorageProblem(big))
     }
     @Test fun firstInstallBandMustStayTheOnlyTestedBond() {
         assertTrue(FirmwareRequirements.isSoleBand("AA", listOf("AA")))

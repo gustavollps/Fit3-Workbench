@@ -1,6 +1,5 @@
 package dev.fit3.home
 
-import android.Manifest
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
@@ -47,7 +46,7 @@ object PhotoRequests {
     private const val NEW_WAIT_MS = 15_000L
     private const val NEW_POLL_MS = 500L
 
-    fun permission(): String = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+    fun permission(): String = AppPermissions.photoPermission(Build.VERSION.SDK_INT)
     fun allowed(context: Context) = context.checkSelfPermission(permission()) == PackageManager.PERMISSION_GRANTED
 
     @Synchronized fun handle(context: Context, newOnly: Boolean = false, size: Int? = null, whatsAppTime: Long? = null, whatsAppTitleHash: Long? = null, whatsAppTextHash: Long? = null) {
@@ -203,6 +202,9 @@ object PhotoRequests {
                 }
             }
         }
+        // The band shows its own "allow" message; the phone asks too (notification, plus the pop-up while the app is on screen).
+        if (code == PhotoFrame.Code.PERMISSION) PermissionPrompt.ask(context, if (whatsapp) AppPermissions.Need.NOTIFICATION_ACCESS else AppPermissions.Need.PHOTOS,
+            if (whatsapp) R.string.perm_notice_notification_access else R.string.perm_notice_photos)
         val t0 = android.os.SystemClock.elapsedRealtime()
         // The ring advances only when the picture is delivered: a failed transfer must not leave a slot counted that was never written.
         val (kept0, newest0) = ring(context)

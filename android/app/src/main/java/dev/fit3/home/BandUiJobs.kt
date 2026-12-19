@@ -21,6 +21,11 @@ object BandUiJobs {
         if (percent == progress && text == message) return
         progress = percent.coerceIn(0, 100); message = text; notifyListeners()
     }
+    /** Position in a queue of band-app actions ("Action 2 of 5"); total 0 or 1 means no queue. Each action keeps its own [progress]. */
+    var queueStep = 0; private set
+    var queueTotal = 0; private set
+    fun setQueue(step: Int, total: Int) { if (step == queueStep && total == queueTotal) return; queueStep = step; queueTotal = total; notifyListeners() }
+    fun queueText(): String? = if (queueTotal > 1 && queueStep in 1..queueTotal) "Action $queueStep of $queueTotal" else null
     var appTable: List<BandInstall.Slot?>? = null
     var replacement: Pair<BandApps.Entry, List<BandInstall.Slot?>>? = null
 

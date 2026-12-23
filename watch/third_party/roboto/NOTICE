@@ -1,0 +1,10 @@
+Roboto (https://github.com/googlefonts/roboto), Apache License 2.0: LICENSE in this directory.
+
+Derived files: watch/accent_font_24.h and watch/accent_font_28.h hold bitmaps of 24 glyphs of
+Roboto-Medium.ttf rendered by watch/make_accent_font.py. The TTF itself is not vendored; the script
+fetches it from the v2.138 release and checks it:
+  https://github.com/googlefonts/roboto/releases/download/v2.138/roboto-unhinted.zip
+    SHA-256 70f64c718510a601fbcf752aafe644314dacaeb85474dc689c89787c4a72a728
+  Roboto-Medium.ttf (in that zip)
+    SHA-256 b398bb9c791ddb08f1063d9c874f98e8aadb99132043b2d272a9276cf90c465a
+LICENSE is the zip's LICENSE file, unmodified.

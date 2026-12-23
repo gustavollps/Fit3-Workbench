@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The band Photo app's request (docs/photo-app.md): the reply "PHOTO" to the companion notice starts [PhotoJob], which takes the newest
- * DCIM/Camera picture, prepares it for the band screen ([PhotoFrame]) and writes it into the next of ten slot files /user/photo<N>.bin, then the status /user/photost.bin, in one band session.
+ * DCIM/Camera picture, prepares it for the band screen ([PhotoFrame]) and writes it into the next of ten slot files photo<N>.bin, then the status photost.bin (both in [PhotoFrame.DIR]), in one band session.
  * One request at a time: a reply while one is running is dropped (the band's own request is still open and gets that answer).
  * The request may end in " 0", " 1" or " 2" (the band's size button: small, normal, large), which beats the setting. "PHOTO NEW" (sent right after the band fired the phone's shutter) waits up to [NEW_WAIT_MS] for a picture taken after the request and
  * answers [PhotoFrame.Code.NOT_NEW] when none came: the shutter message has no answer, so the saved picture is the only evidence.
@@ -139,6 +139,11 @@ object PhotoRequests {
     fun frame(context: Context, uri: Uri, seq: Int, size: Int = size(context), quality: Int = PhotoQuality.get(context)): ByteArray {
         val upright = decode(context, uri, size)
         android.util.Log.i("Photo", "seq=$seq URI decoded dimensions=${upright.width}x${upright.height}")
+        return frameBitmap(upright, seq, size, quality)
+    }
+
+    /** The slot file bytes for an already decoded, upright picture (also the ntfy viewer's route, [NtfyPhotoRequests]). */
+    fun frameBitmap(upright: Bitmap, seq: Int, size: Int = PhotoFrame.SIZE_NORMAL, quality: Int): ByteArray {
         val fit = PhotoFrame.fit(upright.width, upright.height, size)
         val w = if (fit.rotate) fit.h else fit.w; val h = if (fit.rotate) fit.w else fit.h
         val scaled = Bitmap.createScaledBitmap(upright, w, h, true)

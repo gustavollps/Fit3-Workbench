@@ -1,6 +1,6 @@
 /* To-do lists from the phone: pick a list, tap an item's round mark to check or uncheck it.
-   Data: /user/todo.dat is written by the phone (docs/todo-sync.md); what is toggled here is
-   saved at once to /user/todo.sav, which the phone reads at the next sync. Model in todo.h
+   Data: TODO_DAT (TODO_DIR, watch/tododir.h: /user/appdata/todo, created at open) is written by the phone (docs/todo-sync.md); what is toggled here is
+   saved at once to TODO_SAV, which the phone reads at the next sync. Model in todo.h
    (host-tested). Lists screen: one menu-style card per list. Items screen: a round
    mark (ring = open, green = done) and the text, wrapped, rows as tall as the text needs; a text
    longer than TD_ROW_MAX bytes is cut (td_preview_len) and ends in " [...]". Only the mark (a 54 px
@@ -11,12 +11,13 @@
    A list name starts in TITLE_FT and steps down to FT_BTN if it wraps. */
 #include "ui.h"
 #include "todo.h"
+#include "tododir.h"
 #include "tile_app.h"                                           /* in_tile, tile_root, TILE_TOP_PAD */
 
 #define lv_obj_get_height(o) F(0x2c277d90, i32, (lv_obj_t *))(o)   /* docs/symbols.csv: verified */
 #define lv_obj_get_scroll_y(o) F(0x2c27b6c6, i32, (lv_obj_t *))(o)
-#define TODO_DAT "/user/todo.dat"
-#define TODO_SAV "/user/todo.sav"
+#define TODO_DAT TODO_DIR "/todo.dat"
+#define TODO_SAV TODO_DIR "/todo.sav"
 #define C_DONE 0x3e4c                                               /* green, RGB565 (60,200,100) */
 #define C_PENDING 0x52aa                                            /* dark gray, RGB565 (82,85,82) */
 #define GAP 8
@@ -269,6 +270,7 @@ static void *todo_create(lv_obj_t *root) {
     fill8(t, 0, sizeof(Todo));
     t->tile=in_tile(root); root=tile_root(root);              /* see the header comment; in a tile the app builds below the carousel page dots */
     tile_swipe_back(root, &t->sw, todo_back, t);              /* in a tile: a right swipe goes back a screen; on the lists it still slides to the next tile */
+    appdata_ensure(TODO_DIR);                                 /* before the first write; the companion cannot create the folder */
     n=read_all(TODO_DAT, t->buf, TD_MAX_FILE);
     if (n) {
         if (td_parse(&t->doc, t->buf, n)) {

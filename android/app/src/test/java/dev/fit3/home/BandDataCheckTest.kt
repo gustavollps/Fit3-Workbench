@@ -131,7 +131,7 @@ class BandDataCheckTest {
     }
 
     @Test fun musicSongsThatDifferAreCountedAndTheListIsReplaced() {
-        val band = MockBand(mutableMapOf("/user/music000.f3sb" to header("One"), "/user/music001.f3sb" to header("Two")))
+        val band = MockBand(mutableMapOf("/user/appdata/music/t000.f3sb" to header("One"), "/user/appdata/music/t001.f3sb" to header("Two")))
         val real = MusicBand.list(client(band), pause = { })
         val old = listOf(real[0], MusicBand.parse(1, header("Other"), header("Other").size.toLong()))
         val caches = FakeCaches().apply { music = MusicBandCache.Snapshot(old, 5L, stale = true) }
@@ -142,7 +142,7 @@ class BandDataCheckTest {
     }
 
     @Test fun anIdenticalMusicListIsOkAndAStaleMarkIsCleared() {
-        val band = MockBand(mutableMapOf("/user/music000.f3sb" to header("One")))
+        val band = MockBand(mutableMapOf("/user/appdata/music/t000.f3sb" to header("One")))
         val caches = FakeCaches().apply { music = MusicBandCache.Snapshot(MusicBand.list(client(band), pause = { }), 5L, stale = true) }
         val r = run(BandDataCheck(caches), band, BandSection.MUSIC).reports.single()
         assertEquals(BandDataCheck.Verdict.OK, r.verdict); assertTrue(r.detail, "no longer marked" in r.detail)
@@ -164,7 +164,7 @@ class BandDataCheckTest {
     @Test fun playlistMembersThatNoLongerMatchTheirSongNeedAttentionAndNothingIsWritten() {
         val good = MusicPlaylists.fingerprint(0, header("One").copyOf(4096))      // the mock serves 1,000-byte blocks, so a listing carries no fingerprint; the member is judged by the slot being a song
         val lists = listOf(MusicPlaylists.ListEntry("Mix", listOf(good, MusicPlaylists.Entry(0, 1, 2).copy(slot = 3))))
-        val band = MockBand(mutableMapOf("/user/music000.f3sb" to header("One"), MusicPlaylists.PATH to MusicPlaylists.encode(lists)))
+        val band = MockBand(mutableMapOf("/user/appdata/music/t000.f3sb" to header("One"), MusicPlaylists.PATH to MusicPlaylists.encode(lists)))
         val caches = FakeCaches()
         val r = run(BandDataCheck(caches), band, BandSection.MUSIC, BandSection.PLAYLISTS)
         assertEquals(BandDataCheck.Verdict.OK, r.reports[0].verdict)
@@ -185,10 +185,10 @@ class BandDataCheckTest {
     }
 
     @Test fun faceAndLibrariesAreCheckedAndAStalePushRecordIsDropped() {
-        val lib = BandLibs.CATALOG.first { it.id == "opusclip" }
+        val lib = BandLibs.CATALOG.first { it.id == "kbddict" }
         val data = ByteArray(40) { it.toByte() }
         val band = MockBand(mutableMapOf(lib.path to data.copyOf().also { it[0] = 9 }))
-        val caches = FakeCaches().apply { face = 3; libs = mapOf("opusclip" to BandLibs.Record("opusclip", BandInstall.sha256(data), data.size, 1L)) }
+        val caches = FakeCaches().apply { face = 3; libs = mapOf("kbddict" to BandLibs.Record("kbddict", BandInstall.sha256(data), data.size, 1L)) }
         val reports = run(BandDataCheck(caches), band, BandSection.FACE, BandSection.LIBS).reports
         assertEquals("the face changed from 3 to 7, picture updated", reports[0].detail)
         assertEquals(BandDataCheck.Verdict.FIXED, reports[1].verdict); assertTrue(caches.libs.isEmpty())

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the pinned firmware/LVGL emulator and drive the To-do app from its Hub (fake /user/todo.dat).
+"""Run the pinned firmware/LVGL emulator and drive the To-do app from its Hub (fake /user/appdata/todo/todo.dat).
 
 Private stock firmware and extracted/patched firmware never leave ignored build/.
 Samsung language-pack fonts substitute for unavailable watch-only Roboto files.
@@ -18,6 +18,7 @@ parser = make_parser(__doc__)
 parser.add_argument("--stress", action="store_true", help="instead of the normal flow, open one list of 90 items and page through it with the More button")
 parser.add_argument("--stress-big", action="store_true", help="a 97 KB file (3 lists x 200 items of 160 bytes, past 16-bit offsets): open it and the last list")
 parser.add_argument("--source-preview", action="store_true", help="also export a source-object approximation")
+parser.add_argument("--appdata-present", action="store_true", help="start with the app data folder already on the band: no open may call mkdir_p")
 args = parser.parse_args()
 env = prepare(args)
 toolkit, stock, output, package = env.toolkit, env.stock, env.output, env.package
@@ -47,12 +48,12 @@ LISTS = BIG if args.stress_big else STRESS if args.stress else [("Groceries", [(
 class Capture(Harness):
     def __init__(self):
         virtual = hub_virtual(args, "todo")
-        virtual["/user/todo.dat"] = todo_dat(SNAPSHOT, LISTS)
-        super().__init__(env, virtual, writable=lambda path: path == "/user/todo.sav")
+        virtual["/user/appdata/todo/todo.dat"] = todo_dat(SNAPSHOT, LISTS)
+        super().__init__(env, virtual, writable=lambda path: path == "/user/appdata/todo/todo.sav")
         self.hook_screen_power(record_disabled=False)
     @property
     def sav(self):                     # the marks file the app saved last (None until it saves)
-        return self.written.get("/user/todo.sav")
+        return self.written.get("/user/appdata/todo/todo.sav")
 
 s = Capture(); e = s.e; loaded = s.boot_fonts()
 
@@ -86,7 +87,14 @@ e.call(A["event_send"], row, 1, 0); e.call(A["event_send"], row, 7, 0)
 assert s.opens and s.opens[-1][:2] == (2, 0x10), s.opens
 argument = s.opens[-1][2]
 record = 0x200fb4e4 + 0x10 * 0x30
+# App data folder: missing on the first open unless --appdata-present; the app creates it with exactly one mkdir_p, and no later open calls it again.
+APPDATA = "/user/appdata/todo"
+if args.appdata_present: s.dirs.add(APPDATA)
+else: s.absent_dirs.add(APPDATA)
+mk_before = len(s.mkdirs)   # the launcher boot already ensured /user/hub
 app = e.call(e.u32(record + 0x1c) & ~1, argument, max_insns=200_000_000)
+assert s.mkdirs[mk_before:] == ([] if args.appdata_present else [APPDATA]), s.mkdirs[mk_before:]
+print("appdata folder", "present: no mkdir_p" if args.appdata_present else "missing: mkdir_p once", flush=True)
 e.w32(record + 0x10, app)
 e.call(e.u32(record + 0x24) & ~1, 0, 0, 0)
 def visible(o):
@@ -138,7 +146,7 @@ def mark(first_text):
     zone = zones(cards[0])
     e.call(A["event_send"], zone[0], 7, 0, max_insns=200_000_000)
 if args.stress_big:
-    print("todo.dat bytes:", len(s.virtual["/user/todo.dat"]), flush=True)
+    print("todo.dat bytes:", len(s.virtual["/user/appdata/todo/todo.dat"]), flush=True)
     tap_row("Big2")
     has("Big2", "0/200 done", "40 more (160 left)"); assert any(t.startswith("L2-000") for t in vtext())
     print("To-do big-file capture passed", flush=True); sys.exit(0)
@@ -236,5 +244,6 @@ e.call(A["event_send"], app, 12, 0, max_insns=200_000_000)
 s.opens.clear()
 e.call(A["event_send"], app, 12, 0, max_insns=200_000_000)
 assert s.opens and s.opens[-1][0] == 3, ("back from the lists should leave", s.opens)
+assert s.mkdirs[mk_before:] == ([] if args.appdata_present else [APPDATA]), ("a later open created the folder again", s.mkdirs[mk_before:])
 s.assert_clean()
 print("To-do capture passed", flush=True)

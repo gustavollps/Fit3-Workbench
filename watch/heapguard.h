@@ -9,7 +9,8 @@
    size 0x37c) nor the slot word; musicsvc_test.c pins all three. Either byte is 0 whenever no resident player exists (RAM is cleared by every reset).
    - Engine side: it sets opus_live first, then reads map_live; if the Map is open it clears opus_live again and refuses to load Opus ("close the Map first").
    - Map side: it sets map_live first, then reads opus_live; with Opus live every allocation it makes must fit HG_MAP_BUDGET_OPUS, else it refuses
-     ("stop Opus music first"). Setting first and reading second means that when both start at once at least one of them sees the other.
+     ("stop Opus music first"). With the player resident but no Opus blocks it must fit HG_MAP_BUDGET_MUSIC, which every map does without its road index:
+     a map that is over it with the index opens without one (slower to draw). Setting first and reading second means that when both start at once at least one of them sees the other.
    Header-only, C99, no libc, no allocation, no firmware calls: host-tested in watch/tests/heapguard_test.c and opusengine_test.c. */
 #ifndef HEAPGUARD_H
 #define HEAPGUARD_H
@@ -20,23 +21,26 @@
 enum { HG_MAP_LIVE = 0, HG_OPUS_LIVE = 1 };
 
 /* ---- the budget. The one place the numbers live; docs/music-opus.md "Memory" explains and labels them. ---- */
-#define HG_SAFE_TOTAL (1024u * 1024u)         /* the most all our allocations together may reach: 96 KiB under the measured single block that worked (1,120 KiB; 1,152 KiB reset the band) */
-#define HG_MUSIC_RESIDENT (196u * 1024u)      /* Engine, discovery state, image, stacks and playlist catalog; asserted by music_app.c */
+#define HG_SAFE_TOTAL (1024u * 1024u)         /* the most all our allocations together may reach: 96 KiB under the total that worked on the band (1,120 KiB, as one block and as many; 1,152 KiB reset it). The open Map's own code image (about 48 KiB) is not counted by the budgets below: it uses half of that margin */
+#define HG_MUSIC_RESIDENT (197u * 1024u)      /* Engine, discovery state, image, stacks and playlist catalog; asserted by music_app.c */
 #define HG_OPUS_BLOCKS (88u * 1024u)          /* the Opus plugin block + state block together (86,770 B in the current build plus slack for the decoder size, measured on the host only); opusrt.h refuses a plugin whose blocks exceed it */
 #define HG_MAP_RESIDENT (10u * 1024u)          /* the Map's resident alert worker that stays after its first open: MapResident + code slice + RTOS stack; map_app.c asserts MR_FOOTPRINT fits */
+#define HG_BATTERY_RESIDENT (8u * 1024u)       /* the Battery app's resident sampler that stays after its first open: BatteryResident + code slice + RTOS stack; battery_app.c asserts BR_FOOTPRINT fits */
 /* What the Map may allocate in total (its struct, framebuffer, map file, road boxes, route buffer) while the Opus blocks are live. */
-#define HG_MAP_BUDGET_OPUS (HG_SAFE_TOTAL - HG_MUSIC_RESIDENT - HG_OPUS_BLOCKS - HG_MAP_RESIDENT)
+#define HG_MAP_BUDGET_OPUS (HG_SAFE_TOTAL - HG_MUSIC_RESIDENT - HG_OPUS_BLOCKS - HG_MAP_RESIDENT - HG_BATTERY_RESIDENT)
+/* The same with the resident player there but no Opus blocks. HG_OPUS_BLOCKS need not be reserved: the engine refuses to load Opus while the Map is open. */
+#define HG_MAP_BUDGET_MUSIC (HG_MAP_BUDGET_OPUS + HG_OPUS_BLOCKS)
 
 /* ---- Map side ---- */
 /* The Map opens. `s` is the resident player's shared block (validated by the caller) or 0 when none exists. Returns the Map's allocation budget in bytes: 0 = no limit
-   (no player, or no Opus memory live), else HG_MAP_BUDGET_OPUS. Marks the Map live first. Call again with the same `s` for a fresh budget (a slot change). */
+   (no player), else HG_MAP_BUDGET_OPUS with Opus memory live and HG_MAP_BUDGET_MUSIC without. Marks the Map live first. Call again with the same `s` for a fresh budget (a slot change). */
 static inline uint32_t hg_map_open(MsvShared *s) {
     if (!s) return 0;
     s->pad[HG_MAP_LIVE] = 1u;
-    return s->pad[HG_OPUS_LIVE] ? HG_MAP_BUDGET_OPUS : 0u;
+    return s->pad[HG_OPUS_LIVE] ? HG_MAP_BUDGET_OPUS : HG_MAP_BUDGET_MUSIC;
 }
 /* A budget for a later allocation round without touching the mark (a slot change while open). */
-static inline uint32_t hg_map_budget(const MsvShared *s) { return s && s->pad[HG_OPUS_LIVE] ? HG_MAP_BUDGET_OPUS : 0u; }
+static inline uint32_t hg_map_budget(const MsvShared *s) { return !s ? 0u : s->pad[HG_OPUS_LIVE] ? HG_MAP_BUDGET_OPUS : HG_MAP_BUDGET_MUSIC; }
 static inline void hg_map_close(MsvShared *s) { if (s) s->pad[HG_MAP_LIVE] = 0u; }
 /* Does an allocation total of `bytes` fit `budget` (0 = no limit)? */
 static inline int hg_map_fits(uint32_t budget, uint32_t bytes) { return budget == 0u || bytes <= budget; }

@@ -20,8 +20,9 @@ object BandVisuals {
         "level" to "level", "counter" to "counter", "dice" to "dice",
         "tennis score" to "tennis", "tennis" to "tennis", "mars production" to "mars", "mars" to "mars",
         "photo" to "photo_app", "photo_app" to "photo_app", "music" to "music_app", "music_app" to "music_app",
-        "space probe" to "space_probe", "space_probe" to "space_probe",
-        "whatsapp viewer" to "whatsapp_viewer", "whatsapp_viewer" to "whatsapp_viewer"
+        "storage manager" to "space_probe", "space probe" to "space_probe", "space_probe" to "space_probe",
+        "whatsapp viewer" to "whatsapp_viewer", "whatsapp_viewer" to "whatsapp_viewer",
+        "keyboard" to "kbd_app", "kbd_app" to "kbd_app"
     )
     private val tiles = setOf("home_controls", "todo", "shortcuts", "sets_timer", "level")
     private val cache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {

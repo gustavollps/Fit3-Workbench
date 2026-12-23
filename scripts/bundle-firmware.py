@@ -13,7 +13,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 PINS = {
     "stock-aza3.bin": ("25e692badec82afe111c517c19c5dbdb1d28c8558c2b027143c43f5c8d05998a", 18_265_369),
-    "out-music-native-3.bin": ("7ec439fff1a8179d52a08117d27962b5e3d3ef069c2d1043cc72ef909bf3af90", 18_270_330),
+    "fit3-firmware-v1.3.bin": ("50bfcdaee0ddc77e5bd73a7ab88fd533cb2e72b0e2290d27a2cf59d7659bdf80", 18_273_520),
 }
 DEFAULT_VALIDATOR = Path("/opt/fit3-toolkit/src/firmware/validate_fwd.py")
 
@@ -55,7 +55,7 @@ def verify_apk(apk, expected):
 
 def stage(stock, custom, *, root=ROOT, validator=None):
     root = Path(root)
-    sources = {"stock-aza3.bin": Path(stock), "out-music-native-3.bin": Path(custom)}
+    sources = {"stock-aza3.bin": Path(stock), "fit3-firmware-v1.3.bin": Path(custom)}
     checked = checked_firmware(sources, root=root)
     validator = Path(validator) if validator is not None else DEFAULT_VALIDATOR
     destination = root / "android/app/build-firmware"

@@ -8,19 +8,22 @@ import java.io.DataInputStream
 /** Bounded, fixed-path Music uploads. No Space probe is needed: the resident Music engine keeps /user/space.txt current in the background
  * (watch/music_app.c eng_space). The reading is used only to refuse a send that clearly does not fit; a missing or unreadable one never blocks. */
 object MusicTransfer {
-    /** Slot files /user/music000.f3sb .. music254.f3sb: `MP_SLOTS` in `watch/musicpage.h` (the band's track numbers are single bytes; the band's free space ends the list first). */
+    /** The Music app's data folder (watch/musicdir.h `MUSIC_DIR`). The band's Music app creates it the first time it runs; until then every write into it fails
+     * with [BandFiles.AppDataFolderMissing]. */
+    const val DIR = "${BandFiles.APPDATA_DIR}/music"
+    /** Slot files $DIR/t000.f3sb .. t254.f3sb: `MP_SLOTS` in `watch/musicpage.h` (the band's track numbers are single bytes; the band's free space ends the list first). */
     const val SLOTS = 255
     /** Legacy remote listing and initial fast playback scan end after this many generic missing-file replies. */
     const val MISSING_STOP = 4
     const val SLOT_BYTES = 32 * 1024 * 1024
     const val HEADER_BYTES = 80
     const val RESERVE_BYTES = 8 * 1024 * 1024L
-    const val REFRESH_PATH = "/user/musicrefresh.bin"
+    const val REFRESH_PATH = "$DIR/refresh.bin"
     const val REFRESH_BYTES = 12
 
     fun path(slot: Int): String {
         require(slot in 0 until SLOTS) { "Music slot must be between 0 and ${SLOTS - 1}." }
-        return "/user/music${slot.toString().padStart(3, '0')}.f3sb"
+        return "$DIR/t${slot.toString().padStart(3, '0')}.f3sb"
     }
 
     /** Advisory change hint only. No verification or authorization is inferred from its presence or random token. */
@@ -168,18 +171,18 @@ object MusicTransfer {
     internal fun settleBatch(files: BandFiles, batch: MusicHashVerify.Batch, activity: () -> Unit = {},
                              now: () -> Long = System::currentTimeMillis, sleep: (Long) -> Unit = { Thread.sleep(it) },
                              progress: (done: Int, total: Int) -> Unit = { _, _ -> },
-                             onNoAnswer: () -> Unit = {}): Settled {
+                             noAnswer: MusicHashVerify.NoAnswer? = null): Settled {
         if (batch.isEmpty) return Settled(emptyList(), emptyList(), emptyMap())
         val t0 = System.nanoTime()
-        var reads = 0; var last: ByteArray? = null; var firstAnswer: ByteArray? = null
-        val outcomes = MusicHashVerify.settle(batch, { files.read(MusicHashVerify.RESULT_PATH, 4096).also { reads++; last = it; if (firstAnswer == null && MusicHashVerify.resultToken(it) != null) firstAnswer = it } }, now, sleep, activity)
-        logHash("settle: ${batch.pending.size} slot(s), $reads result read(s), last result " + (last?.let { "${it.size} B, head " + it.take(16).joinToString("") { b -> "%02x".format(b) } } ?: "none") +
+        var reads = 0; var reissued = 0; var last: ByteArray? = null; var firstAnswer: ByteArray? = null
+        val outcomes = MusicHashVerify.settle(batch, { files.read(MusicHashVerify.RESULT_PATH, 4096).also { reads++; last = it; if (firstAnswer == null && MusicHashVerify.resultToken(it) != null) firstAnswer = it } }, now, sleep, activity,
+            reissue = { req -> files.write(MusicHashVerify.REQUEST_PATH, req) { _, _ -> activity() }; reissued++ }, noAnswer = noAnswer)
+        logHash("settle: ${batch.pending.size} slot(s), $reads result read(s), $reissued request(s) re-sent, last result " + (last?.let { "${it.size} B, head " + it.take(16).joinToString("") { b -> "%02x".format(b) } } ?: "none") +
             ", result of this batch " + (last?.let { l -> MusicHashVerify.resultToken(l)?.let { t -> if (batch.owns(t)) "yes" else "no (another batch's)" } } ?: "none") +
             ", expected slots " + batch.pending.joinToString { it.slot.toString() } +
             ", outcomes " + batch.pending.joinToString { "${it.slot}=${outcomes.getValue(it.slot)}" } + ", ${(System.nanoTime() - t0) / 1_000_000} ms")
-        val noAnswer = batch.pending.all { outcomes.getValue(it.slot) == MusicHashVerify.SlotOutcome.Missing(null) }
-        if (noAnswer) logHash("band hash: no result for this batch; the band's Music engine is probably not loaded, so every song is read back")
-        if (noAnswer) onNoAnswer()
+        val silent = batch.pending.all { outcomes.getValue(it.slot) == MusicHashVerify.SlotOutcome.Missing(null) }
+        if (silent) logHash("band hash: no result for this batch; the band's Music engine is probably not loaded, so every song is read back")
         val byHash = ArrayList<Int>(); val byReadBack = ArrayList<Int>(); val mismatches = LinkedHashMap<Int, MusicHashVerify.SlotOutcome>()
         var n = 0
         for (p in batch.pending) {
@@ -195,7 +198,7 @@ object MusicTransfer {
         }
         if (byHash.isEmpty()) last?.let { l -> logHash("last result hex: " + l.joinToString("") { b -> "%02x".format(b) }) }
         timing.addSettle(byHash.size, byReadBack.size, (System.nanoTime() - t0) / 1_000_000)
-        return Settled(byHash, byReadBack, mismatches, noAnswer)
+        return Settled(byHash, byReadBack, mismatches, silent)
     }
     val timing = Timing()
 

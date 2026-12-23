@@ -18,6 +18,30 @@ Third-party components
   license stated in the header of tjpgd.c; it must be retained.
 - fit3-toolkit (https://github.com/yksen/fit3-toolkit), Apache-2.0 - not
   vendored; fetched at the pinned revision in sources.lock.json at build time.
+- Ask AI for Galaxy Fit3 (ask-ai), Copyright 2026 z4hida1i - Apache-2.0.
+  Source: https://github.com/z4hida1i/fit3-ask-ai
+  watch/kbd_app.c is derived from its band/ask.c and watch/kbd_swipe.h from its
+  band/swipe.h; both are modified and each file's header says how. ask-ai's
+  NOTICE, as its licence requires:
+    Ask AI for Galaxy Fit3
+    Copyright 2026 z4hida1i. Licensed under the Apache License, Version 2.0
+    (see LICENSE). Not affiliated with Samsung, Google or OpenRouter. Contains
+    no Samsung firmware.
+  Of the other items that NOTICE lists, none is included here. The swipe
+  search follows the idea of SHARK2 (Kristensson and Zhai, 2004); no code is
+  copied.
+- Android Open Source Project LatinIME wordlists, Copyright (c) 2008 The
+  Android Open Source Project - Apache-2.0. watch/third_party/aosp-en and
+  watch/third_party/aosp-ptbr, vendored unmodified; source, revision and
+  checksum in each directory's SOURCE.txt, its NOTICE alongside. The reply
+  keyboard's English and pt-BR dictionaries are built from them.
+- Roboto (https://github.com/googlefonts/roboto) - Apache-2.0.
+  watch/accent_font_24.h and watch/accent_font_28.h hold glyph bitmaps
+  rendered from Roboto-Medium.ttf; see watch/third_party/roboto.
+- Unicorn Engine (https://github.com/unicorn-engine/unicorn) - not vendored;
+  fetched by scripts/build-unicorn-android only for the optional Maker
+  edition build (-Pfit3Maker). Its own licence (GPL-2.0) applies to that
+  build.
 - docs/catalog/source/photo-nathan-anderson.jpg - Unsplash License; credit is
   given in docs/catalog/index.html.
 

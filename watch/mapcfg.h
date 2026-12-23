@@ -1,4 +1,4 @@
-/* The Map app's shared settings, written by the band or companion to /user/mapcfg.bin and re-read every few seconds:
+/* The Map app's shared settings, written by the band or companion to MAP_DIR "/mapcfg.bin" (watch/mapdir.h) and re-read every few seconds:
    8-byte legacy, 12-byte extended, 14-byte, 20-byte or 22-byte current record, little endian: "MCF1", u16 screen timeout in seconds (0 = the screen stays on, 3600 at most), u16 speed in tenths of km/h (0 = legacy default 4.5 km/h).
    The extended record adds u16 mode (0 time, 1 steps) and u16 stride in cm. The 14-byte record adds u16 route-only-while-music flag (0 or 1); the 20-byte record adds the run alerts (mc_alerts);
    the 22-byte current record adds the alert distance in metres (mc_alert_m). Layout and bounds: docs/map-formats.md, "Settings".

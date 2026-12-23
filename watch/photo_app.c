@@ -4,7 +4,7 @@
      right (opens "Load cached" / "Load latest"), "-" and "+" left and right of the round shutter button at the bottom.
    - A size button between them cycles Auto (the companion's setting), Small, Normal, Large; the request ends in " 0".." 2" for the last three.
    - "Load latest" replies PF_REQUEST ("PHOTO") to the companion notice (transport.h). The companion picks the newest DCIM/Camera picture,
-     turns a landscape one 90 degrees so it fills the portrait screen, fits it to the chosen size, JPEG-compresses it with an adaptive palette lookup and writes the next of the ten slot files /user/photo0.bin .. photo9.bin, then the status /user/photost.bin (photofile.h has both layouts).
+     turns a landscape one 90 degrees so it fills the portrait screen, fits it to the chosen size, JPEG-compresses it with an adaptive palette lookup and writes the next of the ten slot files photo0.bin .. photo9.bin, then the status photost.bin, all in PHOTO_DIR (watch/photodir.h: /user/appdata/photo, created at open; photofile.h has both layouts).
    - Opening Photo launches the phone camera (PROTO_CAM launch, as the stock Camera Remote does when it opens) and waits for the
      phone's "ready" on data topic 6; then a tap on Shoot starts the timer (Off, 3, 5, 10 s: the stock choices, "Timer" cycles them), counts down on the band, and then
      the stock shutter message goes out. The phone does not report the picture, so right after the shutter the app replies PF_REQUEST_NEW
@@ -224,7 +224,7 @@ static int photo_load(PhotoApp *a, u32 want, u32 slot) {
 static void request(PhotoApp *a, u32 new_only) {
     u32 now = lv_tick_get(), c0 = 0, got;
     if (a->pending) return;
-    if (!transport_open(&a->tr)) { message(a, "Not enough memory", "Reopen the app", MSG_FAIL_MS); return; }
+    if (!transport_open_ble(&a->tr, lv_tick_get()^(lv_tick_get()>>8))) { message(a, "Not enough memory", "Reopen the app", MSG_FAIL_MS); return; }
     got = status_read(a, 0, &c0); a->seq0 = got;                     /* the sequence now there: only a different one is the answer */
     { char *p = a->req; p = put(p, new_only ? PF_REQUEST_NEW : PF_REQUEST); if (a->res_i) { *p++ = ' '; *p++ = (char)('0' + a->res_i - 1u); *p = 0; } }   /* " 0".." 2": the picture size the band chose */
     if (transport_post_text(&a->tr, a->req)) {
@@ -233,7 +233,6 @@ static void request(PhotoApp *a, u32 new_only) {
         else message(a, "Shutter sent", "Waiting for the photo", 0);
     }
     else if (a->tr.nt.why == NT_NO_PHONE) message(a, "Phone disconnected", "Reconnect the phone", MSG_FAIL_MS);
-    else if (a->tr.nt.why == NT_NO_NOTICE) message(a, "Restore the link", "through companion app", MSG_FAIL_MS);
     else message(a, "Request failed", "Try again", MSG_FAIL_MS);
     transport_close(&a->tr);
 }
@@ -312,8 +311,8 @@ static void cam_tick(PhotoApp *a, u32 now) {
 /* PHOTO OPEN / PHOTO CLOSE / the heartbeat: tell the companion to keep (or drop) a warm band session for the transfers. Best effort, no answer.
    A notice that could not go out (no link, no companion notice) is tried again in 5 s. */
 static void warm_notice(PhotoApp *a, const char *text) {
-    Transport t; int ok = 0;
-    if (nt_fw_linked() && transport_open(&t)) { ok = transport_post_text(&t, text); transport_close(&t); }
+    Transport t; int ok = 0; fill8(&t, 0, sizeof t);
+    if (nt_fw_linked()) { transport_open_ble(&t, lv_tick_get()^(lv_tick_get()>>8)); ok = transport_post_text(&t, text); transport_close(&t); }
     a->t_beat = lv_tick_get() - (ok ? 0u : PF_BEAT_MS - 5000u);
 }
 static void camera_launch(PhotoApp *a) {
@@ -343,7 +342,7 @@ static void res_label(PhotoApp *a) {
     static const char *const names[] = { "Auto", "Small", "Normal", "Large" };
     set_txt(a->res_l, a->cres, names[a->res_i % 4u]);
 }
-/* The last timer and size choices, kept in /user/photocfg.bin (photocfg.h) so they survive closing the app. */
+/* The last timer and size choices, kept in PC_PATH (photocfg.h) so they survive closing the app. */
 static void cfg_save(PhotoApp *a) {
     u8 raw[PC_BYTES]; i32 fd = f_open(PC_PATH, "w");
     if (fd < 0) return;
@@ -441,7 +440,9 @@ static void *photo_create(lv_obj_t *root) {
     lv_obj_t *vis;
     if (!a) return 0;
     fill8(a, 0, sizeof(PhotoApp));
-    a->magic = PH_MAGIC; a->t0 = lv_tick_get(); a->timer_i = CR_TIMER_DEFAULT; a->view.z = 1; cfg_load(a);
+    a->magic = PH_MAGIC; a->t0 = lv_tick_get(); a->timer_i = CR_TIMER_DEFAULT; a->view.z = 1;
+    appdata_ensure(PHOTO_DIR);                                     /* before the first write; the companion cannot create the folder */
+    cfg_load(a);
     a->anchor = lv_obj_create(root);                               /* first child of the root: how the topic callback finds this state */
     lv_obj_set_size(a->anchor, 1, 1); lv_obj_add_flag(a->anchor, FL_HIDDEN); OBJ_USER_DATA(a->anchor) = a;
     a->pix = (u8 *)app_malloc(FRAME_BYTES);

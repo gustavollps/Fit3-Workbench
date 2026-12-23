@@ -14,8 +14,13 @@ class BundledFirmwareTest {
     @get:Rule val temporary = TemporaryFolder()
     private val bytes = ByteArray(32) { it.toByte() }
     private fun hash(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
-    private fun entry() = FirmwareCatalog.ENTRIES.first().copy(size = bytes.size, sha256 = hash(bytes))
+    private fun entry() = FirmwareCatalog.ENTRIES.first { it.file in BundledFirmware.FILES }.copy(size = bytes.size, sha256 = hash(bytes))
     private fun assertNoTemps(directory: File) = assertTrue(directory.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
+
+    @Test fun everyBundledFileIsCatalogued() {
+        val catalogued = FirmwareCatalog.ENTRIES.map { it.file }
+        assertTrue("Bundled firmware missing from the catalogue", catalogued.containsAll(BundledFirmware.FILES))
+    }
 
     @Test fun exactAssetCopiedAndValidCacheReusedWithoutOpeningAsset() {
         val directory = temporary.newFolder()
@@ -56,7 +61,7 @@ class BundledFirmwareTest {
 
     @Test fun stockWithUnknownSizeStillRequiresPinnedHash() {
         val directory = temporary.newFolder()
-        val e = FirmwareCatalog.ENTRIES.last().copy(size = 0, sha256 = hash(bytes))
+        val e = FirmwareCatalog.ENTRIES.last { it.file in BundledFirmware.FILES }.copy(size = 0, sha256 = hash(bytes))
         assertThrows(IOException::class.java) { BundledFirmware.stage(e, directory, { ByteArray(bytes.size).inputStream() }) }
         assertFalse(File(directory, e.file).exists())
         assertArrayEquals(bytes, BundledFirmware.stage(e, directory, { bytes.inputStream() })!!.readBytes())

@@ -51,6 +51,20 @@
 #define NT_LINK_TITLE_OLD "Fit 3 Companion Link"  /* earlier companions (band apps installed before 2026-12-05 know only this one) */
 #define NT_GPS_TITLE "GPS transmitting"
 
+/* BLE reserved-seq command frame (Home controls, docs/band-data-paths.md "Current Home controls contract"): the reply sender is
+   called with the reserved seq_id NT_BLE_SEQ (no notice owns it) and a fixed 10-byte ASCII text "F3C1:<ii>:<dd>", <ii> the command
+   id as two uppercase hex digits, <dd> the device 1..24 as two decimal digits. The companion's foreground service reads it as a
+   second GATT client (docs/ble-reserved-seq-probe.md). 0xFFFFFFFD stays unused. */
+#define NT_BLE_SEQ 0xFFFFFFFEu
+#define NT_BLE_TAG "F3C1"          /* magic and version */
+#define NT_BLE_LEN 10u
+/* The same seq_id also carries a text command for the other band apps (GPS ON/OFF, PHOTO ..., WA PHOTO ..., GO ... route requests):
+   "F3C2:<ii>:<text>", <ii> as above, <text> 1..NT_BLE_TEXT_MAX printable ASCII bytes (0x20..0x7E) exactly as the notification route
+   sent it. Total NT_BLE_TEXT_HEAD + length bytes. The companion runs the same handlers for it as it ran for a notification reply. */
+#define NT_BLE_TEXT_TAG "F3C2"
+#define NT_BLE_TEXT_HEAD 8u
+#define NT_BLE_TEXT_MAX 64u
+
 /* Why the last command did not go out, or how it ended (for the UI). */
 enum { NT_IDLE=0, NT_SENT=1, NT_NO_PHONE=2, NT_NO_NOTICE=3, NT_BUSY=4, NT_BAD=5, NT_SENT_QUIET=6 };
 
@@ -61,7 +75,7 @@ typedef struct { hc_u8 groups, notices, ours, pad; } NtScan;
 typedef struct {
     hc_u32 seq0;          /* seq_id of the notice we replied to */
     hc_u32 last_poll;
-    hc_u8 active, device, req_lo, req_hi, why, pad[3];
+    hc_u8 active, device, req_lo, req_hi, why, ble_id, pad[2];   /* ble_id: the next NT_BLE frame's command id */
     NtScan scan;
 } NtState;
 
@@ -229,6 +243,35 @@ static __attribute__((unused)) int nt_file_status(const hc_u8 raw[NT_RESULT_SIZE
     if (device<1 || device>24) return 0;
     st=raw[2u*(device-1u)+1u];
     return (nt_file_seq(raw, device)!=seq0 && st>=HC_INVALID && st<=HC_ACCEPTED) ? st : 0;
+}
+/* Writes the NT_BLE_LEN bytes of the frame for command `id`, device `dev` to out (no terminator, nothing else is touched).
+   Returns NT_BLE_LEN, or 0 and writes nothing when out is null or dev is not 1..24. */
+static __attribute__((unused)) unsigned nt_ble_format(char *out, hc_u8 id, hc_u8 dev) {
+    unsigned i, hi=(unsigned)(id>>4), lo=(unsigned)(id&15u);
+    if (!out || dev<1 || dev>24) return 0;
+    for (i=0; i<4; ++i) out[i]=NT_BLE_TAG[i];
+    out[4]=':';
+    out[5]=(char)(hi<10 ? '0'+hi : 'A'+hi-10);
+    out[6]=(char)(lo<10 ? '0'+lo : 'A'+lo-10);
+    out[7]=':';
+    out[8]=(char)('0'+dev/10u);
+    out[9]=(char)('0'+dev%10u);
+    return NT_BLE_LEN;
+}
+/* Writes "F3C2:<ii>:<text>" to out (room for NT_BLE_TEXT_HEAD + NT_BLE_TEXT_MAX bytes, no terminator). Returns the frame length, or 0 and
+   writes nothing when out or text is null, text is empty or longer than NT_BLE_TEXT_MAX, or has a byte outside 0x20..0x7E. */
+static __attribute__((unused)) unsigned nt_ble_text_format(char *out, hc_u8 id, const char *text) {
+    unsigned i, n=0, hi=(unsigned)(id>>4), lo=(unsigned)(id&15u);
+    if (!out || !text) return 0;
+    while (text[n]) { if ((unsigned char)text[n]<0x20u || (unsigned char)text[n]>0x7Eu || ++n>NT_BLE_TEXT_MAX) return 0; }
+    if (n==0) return 0;
+    for (i=0; i<4; ++i) out[i]=NT_BLE_TEXT_TAG[i];
+    out[4]=':';
+    out[5]=(char)(hi<10 ? '0'+hi : 'A'+hi-10);
+    out[6]=(char)(lo<10 ? '0'+lo : 'A'+lo-10);
+    out[7]=':';
+    for (i=0; i<n; ++i) out[NT_BLE_TEXT_HEAD+i]=text[i];
+    return NT_BLE_TEXT_HEAD+n;
 }
 /* Validates a request frame for this route: TRIGGER on IDs 1..8 only. */
 static __attribute__((unused)) int nt_accepts(const hc_u8 f[6]) {

@@ -16,6 +16,7 @@ import sys
 from emu_harness import ROOT, PIN, STOCK_HASH, Harness, make_parser, prepare, hub_virtual, run, children
 parser = make_parser(__doc__)
 parser.add_argument("--heap-only", action="store_true", help="stop after validating initial heap measurements")
+parser.add_argument("--heap-total", action="store_true", help="after the initial heap checks, run only the two-tap heap total test")
 args = parser.parse_args()
 env = prepare(args)
 toolkit, stock, output, package = env.toolkit, env.stock, env.output, env.package
@@ -111,7 +112,7 @@ t0 = time.time()
 run(300)
 assert s.screen_off_calls == [1], s.screen_off_calls
 text = logtext(); print(text, flush=True)
-assert "map_probe 2" in text and "start heap: app block >=" in text and "start heap: lvgl block >=" in text, text
+assert "map_probe 4" in text and "start heap: app block >=" in text and "start heap: lvgl block >=" in text, text
 assert "start bitmap held: app block >=" in text and "start bitmap and map held: app block >=" in text, text
 assert "start heap: app block >= 524288 B" in text and "start bitmap and map held: app block >= 524288 B" in text, text
 assert "start heap: lvgl block >= 131072 B" in text, text
@@ -121,6 +122,30 @@ assert any(b"app last freed 32768 B; allocating 65536 B" in s for s in s.snapsho
 if args.heap_only:
     print("Map probe initial heap checks passed", flush=True)
     sys.exit(0)
+if args.heap_total:
+    # app_malloc with a chosen limit: NULL past it (the harness heap itself would raise)
+    limit = {"n": 64}; held = lambda: len([1 for n in blocks.values() if n == 32768]); blocks = {}
+    def alloc(em):
+        n = em.arg(0)
+        if n == 32768 and held() >= limit["n"]: return 0
+        a = s.app_heap.alloc(n); blocks[a] = n; return a
+    def free(em): blocks.pop(em.arg(0), None); s.app_heap.free(em.arg(0)); return 0
+    e.hook(0x2c0eb00c, alloc); e.hook(0x2c0eb018, free)
+    limit["n"] = 40
+    tap("Heap"); run(300); assert "Sure" in vtext() and "heap total" not in logtext(), "one tap must not start it"
+    snap("mapprobe-heap-armed.png")
+    run(6000); tap("Sure"); run(300); assert "heap total" not in logtext(), "a late second tap must only arm it again"
+    tap("Sure"); run(1000); assert "map_probe 4 heap total test" in logtext() and held() > 0, logtext()
+    tap("Next"); tap("Drag"); assert held() > 0
+    snap("mapprobe-heap-running.png")
+    run(9000); print(logtext(), flush=True)
+    assert "RESULT: NULL returned, held 1310720 B, overlaps 0\nall freed" in logtext(), logtext()
+    assert held() == 0 and any("end 1280 KiB" in t for t in vtext()), vtext()
+    assert any(b"held 1277952 B; allocating one more" in x for x in s.snapshots)      # a reset leaves the last good total in the file
+    snap("mapprobe-heap-done.png")
+    s.opens.clear(); tap("Exit"); assert s.opens and s.opens[-1][0] == 3, s.opens
+    s.opens.clear(); e.call(A["event_send"], app, 12, 0)
+    print("Heap total test passed", flush=True); sys.exit(0)
 # a file written under the running app: the log notices it, with the sequence number
 s.pos = b"POS1" + (7).to_bytes(4, "little") + bytes(8)
 run(1300)
@@ -156,7 +181,6 @@ tap("Drag") if "Drag" in vtext() else None
 run(500)
 assert "Auto" in vtext(), vtext()
 tap("Next"); run(500); snap("mapprobe-3-next.png")
-tap("Own"); assert "Bub" in vtext(), vtext(); tap("Bub"); assert "Own" in vtext(), vtext()
 # the Exit button leaves like the back gesture (the map keeps its own swipes)
 s.opens.clear(); tap("Exit"); assert s.opens and s.opens[-1][0] == 3, ("Exit should leave", s.opens)
 # the app closes cleanly: destroy restores the screen timeout and frees everything

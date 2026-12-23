@@ -9,8 +9,18 @@ int main(void) {
     memset(&r, 0, sizeof r);
     st_init(&r.model, 3, 15); sr_publish(&r);
     st_init(&initial, 2, 15); st_set_work(&initial, 15); st_set_side(&initial, 15, 30);
+    assert(sr_period_ms(&r.model, &r.emil, 0)==SR_PARK);           /* setup, Emil stopped: park */
     assert(sr_send(&r, SR_START, 1000, &initial));
     assert(!sr_step(&r, 1000) && sr_snapshot(&r, &s));
+    assert(sr_period_ms(&r.model, &r.emil, 1000)==1000u);          /* a timed work interval: 1 s */
+    { SrEmil e; SetsState m=r.model; memset(&e,0,sizeof e); m.phase=ST_DONE; assert(sr_period_ms(&m,&e,0)==SR_PARK);
+      e.running=1; assert(sr_period_ms(&m,&e,0)==200u); e.paused=1; assert(sr_period_ms(&m,&e,0)==SR_PARK);
+      m.phase=ST_REST; assert(sr_period_ms(&m,&e,0)==1000u);
+      m.phase=ST_READY; m.phase_start=5000; assert(sr_period_ms(&m,&e,5000)==1000u && sr_period_ms(&m,&e,5000+ST_ALERT_CAP_MS-1)==1000u);
+      assert(sr_period_ms(&m,&e,5000+ST_ALERT_CAP_MS)==SR_PARK);  /* READY past the alert cap: silent until "Working", park */
+      assert(sr_period_ms(&m,&e,4000)==1000u);                     /* a tick read before phase_start (preempted): not past the cap */
+      m.phase=ST_WORK; m.side=0; m.work_s=0; assert(sr_period_ms(&m,&e,0)==SR_PARK);   /* untimed work: park until the user ends it */
+      m.work_s=15; assert(sr_period_ms(&m,&e,0)==1000u); }
     assert(s.phase==ST_WORK && s.series==1 && !s.side);
     /* No GUI is present: the worker still finishes work and rest and alerts. */
     assert((sr_step(&r, 16000) & SR_TIMED_ALERT) && sr_snapshot(&r, &s));
@@ -28,6 +38,18 @@ int main(void) {
     assert(sr_send(&r, SR_STOP, 65000, 0));
     assert(!sr_step(&r, 65000) && sr_snapshot(&r, &s));
     assert(s.phase==ST_SETUP && s.work_s==15 && s.side_work_s==30);
+    /* Again on the done screen restarts the same workout at set 1, not the setup page. */
+    { SetsResident d; SetsState one; memset(&d, 0, sizeof d);
+      st_init(&d.model, 1, 15); sr_publish(&d); st_init(&one, 1, 15);
+      assert(sr_send(&d, SR_START, 1000, &one) && !sr_step(&d, 1000));
+      assert(sr_send(&d, SR_FINISH, 2000, 0)); sr_step(&d, 2000); assert(sr_snapshot(&d, &s) && s.phase==ST_DONE);
+      assert(sr_send(&d, SR_ACTION, 3000, 0)); sr_step(&d, 3000);
+      assert(sr_snapshot(&d, &s) && s.phase==ST_WORK && s.series==1 && !s.side && s.total==1 && s.started==3000 && !s.finished);
+      /* Rest on the last set: one timed alert at its end, then DONE and parked. A Finish tap from the old work screen must not end the rest. */
+      one=s; assert(sr_send(&d, SR_ACTION, 5000, &one) && sr_send(&d, SR_FINISH, 5100, &one) && !sr_step(&d, 5100));
+      assert(sr_snapshot(&d, &s) && s.phase==ST_REST && s.phase_start==5000 && sr_period_ms(&d.model, &d.emil, 5100)==1000);
+      assert(!sr_step(&d, 19999) && sr_step(&d, 20000)==SR_TIMED_ALERT && sr_snapshot(&d, &s) && s.phase==ST_DONE && s.finished==5000);
+      assert(!sr_step(&d, 23000) && sr_period_ms(&d.model, &d.emil, 23000)==SR_PARK); }
     /* Queue fullness must be reported and must not overwrite unread commands. */
     for (i=0; i<SR_QUEUE; i++) assert(sr_send(&r, SR_STOP, i, 0));
     assert(!sr_send(&r, SR_START, 42, &initial));
@@ -145,6 +167,36 @@ int main(void) {
     { SrEmil e={0}; e.running=1; e.rest=1; e.left=6000; e.started=0xfffffff0u;
       assert(sr_emil_advance(&e,e.started+1000)==(SR_EMIL_SHORT|SR_EMIL_WAKE));
       assert(sr_emil_advance(&e,e.started+5000)==SR_EMIL_END); }
+    /* Pause, and the buttons and punches around it. */
+    { SetsResident d; SetsState w, m; unsigned t; memset(&d,0,sizeof d);
+      st_init(&d.model,2,15); sr_publish(&d); st_init(&w,2,15); st_set_work(&w,30);
+      assert(!sr_wants_punches(&d,0) && !sr_punch(&d.model,GS_FORWARD,0) && !sr_punch(&d.model,GS_SIDE,0));     /* setup: deaf */
+      assert(sr_send(&d,SR_START,1000,&w) && !sr_step(&d,1000) && sr_wants_punches(&d,1000));
+      assert(sr_snapshot(&d,&w) && sr_send(&d,SR_PAUSE,11000,0) && !sr_step(&d,11000) && sr_snapshot(&d,&s) && s.paused);
+      assert(sr_wants_punches(&d,11000) && sr_period_ms(&d.model,&d.emil,11000)==SR_PARK && !sr_step(&d,90000) && st_work_left(&d.model,90000)==20);
+      assert(!sr_same_interval(&w,&s));
+      assert(sr_send(&d,SR_STOP,90000,&w) && !sr_step(&d,90000) && d.model.paused);                              /* a Stop tap for another state */
+      assert(sr_send(&d,SR_ACTION,91000,&s) && !sr_step(&d,91000) && !d.model.paused && st_work_left(&d.model,91000)==20);
+      assert(sr_send(&d,SR_STOP,91100,&s) && !sr_step(&d,91100) && d.model.phase==ST_WORK);                      /* Stop just after a resume */
+      /* the punch reaches the worker through sr_hear, which does nothing unless it listens */
+      d.punch_kind=GS_SIDE; d.punch_wr++; assert(sr_step(&d,92000)==SR_PUNCH && d.model.paused && !sr_step(&d,92001));
+      d.punch_kind=GS_SIDE; d.punch_wr++; assert(sr_step(&d,93000)==SR_PUNCH && d.model.paused);                 /* again: still paused */
+      d.punch_kind=GS_FORWARD; d.punch_wr++; assert(sr_step(&d,95000)==SR_PUNCH && !d.model.paused && d.model.phase==ST_WORK && st_work_left(&d.model,95000)==19);
+      d.punch_kind=GS_FORWARD; d.punch_wr++; assert(sr_step(&d,96000)==SR_PUNCH && d.model.phase==ST_REST);      /* ends the set */
+      d.punch_kind=GS_FORWARD; d.punch_wr++; assert(sr_step(&d,97999)==SR_PUNCH && d.model.phase==ST_REST);      /* too soon in the rest */
+      d.punch_kind=GS_FORWARD; d.punch_wr++; assert(sr_step(&d,98000)==SR_PUNCH && d.model.phase==ST_WORK && d.model.series==2);   /* skips it */
+      /* a punch at the end of a timed set must not skip the rest that just began */
+      d.punch_kind=GS_FORWARD; d.punch_wr++; assert(sr_step(&d,128100)==(SR_PUNCH|SR_TIMED_ALERT) && d.model.phase==ST_REST);
+      assert(sr_step(&d,143000)==SR_TIMED_ALERT && d.model.phase==ST_DONE && !sr_wants_punches(&d,143000));
+      d.punch_kind=GS_FORWARD; d.punch_wr++; assert(!sr_step(&d,144000) && d.model.phase==ST_DONE);
+      /* READY: forward starts the set at once; a side punch silences the alerts */
+      m=d.model; m.phase=ST_READY; m.series=1; m.alerts=1; m.phase_start=200000; d.model=m; d.punch_kind=GS_FORWARD; d.punch_wr++;
+      assert(sr_step(&d,200100)==SR_PUNCH && d.model.phase==ST_WORK && d.model.series==2);
+      d.model=m; d.punch_kind=GS_SIDE; d.punch_wr++; assert(sr_step(&d,200100)==SR_PUNCH && d.model.paused && !sr_step(&d,210000));
+      /* forgotten for 15 min: deaf until the next command */
+      assert(sr_wants_punches(&d,200100+SR_LISTEN_CAP_MS-1) && !sr_wants_punches(&d,200100+SR_LISTEN_CAP_MS));
+      t=200100+SR_LISTEN_CAP_MS; assert(sr_send(&d,SR_ACTION,t,0) && !sr_step(&d,t) && !d.model.paused && sr_wants_punches(&d,t));
+      assert(!sr_hear(&d,0,0,0,5) && !d.heard); d.listen=1; gs_punches_init(&d.punch,SR_PUNCH_HZ); assert(!sr_hear(&d,0,0,-981,5) && d.heard==5); }
     puts("sets resident tests passed");
     return 0;
 }

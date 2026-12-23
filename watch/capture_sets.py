@@ -7,6 +7,8 @@ Samsung language-pack fonts substitute for unavailable watch-only Roboto files.
 import argparse
 import hashlib
 import json
+import math
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -29,8 +31,10 @@ class Capture(Harness):
         self.wakes = []
         self.signals = 0
         self.sem_pending = False
+        self.takes = []; self.short_waits = 0
         super().__init__(env, hub_virtual(args, "sets_timer"))
-        self.hook_screen_power()
+        self.hook_screen_power(); self.hook_sensor_hub()
+        self.e.w32(0x20109f08, 0x80000001)          # the hub has an accelerometer
         self.e.hook(0x2c2bde08, self.thread_new)
         self.e.hook(0x2c2be068, self.thread_delay)
         self.e.hook(0x2c2bd588, self.sem_new)
@@ -57,6 +61,8 @@ class Capture(Harness):
     def thread_delay(self, em):
         # The emulated worker is called afresh for one iteration per pump.
         assert 0 < em.arg(0) <= 4_096_000
+        if em.arg(0) == 2:                          # sr_punch_off waits between two batches of samples; the 50 ms fallback asks for more
+            self.tick += 2; self.short_waits += 1; return 0
         em.uc.reg_write(UC_ARM_REG_LR, fw_emu.RET_ADDR | 1)
         return 0
 
@@ -73,7 +79,8 @@ class Capture(Harness):
         return 0
 
     def sem_take(self, em):
-        assert em.arg(0) == 2 and 0 < em.arg(1) <= 4_096_000
+        assert em.arg(0) == 2 and (0 < em.arg(1) <= 4_096_000 or em.arg(1) == 0xffffffff)   # a timed wait, or the parked wait (RT_WAIT_FOREVER)
+        self.takes.append(em.arg(1))
         if self.sem_pending:
             self.sem_pending = False
             return 0
@@ -86,6 +93,28 @@ class Capture(Harness):
         if self.worker:
             self.e.call(*self.worker, max_insns=10_000_000)
         self.e.call(0x2c28a46c, max_insns=4_000_000_000)
+
+    # ---- double punches
+    def listening(self):
+        """the worker's callback, or None"""
+        assert len(self.subs) - len(self.unsubs) in (0, 1), (self.subs, self.unsubs)
+        assert self.unsubs == self.subs[:len(self.unsubs)], (self.subs, self.unsubs)
+        assert not self.rates or self.rates[-1] == (0, 50 if len(self.subs) > len(self.unsubs) else 100), self.rates
+        return self.subs[-1] if len(self.subs) > len(self.unsubs) else None
+    def punch(self, axis, screen=True):
+        """3 s of samples at 50 Hz in batches of 20 with a double punch towards -axis; the worker runs only when it is signalled, or once a second"""
+        sid, cb = self.listening(); assert sid == 0
+        assert not 0x3c200000 > cb >= 0x3c000000 or cb & 1
+        half = lambda t, at, n, amp: amp * math.sin(math.pi * (t - at) / n) if at <= t < at + n else 0.0
+        buf = getattr(self, "buf", 0) or self.e.alloc(0x40, 0); self.buf = buf
+        for i in range(150):
+            t = i * 0.02; a = [0.0, 9.81, 0.0]
+            a[axis] += -half(t, 1.5, 0.08, 120) + half(t, 1.6, 0.28, 40) - half(t, 1.9, 0.08, 120)
+            self.e.write(buf, bytes([0]) + bytes(7) + struct.pack("<fff", *a)); self.e.call(cb & ~1, buf)
+            if i % 20 == 19:
+                self.tick += 400
+                if self.sem_pending or i % 60 == 59: self.e.call(*self.worker, max_insns=10_000_000)
+        if screen: self.pump(100)
 
 s = Capture(); e = s.e; loaded = s.boot_fonts()
 
@@ -138,6 +167,7 @@ def has(*texts):
     for t in texts: assert t in v, (t, v)
 has("Sets timer", "Set", "Set rest", "Side 1", "Side rest", "Side 2", "Start")
 assert s.worker, "resident worker did not start"
+assert not s.subs and not s.rates, "the setup page must leave the sensor alone"
 shot(app, "sets-1-setup.png")
 assert e.u32(app + 0x24) & 0x10, "setup screen should be scrollable"
 e.call(0x2c27be64, app, 40, 0)
@@ -148,12 +178,14 @@ has("Emil's Sub-Max", "Set 1 of 6", "Exercise 1 of 6", "Four-finger\nhalf crimp"
 s.motor.clear(); wake_count = len(s.wakes); keep_count = s.screen_on
 emil_start = s.tick
 signals = s.signals
+assert s.takes and s.takes[-1] == 0xffffffff, ("idle worker should be parked", s.takes[-3:])   # setup: nothing running (sr_period_ms SR_PARK)
 tap("Start", 1)
 assert s.signals == signals+1, "Start did not signal the worker"
 tap("Start", 1) # pending duplicate must not enqueue or signal
 assert s.signals == signals+1
 s.pump(50)
 has("Set 1 of 6", "Exercise 1 of 6", "Preparing", "0:05", "Pause")
+assert s.takes[-1] != 0xffffffff, ("running Emil uses a timed wait", s.takes[-3:])
 assert s.motor == [1] and len(s.wakes) == wake_count+1
 shot(app, "sets-emil-preparing.png")
 assert s.screen_on > keep_count
@@ -279,12 +311,15 @@ for o in plus[3:]: e.call(A["event_send"], o, 7, 0)
 has("0:15")
 e.call(A["event_send"], plus[2], 7, 0)
 has("0:30")
+# The Emil section above keeps the screen on by design; only the regular workout must not.
+keep_count = s.screen_on
 tap("Start", 0)
 s.pump()
-has("Set 1 of 3", "Working: side 1", "Next side")
+has("Set 1 of 3", "Working: side 1", "Next side", "Pause")
+assert s.listening(), "a running workout listens for punches"
 assert not (e.u32(app + 0x24) & 0x10), "running screen should not be scrollable"
 shot(app, "sets-2-series1.png")
-assert s.disabled == 0 and s.screen_on == 0, "workout should not keep screen on"
+assert s.disabled == 0 and s.screen_on == keep_count, "workout should not keep screen on"
 # Back exits the UI. Delete the window to free its image, then let the resident
 # advance without a GUI; reopen must attach to the existing worker and state.
 s.opens.clear()
@@ -318,23 +353,84 @@ s.motor.clear(); s.opens.clear(); s.pump(15_000)
 has("Resting between sets", "Skip rest")
 assert s.motor.count(4) == 1, ("second-side vibration", s.motor)
 assert not s.opens, ("already-visible Sets should not reopen", s.opens)
+tap("Pause"); s.pump()
+has("Paused", "Resume", "Stop", "1:59"); s.motor.clear()
+shot(app, "sets-6-paused.png")
+s.pump(60_000); has("Paused", "Resume", "Stop"); assert not s.motor, s.motor
+assert s.listening(), "a paused workout still waits for the forward punch"
 tap("Stop", 0); s.pump()
 has("Start", "Set")
+assert not s.listening(), "a stopped workout leaves the sensor alone"
 minus = [o for o in all_visible(app, []) if labels(o) == ["-"]]
 assert len(minus) == 5, minus
 e.call(A["event_send"], minus[0], 7, 0)
 e.call(A["event_send"], minus[0], 7, 0)
 e.call(A["event_send"], minus[4], 7, 0)
 tap("Start", 0); s.pump()
-has("Set 1 of 1", "Finish")
+has("Set 1 of 1", "Working", "Rest", "Pause")
+shot(app, "sets-5-last-set.png")
+# Rest after the last set: the set rest counts down, then the done screen with one alert.
+tap("Rest"); s.pump()
+has("Set 1 of 1", "Rest after last set", "Skip rest", "Pause")
+shot(app, "sets-5-last-rest.png")
+s.motor.clear(); s.pump(120_000)
+has("Workout done", "Workout complete", "Again", "Stop")
+assert s.motor == [4], ("last rest-over vibration", s.motor)
+s.pump(5_000); assert s.motor == [4], ("done screen must not repeat the alert", s.motor)
+tap("Again"); s.pump()
+tap("Rest"); s.pump(); tap("Skip rest"); s.pump()
+has("Workout done", "Again", "Stop")
+tap("Again"); s.pump()
+tap("Pause"); s.pump(); has("Paused", "Resume", "Finish")
 tap("Finish"); s.pump()
 has("Workout done", "Workout complete", "Again")
 shot(app, "sets-5-done.png")
 tap("Again"); s.pump()
 has("Set 1 of 1", "Working")
-number = next(o for o in all_visible(app, []) if labels(o) == ["0:00"])
+# The number is a bare label (Rig.labels lists only labels below an object, never the object), placed
+# just before the "Working" caption on the run card; side 1 is timed here, so it reads 0:30, not 0:00.
+LABEL = A["label_class"]
+numbers = []
+for o in [app] + all_visible(app, []):
+    kids = [c for c in children(e, o) if e.u32(c) == LABEL and visible(c)]
+    texts = [s.text(c) for c in kids]
+    if "Working" in texts and texts.index("Working") > 0:
+        numbers.append(kids[texts.index("Working") - 1])
+assert len(numbers) == 1 and re.fullmatch(r"\d+:\d\d", s.text(numbers[0])), ([s.text(o) for o in numbers], vtext())
+number = numbers[0]
+e.call(A["event_send"], number, 7, 0); s.pump()
+has("Rest after last set", "Skip rest")
 e.call(A["event_send"], number, 7, 0); s.pump()
 has("Workout done", "Workout complete", "Again")
+assert not s.listening(), "the done screen leaves the sensor alone"
+# Double punches with the app closed and no screen-task ticks, as with the screen off.
+tap("Stop", 0); s.pump(); has("Start", "Set")
+for o in [o for o in all_visible(app, []) if labels(o) == ["+"]][:1]: e.call(A["event_send"], o, 7, 0)     # two sets
+minus = [o for o in all_visible(app, []) if labels(o) == ["-"]]
+for _ in range(3): e.call(A["event_send"], minus[2], 7, 0)                                                  # untimed work
+tap("Start", 0); s.pump(); has("Set 1 of 2", "Working", "Pause")
+def close():
+    e.call(A["event_send"], app, 12, 0); e.call(A["obj_del"], app); s.motor.clear()
+def reopen():
+    global app
+    app = e.call(e.u32(record + 0x1c) & ~1, argument, max_insns=10_000_000); e.w32(record + 0x10, app)
+    e.call(e.u32(record + 0x24) & ~1, 0, 0, 0); s.pump()
+close(); s.punch(2, screen=False); assert s.motor == [81], ("side punch", s.motor)
+reopen(); has("Set 1 of 2", "Paused", "Resume", "Stop")
+close(); s.punch(0, screen=False); assert s.motor == [81], ("forward punch", s.motor)
+reopen(); has("Set 1 of 2", "Working", "Rest", "Pause")
+close(); s.punch(0, screen=False); assert s.motor == [81], s.motor
+reopen(); has("Resting between sets", "Skip rest")
+close(); s.punch(1, screen=False); assert not s.motor, ("no gesture on the third axis", s.motor)
+s.punch(0, screen=False); assert s.motor == [81], s.motor
+reopen(); has("Set 2 of 2", "Working")
+shot(app, "sets-7-punched.png")
+# Another app switched the sensor off: the worker subscribes again. A forgotten workout stops listening until the next tap.
+n = len(s.subs); s.pump(3_100); assert len(s.subs) == n + 1 and s.listening(), (s.subs, s.unsubs)
+s.pump(900_000); assert not s.listening()
+n = len(s.subs); s.pump(5_000); assert len(s.subs) == n
+tap("Pause"); s.pump(); assert s.listening()
+s.punch(1); s.tick += 1; tap("Finish"); s.pump(1); assert not s.listening() and s.short_waits, "unsubscribe between batches"
 assert s.disabled == 0
 s.assert_clean()
 print("Sets resident timer capture passed", flush=True)

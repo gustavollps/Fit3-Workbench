@@ -72,8 +72,13 @@ class MapTab(private val act: Activity, private val ui: Ui) {
     private lateinit var pickButton: Button
     private val listener: () -> Unit = { act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing) render() } }
 
+    /** Each time the Map tab is shown: the pending-migration dot and banner ([BandMigration.attach]). */
+    var onShown: () -> Unit = {}
+        private set
+
     fun build(): View {
         val (scroll, col) = ui.screen(act.getString(R.string.map_title), act.getString(R.string.map_subtitle))
+        onShown = BandMigration.attach(act, ui, col, BandMigration.MAP.app)
         runCatching { library.migrate() }.onFailure { routeError = "Could not migrate your existing map: ${it.message}" }
         libraryInfo = ui.body("")
         libraryButton = ui.secondary("Open library") { openLibrary() }
@@ -293,6 +298,7 @@ class MapTab(private val act: Activity, private val ui: Ui) {
         AppPermissions.Need.RESTRICTED -> R.string.perm_restricted
         AppPermissions.Need.PHOTOS -> R.string.perm_title_photos
         AppPermissions.Need.NOTIFICATION_ACCESS -> R.string.perm_title_notification_access
+        AppPermissions.Need.CALLS -> R.string.perm_title_calls
         AppPermissions.Need.BATTERY -> R.string.perm_battery
     })
 

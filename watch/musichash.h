@@ -16,7 +16,7 @@
 #define MH_MAX_SLOTS 32u
 #define MH_REQ_HEADER 16u            /* magic[4], token[8], count, 3 reserved zero */
 #define MH_REQ_MAX_BYTES (MH_REQ_HEADER + MH_MAX_SLOTS + 4u)
-#define MH_RES_PATH "/user/musichash.bin"
+#define MH_RES_PATH MUSIC_DIR "/hash.bin"
 #define MH_RES_MAGIC "MHSH"
 #define MH_RES_VERSION 1u
 #define MH_RES_HEADER 16u            /* magic[4], version, count, flags, reserved, token[8] */

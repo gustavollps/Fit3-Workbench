@@ -30,7 +30,7 @@ APPS = {
     "photo_app": "Photo",
     "music_app": "Music",
     "whatsapp_viewer": "WhatsApp viewer",
-    "space_probe": "Space probe",
+    "space_probe": "Storage manager",
     "counter": "Counter",
     "dice": "Dice",
     "tennis": "Tennis Score",
@@ -148,7 +148,7 @@ class Simulator:
         if app == 'map_app':
             import mapbin
             roads, route, length = mapbin.sample()
-            virtual['/user/map.bin'] = mapbin.encode(roads, route, length, 523000000, 134000000, magic=b'MAP2')
+            virtual['/user/appdata/map/map.bin'] = mapbin.encode(roads, route, length, 523000000, 134000000, magic=b'MAP2')
         if app == 'music_app':
             def track(title, artist):
                 header = bytearray(80)
@@ -157,11 +157,11 @@ class Simulator:
                 header[16:16+len(title)] = title.encode()
                 header[48:48+len(artist)] = artist.encode()
                 return bytes(header) + bytes(83)
-            virtual.update({'/user/musicaddr.txt': b'02:00:00:00:00:01',
-                            '/user/music000.f3sb': track('Alpha', 'Artist A'),
-                            '/user/music001.f3sb': track('Beta', 'Artist B')})
+            virtual.update({'/user/appdata/music/addr.txt': b'02:00:00:00:00:01',
+                            '/user/appdata/music/t000.f3sb': track('Alpha', 'Artist A'),
+                            '/user/appdata/music/t001.f3sb': track('Beta', 'Artist B')})
         if app == 'todo':
-            virtual['/user/todo.dat'] = todo_sample()
+            virtual['/user/appdata/todo/todo.dat'] = todo_sample()
         self.h = SimulatorHarness(env, virtual, app=app)
         h = self.h
         h.hook_screen_power()

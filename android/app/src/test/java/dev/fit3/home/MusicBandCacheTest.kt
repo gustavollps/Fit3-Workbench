@@ -59,6 +59,34 @@ class MusicBandCacheTest {
         assertFalse(MusicBandCache.refreshOnOpen(null, desynced = false, triedSinceRead = true))       // a band that did not answer is not polled on every switch
     }
 
+    // The library's marks: full only from a confirmed listing, dimmed (not hidden) from one in doubt.
+    @Test fun aListingInDoubtDimsTheMarksInsteadOfHidingThem() {
+        val (prefix, total) = song("A", 900); val key = MusicDuplicates.key(prefix, total)
+        val s = MusicBandCache.Snapshot(listOf(MusicBand.sentSlot(0, prefix, total)), 1L)
+        assertEquals(MusicBandCache.Mark.ON_BAND, MusicBandCache.mark(s, false, key))
+        assertEquals(MusicBandCache.Mark.LAST_KNOWN, MusicBandCache.mark(s.copy(stale = true), false, key))
+        assertEquals(MusicBandCache.Mark.LAST_KNOWN, MusicBandCache.mark(s, true, key))
+        assertEquals(MusicBandCache.Mark.NONE, MusicBandCache.mark(s, false, key.copy(bytes = total + 1)))
+        assertEquals(MusicBandCache.Mark.NONE, MusicBandCache.mark(null, false, key))
+    }
+
+    @Test fun anEmptyReadDuringAPendingMigrationKeepsTheKnownSongsInDoubt() {
+        val prev = MusicBandCache.Snapshot(slots, 1L)
+        val kept = MusicBandCache.adopt(prev, emptyList(), 9L, migrationPending = true)
+        assertEquals(prev.copy(stale = true), kept); assertFalse(MusicBandCache.confirmed(kept, false))   // no command plans from it
+        assertEquals(MusicBandCache.Snapshot(emptyList(), 9L), MusicBandCache.adopt(prev, emptyList(), 9L, migrationPending = false))
+        assertEquals(MusicBandCache.Snapshot(slots, 9L), MusicBandCache.adopt(prev.copy(stale = true), slots, 9L, migrationPending = true))
+        assertEquals(MusicBandCache.Snapshot(emptyList(), 9L), MusicBandCache.adopt(null, emptyList(), 9L, migrationPending = true))
+    }
+
+    @Test fun showingMusicAsksForACheckOnlyOfAStaleUnflaggedListWithNoMigrationPending() {
+        val stale = MusicBandCache.Snapshot(slots, 1L, stale = true)
+        assertTrue(MusicBandCache.checkOnShown(stale, false, false))
+        assertFalse(MusicBandCache.checkOnShown(stale.copy(stale = false), false, false))
+        assertFalse(MusicBandCache.checkOnShown(stale, true, false)); assertFalse(MusicBandCache.checkOnShown(stale, false, true))
+        assertFalse(MusicBandCache.checkOnShown(null, false, false))
+    }
+
     @Test fun aMismatchInTheSessionRetriesOnceOnlyFromACachedListWithNothingUnverified() {
         val changed = MusicBand.ListingChanged("Slot 3 now holds a song")
         assertTrue(MusicBandCache.retryAfter(changed, listingWasFresh = false, unverifiedWrites = 0))

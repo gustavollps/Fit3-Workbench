@@ -1,6 +1,6 @@
 #ifndef FIT3_MAPFILE_H
 #define FIT3_MAPFILE_H
-/* The band map file (/user/map.bin) and the map app's road renderer. Freestanding like mapdraw.h (no libc, no libgcc,
+/* The band map file (MAP_DIR "/map.bin", watch/mapdir.h) and the map app's road renderer. Freestanding like mapdraw.h (no libc, no libgcc,
    no globals, no 64-bit, no float), host-tested by tests/mapfile_test.c with fixtures from mapbin.py.
 
    File layout (written by the companion, android/.../map/MapFile.kt, MapBuilder.build; little endian):

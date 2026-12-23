@@ -8,11 +8,19 @@ import java.util.zip.CRC32
 object PhotoFrame {
     /** The band keeps the last [SLOTS] pictures sent, one fixed file per slot (watch/photofile.h pf_path). */
     const val SLOTS = 10
-    fun path(slot: Int): String { require(slot in 0 until SLOTS); return "/user/photo$slot.bin" }
-    const val STATUS_PATH = "/user/photost.bin"
-    const val WHATSAPP_STATUS_PATH = "/user/waphotost.bin"
+    /** The Photo app's data folder (watch/photodir.h `PHOTO_DIR`) and the WhatsApp viewer's (watch/whatsappdir.h `WHATSAPP_DIR`), each created by its band app when it first runs. */
+    const val DIR = "${BandFiles.APPDATA_DIR}/photo"
+    const val WHATSAPP_DIR = "${BandFiles.APPDATA_DIR}/whatsapp"
+    fun path(slot: Int): String { require(slot in 0 until SLOTS); return "$DIR/photo$slot.bin" }
+    const val STATUS_PATH = "$DIR/photost.bin"
+    const val WHATSAPP_STATUS_PATH = "$WHATSAPP_DIR/waphotost.bin"
     /** The one file a WhatsApp picture is sent to (the band viewer copies it into its own cache); the camera ring [path] never holds one. */
-    const val WHATSAPP_PHOTO_PATH = "/user/waphoto.bin"
+    const val WHATSAPP_PHOTO_PATH = "$WHATSAPP_DIR/waphoto.bin"
+    /** The ntfy viewer's picture and status files (docs/band-storage.md, storage budget); the status has the WhatsApp layout. */
+    const val NTFY_PHOTO_PATH = "/user/appdata/ntfy/photo.bin"
+    const val NTFY_STATUS_PATH = "/user/appdata/ntfy/status.bin"
+    /** The notifications alive on the phone, written when the band asks (`NTFY LIST`; [NtfyLive]). */
+    const val NTFY_LIVE_PATH = "/user/appdata/ntfy/live.bin"
     /** The fit box: twice the band screen (256 x 402) per side (watch/photofile.h PF_SRC_W, PF_SRC_H). */
     const val W = 512
     const val H = 804

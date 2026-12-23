@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import shortcuts_cfg as SCFG
 
 _src = (Path(__file__).resolve().parent / "capture_todo.py").read_text().split('row = rows[names.index(["To-do"])]')[0]
-_old = 'virtual["/user/todo.dat"] = todo_dat(SNAPSHOT, LISTS)'
+_old = 'virtual["/user/appdata/todo/todo.dat"] = todo_dat(SNAPSHOT, LISTS)'
 assert _old in _src
 _B = Path(__file__).resolve().parent.parent / "build/watch"
 _MORE = {3: "sets_timer", 4: "level", 5: "sensor_probe", 6: "notice_dump", 7: "map_probe", 8: "notice_probe"}      # with Home controls (0), To-do (1) and Shortcuts (2): eight apps besides Shortcuts
@@ -25,7 +25,7 @@ CFG = "/user/shortcuts.cfg"; cfg_saves = []; cfg_fd = {}
 _open0 = s.file_open
 def _open(em):
     if e.cstr(em.arg(0)) == CFG and e.cstr(em.arg(1)) == "w":
-        s.writable = lambda path: path in (CFG, "/user/todo.sav")
+        s.writable = lambda path: path in (CFG, "/user/appdata/todo/todo.sav")
         return _open0(em)
     return _open0(em)
 def _close(em):

@@ -3,16 +3,11 @@
 /* Resident wake request: the worker posts the same LCD-on event used by the
    stock notification service, then a persistent timer runs in the GUI thread.
    Include after ui.h, setsresident.h and the sr_read/sr_name helpers. */
-#define SW_HOST_ID 0x10u
-#define SW_HUB_ID 0x2bu
-#define SW_HOST_REC ((const u32 *)(0x200fb4e4u + SW_HOST_ID * 0x30u))
-#define SW_WM ((const volatile u8 *)0x200fd404u)
+#include "appwake.h"
 #define SW_ROOTS 8u
 
 /* Emil only wakes the LCD; unlike regular Sets it does not navigate. */
-static void sw_lcd_on(void) {
-    F(0x2c0c4ff8, u32, (u32,u32,u32,u32))(0x502u,3u,0u,0u);
-}
+static void sw_lcd_on(void) { aw_lcd_on(); }
 /* The worker is the only producer. Repeating READY buzzes do not call this. */
 static void sw_request(SetsResident *r) {
     r->wake_seq++; SR_BARRIER();
@@ -57,21 +52,21 @@ static void sw_tick(lv_timer_t *timer) {
     seq=r->wake_seq; SR_BARRIER();
     if (seq!=r->wake_seen) { r->wake_seen=seq; r->wake_pending=1; r->wake_stage=0; r->wake_since=lv_tick_get(); }
     if (!r->wake_pending || r->wr!=r->rd || !sr_snapshot(r,&m) || r->wr!=r->rd) return;
-    if (lv_tick_get()-r->wake_since>10000u) { r->wake_pending=0; return; }
+    if (lv_tick_get()-r->wake_since>AW_SETTLE_MS) { r->wake_pending=0; return; }
     if (m.phase==ST_SETUP || sw_visible(r)) { r->wake_pending=0; return; }
     /* Never issue another window request while the manager is transitioning. */
-    if (SW_WM[0x2a]) return;
+    if (AW_WM[0x2a]) return;
     if (!sw_slot_ok(r)) { r->wake_pending=0; return; }
-    current=F(0x2c224d90,u32,(void))();
+    current=aw_current();
     /* A tile may be used before Hub registers its app window. Also, a
        different app can already own the one shared host window. Visiting Hub
        first lets its old screen be destroyed before opening the Sets slot. */
-    if (!SW_HOST_REC[7] || current==SW_HOST_ID) {
-        if (!r->wake_stage) { r->wake_stage=1; wm_open(2,SW_HUB_ID,0x176f,0xf); }
+    if (!AW_HOST_REC[7] || current==AW_HOST_ID) {
+        if (!r->wake_stage) { r->wake_stage=1; wm_open(2,AW_HUB_ID,0x176f,0xf); }
         return;
     }
     r->wake_pending=0; r->wake_stage=0;
-    wm_open(2,SW_HOST_ID,0x100u+r->wake_slot-1u,0xf);
+    wm_open(2,AW_HOST_ID,0x100u+r->wake_slot-1u,0xf);
 }
 /* Create this timer on the GUI thread, but point its callback into the
    permanent resident image, never the disposable app instance. */

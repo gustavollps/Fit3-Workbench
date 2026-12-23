@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Run the pinned firmware/LVGL emulator and drive the Map app (watch/map_app.c) from its Hub.
 
-Places a generated /user/map.bin (watch/mapbin.py, written as the companion's MapBuilder writes it) in the emulated file
+Places a generated /user/appdata/map/map.bin (watch/mapbin.py, written as the companion's MapBuilder writes it) in the emulated file
 system, opens the app, and checks: it loads and draws the map; the buttons change zoom and rotation (the app's state file
 /user/mapapp.txt and the heading label show the values); a drag pans; the screen is only redrawn when the view changed;
 clicks in the first 800 ms are ignored (Exit then does not leave); Exit leaves after that. Then reopens the app with a
 missing, truncated, corrupt, too large and a maximum size file: each shows its message (or the map) and nothing crashes.
 The emulator's clock is the harness's own counter, so this checks logic, not timing.
+
+By default only the quick set runs (the preview, a missing map, the first GPS fix, the named slots): a few minutes.
+--full runs the whole sequence above; use it for rendering, map format, map_app.c drawing, route or worker work.
+The --*-only flags each run one scenario; --hud-only, --runui-only, --alerts-only, --pace-only, --worker-only and
+--route-only are not part of --full.
 
 Private stock firmware and extracted/patched firmware never leave ignored build/.
 """
@@ -19,6 +24,7 @@ import subprocess
 import sys
 import time
 import zlib
+T_START = time.time()
 
 ROOT = Path(__file__).resolve().parent.parent
 PIN = "c9ecea8a3278553c3e768d648dc090fc4725de4f"
@@ -33,10 +39,14 @@ parser.add_argument("--hud-only", action="store_true", help="run the HUD, recent
 parser.add_argument("--alerts-only", action="store_true", help="check the combined alert setting and alert output")
 parser.add_argument("--speed-only", action="store_true", help="run only the 120 km/h time-tracking scenario")
 parser.add_argument("--pace-only", action="store_true", help="run only the third-row pace scenario")
+parser.add_argument("--route-only", action="store_true", help="run only the alert worker's calculated-route restore")
 parser.add_argument("--runui-only", action="store_true", help="capture the run UI proposal screens (docs/map-run-ui-proposal.md)")
 parser.add_argument("--slots-only", action="store_true", help="run only the named-slot scenario (switch, corrupt slot, invalidation)")
+parser.add_argument("--player-only", action="store_true", help="run only the heap budget beside a resident Music player (dense 512 KiB map: no index, Opus refusal)")
 parser.add_argument("--persist-only", action="store_true", help="run only the no-GPS close/reopen scenario")
 parser.add_argument("--worker-only", action="store_true", help="run only the resident alert worker scenario (vibrations while the Map is closed)")
+parser.add_argument("--full", action="store_true", help="run every default-path scenario (slow: rendering, map format, drawing, route or worker changes); without it only the quick set runs")
+parser.add_argument("--appdata-present", action="store_true", help="start with /user/appdata/map already on the band: the first open must not call mkdir_p")
 args = parser.parse_args()
 toolkit, stock, output = args.toolkit.resolve(), args.stock.resolve(), args.out.resolve()
 assert subprocess.check_output(["git", "-C", str(toolkit), "rev-parse", "HEAD"], text=True).strip() == PIN
@@ -89,7 +99,7 @@ class Capture(Screen):
         super().__init__(str(main), str(fonts))
         self.virtual = {"/user/hub/a00.f3x": (ROOT / "build/watch/home_controls.f3x").read_bytes(),
                         "/user/hub/a01.f3x": (ROOT / "build/watch/map_app.f3x").read_bytes(),
-                        "/user/map.bin": SAMPLE}
+                        "/user/appdata/map/map.bin": SAMPLE}
         self.log = bytearray(); self.saves = 0; self.reads = {}
         self.point = (0, 0)
         self.fd = {}; self.nextfile = 100; self.opens = []; self.screen_on = 0; self.screen_off_calls = []
@@ -97,7 +107,11 @@ class Capture(Screen):
         self.e.hook(0x2c142dcc, self.file_read)
         self.e.hook(0x2c142c24, lambda em: self.fd.pop(em.arg(0), None) and 0 or 0)
         self.e.hook(0x2c142ee0, self.file_write)
-        self.e.hook(0x2c1435e0, lambda em: 0)
+        # folder model (watch/appdata.h; as emu_harness.Harness): a folder exists when mkdir_p made it, or a virtual file lies below it and it is not marked absent
+        self.dirs = set(); self.absent_dirs = set(); self.mkdirs = []
+        self.e.hook(0x2c143428, lambda em: 1 if self.dir_exists(self.e.cstr(em.arg(0))) else 0xfffffffe)   # fs_opendir
+        self.e.hook(0x2c143530, lambda em: 0)                                                               # fs_closedir
+        self.e.hook(0x2c1435e0, self.mkdir_p)
         self.e.hook(0x2c225ddc, lambda em: self.opens.append(tuple(em.arg(i) for i in range(4))) or 0)
         self.motor = []; self.e.hook(0x2c1423f8, lambda em: self.motor.append(em.arg(0)) or 1)
         self.e.hook(0x2c224f2c, lambda em: setattr(self, "screen_on", self.screen_on + 1) or 0)
@@ -111,6 +125,12 @@ class Capture(Screen):
         self.e.hook(0x2c0ed1f8, self.fetch_notice)
         self.e.hook(0x2c0eb840, self.list_notice)
         self.e.hook(0x2c112f58, lambda em: self.sent.append((em.arg(0), self.e.cstr(em.arg(1), 120)[:em.arg(2)])) or 1)
+    def dir_exists(self, path):
+        return path in self.dirs or (path not in self.absent_dirs and any(k.startswith(path + "/") for k in self.virtual))
+    def mkdir_p(self, em):
+        path = self.e.cstr(em.arg(0)); self.mkdirs.append(path)
+        while path: self.dirs.add(path); self.absent_dirs.discard(path); path = path.rpartition("/")[0]
+        return 0
     def put_notice(self, rec, n):
         key, seq, pkg, title, text = n
         self.e.w32(rec + 0x118, key); self.e.w32(rec + 0x124, seq)
@@ -132,7 +152,7 @@ class Capture(Screen):
         if path == "/user/mapapp.txt" and mode == "w":
             self.nextfile += 1; self.fd[self.nextfile] = [bytearray(), -1]; self.saves += 1
             return self.nextfile
-        if path in ("/user/mapview.bin", "/user/mapstep.bin", "/user/mapactive.bin", "/user/mapmulti.bin", "/user/mapcfg.bin") and mode == "w":  # kept for the next open
+        if path in ("/user/appdata/map/mapview.bin", "/user/appdata/map/mapstep.bin", "/user/appdata/map/mapactive.bin", "/user/appdata/map/mapmulti.bin", "/user/appdata/map/mapcfg.bin", "/user/appdata/map/maproute.bin") and mode == "w":  # kept for the next open (maproute.bin: the reload's RTE0 tombstone)
             self.nextfile += 1; self.virtual[path] = bytearray(); self.fd[self.nextfile] = [self.virtual[path], -1]
             return self.nextfile
         data = self.virtual.get(path)
@@ -143,7 +163,7 @@ class Capture(Screen):
         entry = self.fd.get(em.arg(0))
         if not entry or entry[1] != -1: return 0xffffffff
         entry[0].extend(self.e.read(em.arg(1), em.arg(2)))
-        if all(entry[0] is not self.virtual.get(path) for path in ("/user/mapview.bin", "/user/mapstep.bin", "/user/mapactive.bin", "/user/mapmulti.bin")): self.log = entry[0]
+        if all(entry[0] is not self.virtual.get(path) for path in ("/user/appdata/map/mapview.bin", "/user/appdata/map/mapstep.bin", "/user/appdata/map/mapactive.bin", "/user/appdata/map/mapmulti.bin", "/user/appdata/map/maproute.bin")): self.log = entry[0]
         return em.arg(2)
     def file_read(self, em):
         data, offset = self.fd[em.arg(0)]
@@ -219,9 +239,18 @@ assert s.opens and s.opens[-1][:2] == (2, 0x10), s.opens
 argument = s.opens[-1][2]
 record = 0x200fb4e4 + 0x10 * 0x30
 app = None
+# App data folder (watch/mapdir.h): missing on the first open unless --appdata-present; the Map must create it with exactly one mkdir_p before any write,
+# and no later open (the folder now exists) may call mkdir_p again.
+opened = []
+if not args.appdata_present: s.absent_dirs.add("/user/appdata/map")
 def open_app():
     global app
+    mk_before = len(s.mkdirs)
     app = e.call(e.u32(record + 0x1c) & ~1, argument, max_insns=400_000_000)
+    expect = ["/user/appdata/map"] if not opened and not args.appdata_present else []
+    assert s.mkdirs[mk_before:] == expect, (s.mkdirs[mk_before:], expect)
+    if not opened: print("appdata folder", "present: no mkdir_p" if args.appdata_present else "missing: mkdir_p once", flush=True)
+    opened.append(1)
     e.w32(record + 0x10, app)
     e.call(e.u32(record + 0x24) & ~1, 0, 0, 0)
 def close_app():
@@ -282,14 +311,43 @@ def state():
                 early=int(re.search(r"early (\d+)", t)[1]))
 def mapfb():
     return bytes(s.fb[IMG_Y * W * 2:(IMG_Y + 402) * W * 2])
+def fullfb():            # mapfb of a whole new frame (as snap): a partial redraw leaves stale pixels that can hide or fake the route
+    s.show(app); e.call(0x2c2782a8, app); s.tick += 30; e.call(0x2c28a46c, max_insns=4_000_000_000)
+    return mapfb()
+fbfull = fullfb          # the same whole new frame (the harness keeps stale pixels of areas LVGL did not redraw)
+def pos_rec(seq, x, y, pct, rem):
+    return b"POS2" + struct.pack("<IiiHHI", seq, x * 16, y * 16, pct, 0, rem)      # x, y given in metres, sent in sixteenths
+DOTC = struct.pack("<H", 0x039f)
+def open_first_fix():
+    # ---- live position (mappos.h): /user/appdata/map/mappos.bin read once a second; the first read is only a baseline; short reads are ignored ----
+    # Leaves the app open with the first fix shown.
+    s.virtual["/user/appdata/map/map.bin"] = SAMPLE; open_app(); run(1000)
+    assert DOTC not in fbfull(), "dot visible before any fix"
+    s.virtual["/user/appdata/map/mappos.bin"] = pos_rec(5, 100, 100, 30, 800)       # left by an earlier session: baseline only
+    run(1200); assert DOTC not in fbfull(), "a file left from an earlier session was shown"
+    s.virtual["/user/appdata/map/mappos.bin"] = b""; run(1200); assert DOTC not in fbfull(), "an empty read was taken for a fix"
+    s.virtual["/user/appdata/map/mappos.bin"] = pos_rec(5, 100, 100, 30, 800)[:23]; run(1200); assert DOTC not in fbfull(), "a short read was taken for a fix"
+    s.virtual["/user/appdata/map/mappos.bin"] = pos_rec(6, 100, 100, 42, 3100); run(1200)
+    assert not any("km left" in t for t in vtext()), "the debug progress line is back"
+    assert DOTC in fbfull(), ("no dot", logtext())
+    assert "42%" not in " ".join(vtext()), vtext()
+def check_bad_file(name, data):
+    # reopen with a bad (or no) map file: the chooser, Exit still leaves, nothing crashes
+    if data is None: s.virtual.pop("/user/appdata/map/map.bin", None)
+    else: s.virtual["/user/appdata/map/map.bin"] = data
+    open_app(); run(1000)
+    texts = vtext()
+    assert "No valid map\nHold compass to select" in texts, (name, texts)
+    assert bytes(s.virtual["/user/appdata/map/mapactive.bin"]) == b"MAS1" + struct.pack("<II", 0xffffffff, 0)
+    s.opens.clear(); tap("Exit"); assert s.opens and s.opens[-1][0] == 3, (name, s.opens)
 
 def check_high_speed():
     # Drive the real Map app from the wire-format config. Five seconds at
     # 120 km/h advances about 167 m, or 13.9% of this 1,200 m route.
-    s.virtual["/user/map.bin"] = SAMPLE
-    s.virtual.pop("/user/mappos.bin", None); s.virtual.pop("/user/mapgps.bin", None)
-    s.virtual.pop("/user/mapview.bin", None)
-    s.virtual["/user/mapcfg.bin"] = b"MCF1" + struct.pack("<HH", 0, 1200)
+    s.virtual["/user/appdata/map/map.bin"] = SAMPLE
+    s.virtual.pop("/user/appdata/map/mappos.bin", None); s.virtual.pop("/user/appdata/map/mapgps.bin", None)
+    s.virtual.pop("/user/appdata/map/mapview.bin", None)
+    s.virtual["/user/appdata/map/mapcfg.bin"] = b"MCF1" + struct.pack("<HH", 0, 1200)
     open_app(); run(1000); ui["menu"] = False
     tap("gear"); touch(128, 82); touch(97, 358); run(5000); touch(97, 358); run(300)
     touch(150, 300); ui["menu"] = False; run(300)
@@ -297,19 +355,19 @@ def check_high_speed():
     assert any(x in vtext() for x in ("13%", "14%", "15%")), ("120 km/h progress", vtext())
     snap("mapapp-120kmh.png")
     longpress(209, 358)  # paused dock button: stop clears the estimate without releasing as a tap
-    assert bytes(s.virtual["/user/mapstep.bin"])[:4] != b"MST2", "held play/pause kept the checkpoint"
+    assert bytes(s.virtual["/user/appdata/map/mapstep.bin"])[:4] != b"MST2", "held play/pause kept the checkpoint"
     touch(209, 358); run(1000)
-    assert bytes(s.virtual["/user/mapstep.bin"])[:4] == b"MST2", "play did not restart the estimate"
+    assert bytes(s.virtual["/user/appdata/map/mapstep.bin"])[:4] == b"MST2", "play did not restart the estimate"
     longpress(209, 358)
-    assert bytes(s.virtual["/user/mapstep.bin"])[:4] != b"MST2", "held playing button kept the checkpoint"
-    close_app(); s.virtual.pop("/user/mapcfg.bin", None)
+    assert bytes(s.virtual["/user/appdata/map/mapstep.bin"])[:4] != b"MST2", "held playing button kept the checkpoint"
+    close_app(); s.virtual.pop("/user/appdata/map/mapcfg.bin", None)
     print("Map 120 km/h progress passed", flush=True)
 
 def check_alert_switch():
-    s.virtual["/user/map.bin"] = SAMPLE
-    for k in ("/user/mappos.bin", "/user/mapgps.bin", "/user/mapview.bin", "/user/mapstep.bin"):
+    s.virtual["/user/appdata/map/map.bin"] = SAMPLE
+    for k in ("/user/appdata/map/mappos.bin", "/user/appdata/map/mapgps.bin", "/user/appdata/map/mapview.bin", "/user/appdata/map/mapstep.bin"):
         s.virtual.pop(k, None)
-    s.virtual["/user/mapcfg.bin"] = b"MCF1" + struct.pack("<8H", 0, 1200, 0, 75, 1, 1, 1, 3)
+    s.virtual["/user/appdata/map/mapcfg.bin"] = b"MCF1" + struct.pack("<8H", 0, 1200, 0, 75, 1, 1, 1, 3)
     open_app(); run(1000); ui["menu"] = False
     def settings():
         touch(32, 38); touch(220, 30); run(300)
@@ -322,26 +380,26 @@ def check_alert_switch():
     settings(); assert "On" in vtext(), vtext()
     snap("mapapp-settings-alerts-on.png")
     touch(100, 330); run(300)
-    assert "Off" in vtext() and struct.unpack_from("<H", s.virtual["/user/mapcfg.bin"], 18)[0] == 2
+    assert "Off" in vtext() and struct.unpack_from("<H", s.virtual["/user/appdata/map/mapcfg.bin"], 18)[0] == 2
     snap("mapapp-settings-alerts-off.png")
     close_settings(); touch(209, 358); run(300); m0 = len(s.motor)
     for _ in range(16):
         run(250); assert not strip_on(), "muted alert strip appeared"
     assert len(s.motor) == m0, "muted alert vibrated"
     settings(); touch(100, 330); run(300)
-    assert "On" in vtext() and struct.unpack_from("<H", s.virtual["/user/mapcfg.bin"], 18)[0] == 3
+    assert "On" in vtext() and struct.unpack_from("<H", s.virtual["/user/appdata/map/mapcfg.bin"], 18)[0] == 3
     close_settings(); m0 = len(s.motor)
     for _ in range(16):
         run(250)
         if strip_on() and len(s.motor) > m0: break
     else: raise AssertionError("enabled alert did not show and vibrate")
-    close_app(); s.virtual.pop("/user/mapcfg.bin", None)
+    close_app(); s.virtual.pop("/user/appdata/map/mapcfg.bin", None)
     print("Map combined alert setting passed", flush=True)
 
 def check_pace_row():
     # Pace tab while there is no GPS: tracking mode, slower / faster, and the pace shown.
-    s.virtual["/user/map.bin"] = SAMPLE
-    for k in ("/user/mappos.bin", "/user/mapgps.bin", "/user/mapview.bin", "/user/mapcfg.bin", "/user/mapstep.bin"): s.virtual.pop(k, None)
+    s.virtual["/user/appdata/map/map.bin"] = SAMPLE
+    for k in ("/user/appdata/map/mappos.bin", "/user/appdata/map/mapgps.bin", "/user/appdata/map/mapview.bin", "/user/appdata/map/mapcfg.bin", "/user/appdata/map/mapstep.bin"): s.virtual.pop(k, None)
     open_app(); run(1000); ui["menu"] = False
     tap("gear"); run(300)
     assert "Controls" in vtext() and "View" in vtext(), vtext()
@@ -363,9 +421,9 @@ def check_pace_row():
     touch(188, 300); run(300); assert "80" in vtext(), vtext()
     touch(128, 130); run(300); assert "4.5" in vtext(), vtext()
     # the band's own choice stands: the phone's settings file no longer overrides speed, mode or stride
-    s.virtual["/user/mapcfg.bin"] = b"MCF1" + struct.pack("<HHHH", 0, 1200, 1, 150); run(4000)
+    s.virtual["/user/appdata/map/mapcfg.bin"] = b"MCF1" + struct.pack("<HHHH", 0, 1200, 1, 150); run(4000)
     assert "4.5" in vtext(), vtext()
-    s.virtual.pop("/user/mapcfg.bin", None)
+    s.virtual.pop("/user/appdata/map/mapcfg.bin", None)
     # Holding changes repeatedly, and releasing does not add another tap.
     hold(188, 300, 2500)
     fast = float(next(t for t in vtext() if t.replace(".", "", 1).isdigit()))
@@ -390,8 +448,8 @@ def check_pace_row():
     touch(25, 34); run(300); assert "Controls" not in vtext(), vtext()
     close_app()
     # The band uses the same fine/coarse progression as the companion slider, up to 120 km/h.
-    s.virtual.pop("/user/mapstep.bin", None)
-    s.virtual["/user/mapcfg.bin"] = b"MCF1" + struct.pack("<HHHH", 0, 400, 0, 75)
+    s.virtual.pop("/user/appdata/map/mapstep.bin", None)
+    s.virtual["/user/appdata/map/mapcfg.bin"] = b"MCF1" + struct.pack("<HHHH", 0, 400, 0, 75)
     open_app(); run(1000); ui["menu"] = False; tap("gear"); touch(210, 82); run(300)
     assert "40.0" in vtext(), vtext()
     touch(188, 300); run(300); assert "44.0" in vtext(), vtext()
@@ -400,21 +458,21 @@ def check_pace_row():
     touch(128, 130); run(300); assert "0:30" in vtext(), vtext()
     touch(68, 300); run(300); assert "0:31" in vtext(), vtext()
     touch(128, 130); touch(128, 130); run(300); assert "116.0" in vtext(), vtext()
-    close_app(); s.virtual.pop("/user/mapcfg.bin", None)
+    close_app(); s.virtual.pop("/user/appdata/map/mapcfg.bin", None)
     print("Map control pages and held controls passed", flush=True)
 
 MS = struct.Struct("<4s16I")      # mapstepstate.h: magic, key, distance16, time rem, playing, valid, last, step rem, stride, mode, speed, pace_s, pace_local, pace_view, tick, lap, checksum
 def step_state():
-    data = bytes(s.virtual["/user/mapstep.bin"])
+    data = bytes(s.virtual["/user/appdata/map/mapstep.bin"])
     assert len(data) == MS.size and data[:4] == b"MST2", data
     v = MS.unpack(data)
     return dict(dist=v[2], playing=v[4], valid=v[5], last=v[6], stride=v[8], mode=v[9], speed=v[10], pace_s=v[11], local=v[12], view=v[13], tick=v[14], lap=v[15])
 
 def check_persist():
     # No GPS, time mode: the estimate survives a close, and the time closed counts (the uptime tick runs on).
-    s.virtual["/user/map.bin"] = SAMPLE
-    for k in ("/user/mappos.bin", "/user/mapgps.bin", "/user/mapview.bin", "/user/mapstep.bin"): s.virtual.pop(k, None)
-    s.virtual["/user/mapcfg.bin"] = b"MCF1" + struct.pack("<HH", 0, 120)       # 12 km/h: 200 m a minute
+    s.virtual["/user/appdata/map/map.bin"] = SAMPLE
+    for k in ("/user/appdata/map/mappos.bin", "/user/appdata/map/mapgps.bin", "/user/appdata/map/mapview.bin", "/user/appdata/map/mapstep.bin"): s.virtual.pop(k, None)
+    s.virtual["/user/appdata/map/mapcfg.bin"] = b"MCF1" + struct.pack("<HH", 0, 120)       # 12 km/h: 200 m a minute
     open_app(); run(1000); ui["menu"] = False
     tap("gear"); touch(128, 82); touch(97, 358); run(1000); close_app()
     st = step_state(); assert st["playing"] == 1 and st["mode"] == 0 and st["speed"] == 120 and st["tick"] == s.tick, (st, s.tick)
@@ -433,19 +491,19 @@ def check_persist():
     open_app(); run(1000); ui["menu"] = False; tap("gear"); touch(210, 82); touch(128, 130); run(300)
     assert "5:00" in vtext(), vtext()
     close_app(); st = step_state(); assert st["local"] == 0 and st["view"] == 1 and st["pace_s"] == 300, st   # the edit is now in the shared settings file:
-    c = bytes(s.virtual["/user/mapcfg.bin"])
+    c = bytes(s.virtual["/user/appdata/map/mapcfg.bin"])
     assert len(c) == 22 and struct.unpack_from("<H", c, 6)[0] == 120 and struct.unpack_from("<H", c, 18)[0] & 4, c   # 12 km/h, Pace view (MC_F_PACE)
     open_app(); run(4000); ui["menu"] = False; tap("gear"); touch(210, 82); run(300)
     assert "5:00" in vtext(), ("band pace kept", vtext())
     snap("mapapp-persist-pace.png")
     touch(128, 82); touch(160, 358); run(300); close_app()                            # stop clears the checkpoint ...
-    assert bytes(s.virtual["/user/mapstep.bin"])[:4] != b"MST2", "stop kept a checkpoint"
+    assert bytes(s.virtual["/user/appdata/map/mapstep.bin"])[:4] != b"MST2", "stop kept a checkpoint"
     open_app(); run(1000); ui["menu"] = False; tap("gear"); touch(210, 82); run(300)
     assert "5:00" in vtext(), ("... but the next run starts at the last pace", vtext()); close_app()
-    s.virtual["/user/mapcfg.bin"] = c[:6] + struct.pack("<H", 100) + c[8:]          # a later phone edit (10 km/h) replaces it
+    s.virtual["/user/appdata/map/mapcfg.bin"] = c[:6] + struct.pack("<H", 100) + c[8:]          # a later phone edit (10 km/h) replaces it
     open_app(); run(1000); ui["menu"] = False; tap("gear"); touch(210, 82); run(300)
     assert "6:00" in vtext(), ("a later phone pace wins", vtext()); close_app()
-    s.virtual.pop("/user/mapcfg.bin", None)
+    s.virtual.pop("/user/appdata/map/mapcfg.bin", None)
     print("Map no-GPS persistence passed", flush=True)
 
 t0 = time.time()
@@ -456,13 +514,13 @@ def check_slots():
     emptyrefs = bytes(464)
     def entry(data, name):
         return struct.pack("<III", zlib.crc32(data), len(data), zlib.crc32(emptyrefs)) + name.encode().ljust(24, b"\0")
-    s.virtual["/user/map.bin"] = SAMPLE; s.virtual["/user/map2.bin"] = slot2
-    s.virtual["/user/maprefs.bin"] = s.virtual["/user/maprefs2.bin"] = s.virtual["/user/maprefs4.bin"] = emptyrefs
-    s.virtual["/user/map4.bin"] = b"damaged"
-    s.virtual["/user/mapslots.bin"] = b"MSL1" + entry(SAMPLE,"Home") + entry(slot2,"Park") + bytes(36) + entry(SAMPLE,"Hill")
-    s.virtual.pop("/user/mapactive.bin", None); s.virtual.pop("/user/mappos.bin", None)
+    s.virtual["/user/appdata/map/map.bin"] = SAMPLE; s.virtual["/user/appdata/map/map2.bin"] = slot2
+    s.virtual["/user/appdata/map/maprefs.bin"] = s.virtual["/user/appdata/map/maprefs2.bin"] = s.virtual["/user/appdata/map/maprefs4.bin"] = emptyrefs
+    s.virtual["/user/appdata/map/map4.bin"] = b"damaged"
+    s.virtual["/user/appdata/map/mapslots.bin"] = b"MSL1" + entry(SAMPLE,"Home") + entry(slot2,"Park") + bytes(36) + entry(SAMPLE,"Hill")
+    s.virtual.pop("/user/appdata/map/mapactive.bin", None); s.virtual.pop("/user/appdata/map/mappos.bin", None)
     open_app(); run(1000); ui["menu"] = False
-    assert bytes(s.virtual["/user/mapactive.bin"]) == b"MAS1" + struct.pack("<II",0,zlib.crc32(SAMPLE))
+    assert bytes(s.virtual["/user/appdata/map/mapactive.bin"]) == b"MAS1" + struct.pack("<II",0,zlib.crc32(SAMPLE))
     tap("gear"); s.point=ZONES["N"]; e.call(A["event_send"],picture(),1,0, max_insns=400_000_000); e.call(A["event_send"],picture(),5,0, max_insns=400_000_000); e.call(A["event_send"],picture(),8,0, max_insns=400_000_000)
     assert "Home" in vtext() and "Park" in vtext(), vtext()
     snap("mapapp-map-selector.png")
@@ -474,32 +532,67 @@ def check_slots():
     s.point=ZONES["N"]; e.call(A["event_send"],picture(),1,0, max_insns=400_000_000); e.call(A["event_send"],picture(),5,0, max_insns=400_000_000); e.call(A["event_send"],picture(),8,0, max_insns=400_000_000)
     assert "Park" in vtext(), vtext()
     pill("Park"); run(1000)
-    assert bytes(s.virtual["/user/mapactive.bin"]) == b"MAS1" + struct.pack("<II",1,zlib.crc32(slot2))
+    assert bytes(s.virtual["/user/appdata/map/mapactive.bin"]) == b"MAS1" + struct.pack("<II",1,zlib.crc32(slot2))
     def pos3(seq, crc): return b"POS3" + pos_rec(seq,0,0,0xffff,0xffffffff)[4:] + struct.pack("<I",crc)
-    s.virtual["/user/mappos.bin"] = pos3(1,zlib.crc32(SAMPLE)); run(500)
-    s.virtual["/user/mappos.bin"] = pos3(2,zlib.crc32(SAMPLE)); run(500)
+    s.virtual["/user/appdata/map/mappos.bin"] = pos3(1,zlib.crc32(SAMPLE)); run(500)
+    s.virtual["/user/appdata/map/mappos.bin"] = pos3(2,zlib.crc32(SAMPLE)); run(500)
     assert "pos 0 seq" in logtext(), logtext()
-    s.virtual["/user/mappos.bin"] = pos3(3,zlib.crc32(slot2)); run(500)
-    s.virtual["/user/mappos.bin"] = pos3(4,zlib.crc32(slot2)); run(500)
+    s.virtual["/user/appdata/map/mappos.bin"] = pos3(3,zlib.crc32(slot2)); run(500)
+    s.virtual["/user/appdata/map/mappos.bin"] = pos3(4,zlib.crc32(slot2)); run(500)
     assert "pos 1 seq" in logtext(), logtext()
     # A corrupt fourth map must not replace the active second map.
-    tap("gear"); s.point=ZONES["N"]; e.call(A["event_send"],picture(),1,0, max_insns=400_000_000); e.call(A["event_send"],picture(),5,0, max_insns=400_000_000); e.call(A["event_send"],picture(),8,0, max_insns=400_000_000)
+    if "Controls" not in vtext(): tap("gear")         # the menu stays open after a slot switch: a tap on the gear (in the header) would close it
+    s.point=ZONES["N"]; e.call(A["event_send"],picture(),1,0, max_insns=400_000_000); e.call(A["event_send"],picture(),5,0, max_insns=400_000_000); e.call(A["event_send"],picture(),8,0, max_insns=400_000_000)
     pill("Hill"); run(500)
     assert "Slot unavailable" in vtext(), vtext()
-    assert bytes(s.virtual["/user/mapactive.bin"]) == b"MAS1" + struct.pack("<II",1,zlib.crc32(slot2))
-    s.virtual["/user/map4.bin"] = SAMPLE
+    assert bytes(s.virtual["/user/appdata/map/mapactive.bin"]) == b"MAS1" + struct.pack("<II",1,zlib.crc32(slot2))
+    s.virtual["/user/appdata/map/map4.bin"] = SAMPLE
     pill("Hill"); run(500)
-    assert bytes(s.virtual["/user/mapactive.bin"]) == b"MAS1" + struct.pack("<II",3,zlib.crc32(SAMPLE))
-    s.virtual["/user/mapslots.bin"] = b"MSL1" + entry(SAMPLE,"Home") + bytes(108)
-    run(1500); assert bytes(s.virtual["/user/mapactive.bin"]) == b"MAS1" + struct.pack("<II",0xffffffff,0)
+    assert bytes(s.virtual["/user/appdata/map/mapactive.bin"]) == b"MAS1" + struct.pack("<II",3,zlib.crc32(SAMPLE))
+    s.virtual["/user/appdata/map/mapslots.bin"] = b"MSL1" + entry(SAMPLE,"Home") + bytes(108)
+    run(1500); assert bytes(s.virtual["/user/appdata/map/mapactive.bin"]) == b"MAS1" + struct.pack("<II",0xffffffff,0)
     close_app()
-    assert bytes(s.virtual["/user/mapmulti.bin"]) == b"MMU1"
-    s.virtual.pop("/user/mapslots.bin")
+    assert bytes(s.virtual["/user/appdata/map/mapmulti.bin"]) == b"MMU1"
+    s.virtual.pop("/user/appdata/map/mapslots.bin")
     open_app(); run(1000)
-    assert bytes(s.virtual["/user/mapactive.bin"]) == b"MAS1" + struct.pack("<II",0xffffffff,0), "missing index revived legacy map"
+    assert bytes(s.virtual["/user/appdata/map/mapactive.bin"]) == b"MAS1" + struct.pack("<II",0xffffffff,0), "missing index revived legacy map"
     close_app()
-    for p in ("/user/mapslots.bin","/user/mapactive.bin","/user/map2.bin","/user/maprefs.bin","/user/maprefs2.bin","/user/maprefs4.bin","/user/map4.bin","/user/mapmulti.bin","/user/mappos.bin","/user/mapview.bin"): s.virtual.pop(p,None)
+    for p in ("/user/appdata/map/mapslots.bin","/user/appdata/map/mapactive.bin","/user/appdata/map/map2.bin","/user/appdata/map/maprefs.bin","/user/appdata/map/maprefs2.bin","/user/appdata/map/maprefs4.bin","/user/appdata/map/map4.bin","/user/appdata/map/mapmulti.bin","/user/appdata/map/mappos.bin","/user/appdata/map/mapview.bin"): s.virtual.pop(p,None)
     print("Map slots passed", flush=True)
+def check_player_budget():
+    # Heap guard (watch/heapguard.h) with a resident Music player: a dense 512 KiB map opens without its road index, and is refused only while Opus is live.
+    slot, player, budget = 0x200f6be8, 0x3cc00000, (1024 - 197 - 10 - 8) * 1024          # MSV_SLOT_ADDR, a fake MsvShared in PSRAM, HG_MAP_BUDGET_MUSIC
+    IMAGE = (len(s.virtual["/user/hub/a01.f3x"]) + 15) & ~15                             # the loaded code image (at most the file size) sits in the margin above HG_SAFE_TOTAL, not in the budget
+    old = e.u32(slot); e.uc.mem_map(player, 0x1000); e._pages.add(player)
+    n = (512 * 1024 - 20 - 8) // 10
+    grid = [(3, [(x, y), (x + 40, y + 20)]) for x, y in ((k % 230 * 100 - 11500, k // 230 * 100 - 11400) for k in range(n))]
+    dense = mapbin.encode(grid, [(0, 0), (100, 0)], 100, 480000000, 110000000)
+    assert 511 * 1024 < len(dense) <= 512 * 1024, len(dense)
+    crc = zlib.crc32(dense); refs = bytes(464)
+    s.virtual["/user/appdata/map/map.bin"] = dense; s.virtual["/user/appdata/map/maprefs.bin"] = refs
+    s.virtual["/user/appdata/map/mapslots.bin"] = b"MSL1" + struct.pack("<III", crc, len(dense), zlib.crc32(refs)) + b"City".ljust(24, b"\0") + bytes(108)
+    def attempt(name):
+        for k in ("mappos.bin", "mapactive.bin", "mapview.bin"): s.virtual.pop("/user/appdata/map/" + k, None)
+        base = app_live["bytes"] + IMAGE; app_live["peak"] = base
+        open_app(); run(1000); ui["menu"] = False
+        out = (logtext(), vtext(), app_live["peak"] - base, fullfb()); print(name, "peak", out[2], out[0].splitlines()[1], flush=True)
+        close_app(); return out
+    try:
+        e.w32(slot, 0); free = attempt("no player")
+        assert "ok roads %d " % n in free[0] and "no index" not in free[0] and free[2] > budget, free[:3]      # the case the guard is for: over the budget with the index
+        e.write(player, struct.pack("<IHH", 0x3156534d, 3, 0x37c) + bytes(0x37c - 8)); e.w32(slot, player)
+        held = attempt("player")
+        assert "ok roads %d " % n in held[0] and " B, no index" in held[0] and held[2] <= budget, held[:3]
+        assert held[3] == free[3], "the map without its index draws another picture"
+        assert e.u32(player + 8) >> 16 == 0, "the Map's mark stayed set"
+        e.write(player + 11, b"\1"); opus = attempt("Opus live")
+        assert any("Stop Opus music first" in x for x in opus[1]) and "load error" in opus[0] and opus[2] <= budget - 88 * 1024, opus[:3]
+        assert "/user/appdata/map/mapactive.bin" not in s.virtual, "a refusal changed the saved map choice"
+    finally:
+        e.w32(slot, old)
+        for k in ("mapslots.bin", "maprefs.bin", "mapactive.bin", "mapview.bin", "mapmulti.bin"): s.virtual.pop("/user/appdata/map/" + k, None)
+        s.virtual["/user/appdata/map/map.bin"] = SAMPLE
+    print("Map heap budget beside the Music player passed", flush=True)
 def check_hud_follow_pin():
     # Stock and known patched firmware must differ only in the guarded arming write.
     addr, magic = 0x200f6be4, 0xf17a5eed
@@ -514,8 +607,8 @@ def check_hud_follow_pin():
         open_app(); assert e.u32(addr) == magic, "known patch was not armed"; close_app()
     finally:
         for key, val in saved.items(): e.w32(key, val)
-    s.virtual["/user/map.bin"] = SAMPLE
-    for key in ("/user/mappos.bin", "/user/mapview.bin", "/user/mapgps.bin"):
+    s.virtual["/user/appdata/map/map.bin"] = SAMPLE
+    for key in ("/user/appdata/map/mappos.bin", "/user/appdata/map/mapview.bin", "/user/appdata/map/mapgps.bin"):
         s.virtual.pop(key, None)
     open_app(); run(1000); ui["menu"] = False
     tap("gear"); longpress(*ZONES["Fit"])
@@ -527,8 +620,8 @@ def check_hud_follow_pin():
     assert "Controls" not in vtext(), "full-width header did not close"
     def pos(seq, x, y):
         return b"POS2" + struct.pack("<IiiHHI", seq, x * 16, y * 16, 42, 0, 800)
-    s.virtual["/user/mappos.bin"] = pos(1, 100, 100); run(1200)
-    s.virtual["/user/mappos.bin"] = pos(2, 100, 100); run(1500)
+    s.virtual["/user/appdata/map/mappos.bin"] = pos(1, 100, 100); run(1200)
+    s.virtual["/user/appdata/map/mappos.bin"] = pos(2, 100, 100); run(1500)
     assert "pos 1 seq" in logtext(), logtext()
     tap("Fit"); run(600); map_zoom = state()["zoom"]
     tap("Fit"); run(600); route_zoom = state()["zoom"]
@@ -540,7 +633,7 @@ def check_hud_follow_pin():
         return sum(pix[(y * W + x) * 2:(y * W + x) * 2 + 2] == struct.pack("<H", 0x039f)
                    for y in range(330, 390) for x in range(70, 124))
     assert blue_in_locate() > 10, "follow indicator not blue"
-    s.virtual["/user/mappos.bin"] = pos(3, 160, 130); run(2500)
+    s.virtual["/user/appdata/map/mappos.bin"] = pos(3, 160, 130); run(2500)
     s.show(app); e.call(0x2c2782a8, app); run(100)
     pix = mapfb(); dot = [(x, y) for y in range(110, 300) for x in range(50, 200)
                           if pix[(y * W + x) * 2:(y * W + x) * 2 + 2] == struct.pack("<H", 0x039f)]
@@ -559,24 +652,24 @@ def check_hud_follow_pin():
     touch(100, 110); run(300)
     assert "30 seconds" in vtext(), vtext()
     touch(100, 260); run(300)
-    assert "30 seconds" in vtext() and struct.unpack_from("<H", s.virtual["/user/mapcfg.bin"], 4)[0] == 30, vtext()
+    assert "30 seconds" in vtext() and struct.unpack_from("<H", s.virtual["/user/appdata/map/mapcfg.bin"], 4)[0] == 30, vtext()
     touch(100, 230); run(300)
     assert "Full map" in vtext(), vtext()
     touch(100, 90); run(300)
-    assert "Full map" in vtext() and struct.unpack_from("<H", s.virtual["/user/mapcfg.bin"], 12)[0] == 0, vtext()
-    s.virtual.pop("/user/mapcfg.bin", None)
+    assert "Full map" in vtext() and struct.unpack_from("<H", s.virtual["/user/appdata/map/mapcfg.bin"], 12)[0] == 0, vtext()
+    s.virtual.pop("/user/appdata/map/mapcfg.bin", None)
     close_app()
     print("HUD, follow cycle, GPS long press, and GPS pin arming passed", flush=True)
 
 def check_run_ui():
     # The run UI proposal: dock with play, thick bar, lap tag, big percentage, alert and lap alert, taller controls.
-    s.virtual["/user/map.bin"] = SAMPLE
-    for k in ("/user/mappos.bin", "/user/mapgps.bin", "/user/mapview.bin", "/user/mapstep.bin"): s.virtual.pop(k, None)
+    s.virtual["/user/appdata/map/map.bin"] = SAMPLE
+    for k in ("/user/appdata/map/mappos.bin", "/user/appdata/map/mapgps.bin", "/user/appdata/map/mapview.bin", "/user/appdata/map/mapstep.bin"): s.virtual.pop(k, None)
     rec = lambda seq, pct: b"POS2" + struct.pack("<IiiHHI", seq, 100 * 16, 100 * 16, pct, 0, 700)
-    s.virtual["/user/mappos.bin"] = rec(5, 30); open_app(); run(1200)               # with a GPS position: the old zoom column, no play button
-    s.virtual["/user/mappos.bin"] = rec(6, 42); run(1500); snap("runui-0-gps.png")
-    close_app(); s.virtual.pop("/user/mappos.bin", None)
-    s.virtual["/user/mapcfg.bin"] = b"MCF1" + struct.pack("<HH", 0, 1200)       # 120 km/h: a lap of the 1,200 m route in 36 s
+    s.virtual["/user/appdata/map/mappos.bin"] = rec(5, 30); open_app(); run(1200)               # with a GPS position: the old zoom column, no play button
+    s.virtual["/user/appdata/map/mappos.bin"] = rec(6, 42); run(1500); snap("runui-0-gps.png")
+    close_app(); s.virtual.pop("/user/appdata/map/mappos.bin", None)
+    s.virtual["/user/appdata/map/mapcfg.bin"] = b"MCF1" + struct.pack("<HH", 0, 1200)       # 120 km/h: a lap of the 1,200 m route in 36 s
     open_app(); run(1000); ui["menu"] = False
     snap("runui-1-idle.png")
     touch(209, 358); run(700)                                                       # the dock's play: starts the estimate and follows
@@ -622,9 +715,9 @@ def check_run_ui():
     tap("gear"); run(300); snap("runui-8-view.png")
     touch(128, 82); run(300); snap("runui-9-track.png")
     # the settings record: alert every 50 %, 1 s long, vibrate and laps; one 36 s lap = 50% (1 vibration) + the lap (2 vibrations)
-    close_app(); s.virtual.pop("/user/mapstep.bin", None)
+    close_app(); s.virtual.pop("/user/appdata/map/mapstep.bin", None)
     cfg = lambda pct, secs, flags: b"MCF1" + struct.pack("<HHHHHHHH", 0, 1200, 0, 75, 1, pct, secs, flags)
-    s.virtual["/user/mapcfg.bin"] = cfg(50, 1, 3)
+    s.virtual["/user/appdata/map/mapcfg.bin"] = cfg(50, 1, 3)
     open_app(); run(1000); ui["menu"] = False
     snap("runui-10-cfg-open.png"); touch(209, 358); run(700); snap("runui-10-cfg-run.png"); m1 = len(s.motor); on = 0; edges = []
     for i in range(170):                                                            # 42 s in 250 ms steps
@@ -635,20 +728,21 @@ def check_run_ui():
     snap("runui-11-lap2.png")                                                       # the lap tag leads the top box text on one line
     assert len(edges) == 2, edges                                                   # 50% and the lap, not 25% or 75%
     assert len(s.motor) - m1 == 3, s.motor[m1:]                                     # 1 + the lap's double vibration
-    s.virtual["/user/mapcfg.bin"] = cfg(50, 1, 2); run(4000); m2 = len(s.motor)     # vibrate off: read within the 3 s poll
+    s.virtual["/user/appdata/map/mapcfg.bin"] = cfg(50, 1, 2); run(4000); m2 = len(s.motor)     # vibrate off: read within the 3 s poll
     for _ in range(160):
         run(250); assert not strip_on(), "alert strip appeared with alerts off"
     assert len(s.motor) == m2, "vibrated with alerts off"
-    s.virtual["/user/mapcfg.bin"] = cfg(0, 3, 3); run(4000); e = 0                  # alerts off, laps on: a lap still shows
+    s.virtual["/user/appdata/map/mapcfg.bin"] = cfg(0, 3, 3); run(4000); e = 0                  # alerts off, laps on: a lap still shows
     for _ in range(200):
         run(250)
         if strip_on(): e += 1
     assert e, "no lap alert with laps on"
     print("Run UI captures done", flush=True)
 
-def check_worker():
+def check_worker(route_only=False):
     # The resident alert worker (docs/map-app.md "Background alerts"): armed while the run goes on, it vibrates at the alerts while the
-    # Map is closed, never wakes the screen or opens the app; a reopen takes its estimate back without re-announcing; Exit disarms it.
+    # Map is closed, then turns the screen on and its GUI timer opens the Map's hub slot (docs/resident-services.md "Remote start of a band app");
+    # with the Map on screen nothing opens; a reopen takes its estimate back without re-announcing; Exit disarms it.
     import fw_emu
     from unicorn.arm_const import UC_ARM_REG_LR
     e.uc.mem_map(0x3c000000, 0x400000)                                               # the band's app heap is PSRAM: the worker refuses other memory
@@ -660,71 +754,94 @@ def check_worker():
     def thread_delay(em):                                                            # one loop iteration per call: osDelay returns to the caller's trap
         delays.append(em.arg(0)); em.uc.reg_write(UC_ARM_REG_LR, fw_emu.RET_ADDR | 1); return 0
     e.hook(0x2c2bde08, thread_new); e.hook(0x2c2be068, thread_delay)
+    sem = {"pending": False, "gives": 0, "parks": 0}                                 # rtos.h binary semaphore: the disarmed worker parks on it (RT_WAIT_FOREVER)
+    def sem_new(em):
+        assert (em.arg(0), em.arg(1), em.arg(2)) == (1, 0, 0); return 7
+    def sem_give(em):
+        assert em.arg(0) == 7; sem["gives"] += 1; sem["pending"] = True; return 0
+    def sem_take(em):
+        assert em.arg(0) == 7 and em.arg(1) == 0xffffffff, ("the worker only waits forever on the semaphore", hex(em.arg(1)))
+        if sem["pending"]: sem["pending"] = False; return 0
+        sem["parks"] += 1; em.uc.reg_write(UC_ARM_REG_LR, fw_emu.RET_ADDR | 1); return -2 & 0xffffffff   # blocked: this iteration ends here
+    e.hook(0x2c2bd588, sem_new); e.hook(0x2c2bd648, sem_take); e.hook(0x2c2bd848, sem_give)
     e.hook(0x2c0c4ff8, lambda em: wakes.append(em.arg(0)) or 0)
-    def pump(ms, step=1000):                                                         # the app is closed: only the worker runs
+    e.hook(0x2c224d90, lambda em: 0x2b)                                              # the window on screen: Hub (the host window is free)
+    def pump(ms, step=1000, gui=False):                                              # screen off: only the worker runs; gui: the screen is on (LVGL timers too)
         for _ in range(ms // step):
             s.tick += step; e.call(*worker[0], max_insns=20_000_000)
-    s.virtual["/user/map.bin"] = SAMPLE
-    for k in ("/user/mappos.bin", "/user/mapgps.bin", "/user/mapview.bin", "/user/mapstep.bin"): s.virtual.pop(k, None)
-    s.virtual["/user/mapcfg.bin"] = b"MCF1" + struct.pack("<8H", 0, 1200, 0, 75, 1, 25, 1, 3)   # 120 km/h: a 36 s lap; every 25 %, 1 s
-    open_app(); run(1000); ui["menu"] = False
-    assert worker, "the alert worker did not start"
-    touch(209, 358); run(700)                                                        # play
-    m0 = len(s.motor); opens0 = len(s.opens); on0 = s.screen_on
-    close_app()                                                                      # closed without Exit (as the Hub closes it on screen off or another app)
-    pump(40000)                                                                      # 40 s: 25, 50, 75 % and the lap (two vibrations)
-    got = s.motor[m0:]
-    assert got == [4] * 5, ("worker vibrations while closed", got)
-    assert delays[0] == 1000, ("active worker's first delay", delays[0])
-    assert len(s.opens) == opens0 and s.screen_on == on0 and not wakes, ("the worker woke or opened", s.opens[opens0:], s.screen_on - on0, wakes)
-    print("worker vibrated %d times while closed; delays asked %s" % (len(got), delays[:3]), flush=True)
-    m1 = len(s.motor)
-    open_app(); run(1500); ui["menu"] = False                                        # reopen: no re-announcement of what the worker announced
-    assert len(s.motor) == m1, ("reopen re-announced", s.motor[m1:])
-    snap("mapapp-worker-reopened.png")
-    for _ in range(60):                                                              # the app goes on from the worker's estimate: the next step (25 % of lap 2)
-        run(250)
-        if len(s.motor) > m1: break
-    assert len(s.motor) == m1 + 1, ("the app's next alert", s.motor[m1:])
-    pump(4000); assert len(s.motor) == m1 + 1, "the worker alerted while the app runs"   # the app's tick is fresh: the worker stays quiet (run() moved it on)
-    # The recovered lap survives pause/close, but Stop must clear it even with a resident worker.
-    run(500); close_app(); assert step_state()["lap"] == 2, step_state()
-    open_app(); run(1000); ui["menu"] = False
-    touch(209, 358); run(300)  # pause
-    longpress(209, 358); run(300)  # stop via the dock
-    assert bytes(s.virtual["/user/mapstep.bin"])[:4] != b"MST2", "stop kept checkpoint"
-    close_app(); open_app(); run(1000); ui["menu"] = False
-    touch(209, 358); run(700)
-    assert step_state()["lap"] == 1, ("resident restored stopped lap", step_state())
-    for _ in range(150): run(250)  # complete another circuit
-    close_app(); assert step_state()["lap"] == 2, step_state()
-    # A successful slot selection also ends the run, even when both slots have identical route data.
-    empty = bytes(464)
-    entry = struct.pack("<III", zlib.crc32(SAMPLE), len(SAMPLE), zlib.crc32(empty))
-    s.virtual["/user/mapslots.bin"] = b"MSL1" + entry + b"Home".ljust(24, b"\0") + entry + b"Park".ljust(24, b"\0") + bytes(72)
-    s.virtual["/user/map2.bin"] = SAMPLE
-    s.virtual["/user/maprefs.bin"] = s.virtual["/user/maprefs2.bin"] = empty
-    open_app(); run(1000); ui["menu"] = False
-    tap("gear"); longpress(*ZONES["N"]); run(300); pill("Park"); run(1000)
-    assert bytes(s.virtual["/user/mapstep.bin"])[:4] != b"MST2", "map selection kept checkpoint"
-    close_app(); open_app(); run(1000); ui["menu"] = False
-    touch(209, 358); run(700)
-    assert step_state()["lap"] == 1, ("map selection kept lap", step_state())
-    run(500); tap("Exit"); run(300); close_app()                                      # Exit disarms
-    m2 = len(s.motor); pump(60000)
-    assert len(s.motor) == m2, ("vibrated after Exit", s.motor[m2:])
-    open_app(); run(1500); assert len(s.motor) == m2 and len(worker) == 1; close_app()   # a later open reuses the one worker
-    s.virtual.pop("/user/mapcfg.bin", None)
-    for k in ("/user/mapslots.bin", "/user/mapactive.bin", "/user/map2.bin", "/user/maprefs.bin", "/user/maprefs2.bin", "/user/mapmulti.bin", "/user/mapstep.bin"): s.virtual.pop(k, None)
+            if gui: e.call(0x2c28a46c, max_insns=4_000_000_000)
+    if not route_only:
+        s.virtual["/user/appdata/map/map.bin"] = SAMPLE
+        for k in ("/user/appdata/map/mappos.bin", "/user/appdata/map/mapgps.bin", "/user/appdata/map/mapview.bin", "/user/appdata/map/mapstep.bin"): s.virtual.pop(k, None)
+        s.virtual["/user/appdata/map/mapcfg.bin"] = b"MCF1" + struct.pack("<8H", 0, 1200, 0, 75, 1, 25, 1, 3)   # 120 km/h: a 36 s lap; every 25 %, 1 s
+        open_app(); run(1000); ui["menu"] = False
+        assert worker, "the alert worker did not start"
+        touch(209, 358); run(700)                                                        # play
+        m0 = len(s.motor); opens0 = len(s.opens); on0 = s.screen_on
+        close_app()                                                                      # closed without Exit (as the Hub closes it on screen off or another app)
+        pump(40000, gui=True)                                                            # 40 s: 25, 50, 75 % and the lap (two vibrations)
+        got = s.motor[m0:]
+        assert got == [4] * 5, ("worker vibrations while closed", got)
+        assert delays[0] == 1000, ("active worker's first delay", delays[0])
+        assert wakes == [0x502] * 4, ("one screen-on per alert, none for the lap's second vibration", wakes)   # the Map in hub slot a01:
+        assert s.opens[opens0:] == [(2, 0x10, 0x101, 0xf)] * 4 and s.screen_on == on0, ("each alert opens the Map slot", s.opens[opens0:], s.screen_on - on0)
+        print("worker vibrated %d times while closed; delays asked %s" % (len(got), delays[:3]), flush=True)
+        m1 = len(s.motor)
+        open_app(); run(1500); ui["menu"] = False                                        # reopen: no re-announcement of what the worker announced
+        assert len(s.motor) == m1, ("reopen re-announced", s.motor[m1:])
+        snap("mapapp-worker-reopened.png")
+        for _ in range(60):                                                              # the app goes on from the worker's estimate: the next step (25 % of lap 2)
+            run(250)
+            if len(s.motor) > m1: break
+        assert len(s.motor) == m1 + 1, ("the app's next alert", s.motor[m1:])
+        pump(4000); assert len(s.motor) == m1 + 1, "the worker alerted while the app runs"   # the app's tick is fresh: the worker stays quiet (run() moved it on)
+        w0, opens0 = len(wakes), len(s.opens)                                            # the Map open with the screen off: the worker alerts, the screen turns on,
+        for _ in range(30):                                                              # the Map's own tick runs again: nothing is opened
+            pump(1000)
+            if len(s.motor) > m1 + 1: break
+        assert len(s.motor) == m1 + 2 and len(wakes) == w0 + 1, ("the worker's alert behind the open Map", s.motor[m1:], wakes[w0:])
+        run(1500); assert len(s.opens) == opens0, ("opened the Map over itself", s.opens[opens0:])
+        # The recovered lap survives pause/close, but Stop must clear it even with a resident worker.
+        run(500); close_app(); assert step_state()["lap"] == 2, step_state()
+        open_app(); run(1000); ui["menu"] = False
+        touch(209, 358); run(300)  # pause
+        longpress(209, 358); run(300)  # stop via the dock
+        assert bytes(s.virtual["/user/appdata/map/mapstep.bin"])[:4] != b"MST2", "stop kept checkpoint"
+        close_app(); open_app(); run(1000); ui["menu"] = False
+        touch(209, 358); run(700)
+        assert step_state()["lap"] == 1, ("resident restored stopped lap", step_state())
+        run(37500, step=500)                                                             # complete another circuit (coarse frames: 75 renders, not 750)
+        close_app(); assert step_state()["lap"] == 2, step_state()
+        # A successful slot selection also ends the run, even when both slots have identical route data.
+        empty = bytes(464)
+        entry = struct.pack("<III", zlib.crc32(SAMPLE), len(SAMPLE), zlib.crc32(empty))
+        s.virtual["/user/appdata/map/mapslots.bin"] = b"MSL1" + entry + b"Home".ljust(24, b"\0") + entry + b"Park".ljust(24, b"\0") + bytes(72)
+        s.virtual["/user/appdata/map/map2.bin"] = SAMPLE
+        s.virtual["/user/appdata/map/maprefs.bin"] = s.virtual["/user/appdata/map/maprefs2.bin"] = empty
+        open_app(); run(1000); ui["menu"] = False
+        tap("gear"); longpress(*ZONES["N"]); run(300); pill("Park"); run(1000)
+        assert bytes(s.virtual["/user/appdata/map/mapstep.bin"])[:4] != b"MST2", "map selection kept checkpoint"
+        close_app(); open_app(); run(1000); ui["menu"] = False
+        touch(209, 358); run(700)
+        assert step_state()["lap"] == 1, ("map selection kept lap", step_state())
+        run(500); tap("Exit"); run(300); close_app()                                      # Exit disarms
+        m2 = len(s.motor); p0 = sem["parks"]; d0 = len(delays); pump(60000)
+        assert len(s.motor) == m2, ("vibrated after Exit", s.motor[m2:])
+        assert sem["parks"] - p0 == 60 and len(delays) == d0, ("the disarmed worker parks instead of sleeping", sem["parks"] - p0, delays[d0:d0 + 3])
+        g0 = sem["gives"]
+        open_app(); run(1500); assert len(s.motor) == m2 and len(worker) == 1; close_app()   # a later open reuses the one worker
+        assert sem["gives"] - g0 == 1, ("reopening re-arms the run whose estimate still plays: one give wakes the worker", sem["gives"] - g0)   # Exit disarms but does not pause the estimate
+    s.virtual.pop("/user/appdata/map/mapcfg.bin", None)
+    for k in ("/user/appdata/map/mapslots.bin", "/user/appdata/map/mapactive.bin", "/user/appdata/map/map2.bin", "/user/appdata/map/maprefs.bin", "/user/appdata/map/maprefs2.bin", "/user/appdata/map/mapmulti.bin", "/user/appdata/map/mapstep.bin", "/user/appdata/map/mapview.bin"): s.virtual.pop(k, None)   # no saved view: it would keep the route off screen
     # Restore a confirmed calculated route, ignoring phone progress from the saved map.
     crc = zlib.crc32(SAMPLE)
-    s.virtual["/user/maproute.bin"] = struct.pack("<4sIIBBHI", b"RTE1", 9, crc, 1, 0, 5, 800) + struct.pack("<10h", 0,0,100,0,200,0,300,0,400,0)
-    s.virtual["/user/maproutest.bin"] = b"RRS1" + bytes((9, 10, 0, 0))
-    s.virtual["/user/mapcfg.bin"] = b"MCF1" + struct.pack("<8H", 0, 45, 0, 75, 1, 25, 3, 1)
+    s.virtual["/user/appdata/map/maproute.bin"] = struct.pack("<4sIIBBHI", b"RTE1", 9, crc, 1, 0, 5, 800) + struct.pack("<10h", 0,0,100,0,200,0,300,0,400,0)
+    s.virtual["/user/appdata/map/maproutest.bin"] = b"RRS1" + bytes((9, 10, 0, 0))
+    s.virtual["/user/appdata/map/mapcfg.bin"] = b"MCF1" + struct.pack("<8H", 0, 45, 0, 75, 1, 25, 3, 1)
     def overlay_fix(seq, x):
-        s.virtual["/user/mappos.bin"] = b"POS3" + struct.pack("<IiiHHII", seq, x*16, 0, 0xffff, 5, 0xffffffff, crc)
+        s.virtual["/user/appdata/map/mappos.bin"] = b"POS3" + struct.pack("<IiiHHII", seq, x*16, 0, 0xffff, 5, 0xffffffff, crc)
     overlay_fix(100, 0); open_app(); run(1000); ui["menu"] = False
-    assert struct.pack("<H", 0xf81f) in mapfb(), "restored route not drawn"
+    assert struct.pack("<H", 0xf81f) in fullfb(), "restored route not drawn"
     overlay_fix(101, 0); run(1000); m0 = len(s.motor)
     overlay_fix(102, 100); run(1000)
     assert len(s.motor) == m0+1, "calculated route foreground alert missing"
@@ -732,20 +849,21 @@ def check_worker():
     overlay_fix(103, 200); pump(4000)
     assert len(s.motor) == m0+2, "calculated route background alert missing"
     open_app(); run(1000); ui["menu"] = False
-    assert struct.pack("<H", 0xf81f) in mapfb() and len(s.motor)==m0+2, "route lost or crossing repeated on reopen"
+    assert struct.pack("<H", 0xf81f) in fullfb(), "route lost on reopen"
+    assert len(s.motor)==m0+2, ("crossing repeated on reopen", s.motor[m0:])
     overlay_fix(104, 300); run(1000)
     assert len(s.motor)==m0+3, "next crossing missing after reopen"
     tap("gear"); longpress(*ZONES["N"]); pill("Current map"); run(1000)
-    assert bytes(s.virtual["/user/maproute.bin"]) == b"RTE0", "reload did not clear saved route"
-    assert struct.pack("<H", 0xf81f) not in mapfb(), "reload retained calculated route"
+    assert bytes(s.virtual["/user/appdata/map/maproute.bin"]) == b"RTE0", "reload did not clear saved route"
+    assert struct.pack("<H", 0xf81f) not in fullfb(), "reload retained calculated route"
     close_app(); open_app(); run(1000)
-    assert struct.pack("<H", 0xf81f) not in mapfb(), "cleared route returned on reopen"
+    assert struct.pack("<H", 0xf81f) not in fullfb(), "cleared route returned on reopen"
     close_app()
-    for k in ("/user/maproute.bin", "/user/maproutest.bin", "/user/mappos.bin", "/user/mapcfg.bin"): s.virtual.pop(k, None)
+    for k in ("/user/appdata/map/maproute.bin", "/user/appdata/map/maproutest.bin", "/user/appdata/map/mappos.bin", "/user/appdata/map/mapcfg.bin"): s.virtual.pop(k, None)
     print("Map alert worker passed", flush=True)
 
-if args.worker_only:
-    check_worker()
+if args.worker_only or args.route_only:
+    check_worker(args.route_only)
     sys.exit(0)
 if args.runui_only:
     check_run_ui()
@@ -765,6 +883,10 @@ if args.speed_only:
 if args.pace_only:
     check_pace_row()
     sys.exit(0)
+if args.player_only:
+    check_player_budget(); sys.exit(0)
+if args.slots_only:
+    check_slots(); sys.exit(0)
 # ---- open with the sample map: the first picture fits the route, north up ----
 open_app()
 st = state(); print(logtext(), flush=True)
@@ -787,6 +909,18 @@ assert "1.2km" in vtext(), vtext()          # the route length inside the ring
 if args.preview_only:
     close_app()
     print("Map preview checks passed", flush=True)
+    sys.exit(0)
+if not args.full:
+    # ---- the quick set: the preview above, then the no-map chooser, the first GPS fix and the named slots ----
+    close_app(); print("quick: preview passed at %.0f s" % (time.time() - T_START), flush=True)
+    check_bad_file("missing", None); snap("mapapp-6-missing.png"); close_app()
+    s.virtual.pop("/user/appdata/map/mapactive.bin", None); s.virtual.pop("/user/appdata/map/mapmulti.bin", None)   # as before the full run's live position: no slot choice left
+    print("quick: missing map passed at %.0f s" % (time.time() - T_START), flush=True)
+    open_first_fix(); close_app(); s.virtual.pop("/user/appdata/map/mappos.bin", None)
+    print("quick: first GPS fix passed at %.0f s" % (time.time() - T_START), flush=True)
+    check_slots(); check_player_budget()
+    print("Map quick capture passed in %.0f s (host time, build included). For rendering, map format, map_app.c drawing, "
+          "route or worker changes run --full (and --worker-only / --route-only)." % (time.time() - T_START), flush=True)
     sys.exit(0)
 # ---- buttons: each changes the view once; nothing is redrawn while idle ----
 tap("Z+"); st = state(); assert (st["zoom"], st["made"]) == (91, 1), st     # the state is saved at the tap, before the redraw
@@ -849,16 +983,16 @@ assert s.screen_off_calls == [1, 0], s.screen_off_calls
 print("app blocks live before close %d, after %d" % (live, app_live["n"]), flush=True)
 
 # ---- the view was saved: reopening shows the same zoom, rotation and centre ----
-assert len(s.virtual.get("/user/mapview.bin", b"")) == 20, "no saved view"
+assert len(s.virtual.get("/user/appdata/map/mapview.bin", b"")) == 20, "no saved view"
 open_app(); run(500); after = state()
 assert all(after[k] == before[k] for k in ("zoom", "angle", "x", "y")), (before, after)
 snap("mapapp-5b-restored.png"); close_app()
 
 # ---- An area without a route loads, fits its actual geometry and stays usable. ----
-s.virtual["/user/map.bin"] = mapbin.encode(roads, [], 0, 523000000, 134000000, magic=b"MAP2", water=water)
-s.virtual.pop("/user/mapview.bin", None)
-s.virtual.pop("/user/mappos.bin", None)
-s.virtual.pop("/user/mapgps.bin", None)
+s.virtual["/user/appdata/map/map.bin"] = mapbin.encode(roads, [], 0, 523000000, 134000000, magic=b"MAP2", water=water)
+s.virtual.pop("/user/appdata/map/mapview.bin", None)
+s.virtual.pop("/user/appdata/map/mappos.bin", None)
+s.virtual.pop("/user/appdata/map/mapgps.bin", None)
 open_app(); run(1000); ui["menu"] = False
 assert "ok roads 22 route 0 len 0 m" in logtext(), logtext()
 assert (state()["x"], state()["y"]) == (0, 0), state()  # geometry box is -600..600, -480..480
@@ -869,7 +1003,7 @@ assert struct.pack("<H", 0x4dff) in area_frame, "area waterway was not rendered"
 assert struct.pack("<H", 0xfd20) not in area_frame, "area unexpectedly rendered a route"
 tap("Z+"); run(300); tap("Fit"); run(600)
 assert (state()["x"], state()["y"]) == (0, 0), state()
-close_app(); s.virtual.pop("/user/mapview.bin", None)
+close_app(); s.virtual.pop("/user/appdata/map/mapview.bin", None)
 
 # ---- reopen with bad files: a message, the buttons do nothing, nothing crashes ----
 CASES = [("missing", None, "No map: send one from the phone"),
@@ -883,20 +1017,14 @@ CASES = [("missing", None, "No map: send one from the phone"),
          ("empty", b"", "Map file truncated: send it again"),
          ("too big", FIX["too_big.bin"], "Map file too large")]
 for k, (name, data, message) in enumerate(CASES):
-    if data is None: s.virtual.pop("/user/map.bin", None)
-    else: s.virtual["/user/map.bin"] = data
-    open_app(); run(1000)
-    texts = vtext()
-    assert "No valid map\nHold compass to select" in texts, (name, texts)
-    assert bytes(s.virtual["/user/mapactive.bin"]) == b"MAS1" + struct.pack("<II", 0xffffffff, 0)
-    s.opens.clear(); tap("Exit"); assert s.opens and s.opens[-1][0] == 3, (name, s.opens)
+    check_bad_file(name, data)
     if k in (0, 4): snap("mapapp-6-%s.png" % name.replace(" ", "-"))
     print("%-14s -> chooser remains available" % name, flush=True)
     close_app()
 # ---- the largest file the builder may send: loads and draws ----
-s.virtual["/user/map.bin"] = FIX["full.bin"]
-s.virtual["/user/maprefs.bin"] = bytes(464)
-s.virtual["/user/mapslots.bin"] = b"MSL1" + struct.pack("<III", zlib.crc32(FIX["full.bin"]), len(FIX["full.bin"]), zlib.crc32(bytes(464))) + b"Large map".ljust(24, b"\0") + bytes(108)
+s.virtual["/user/appdata/map/map.bin"] = FIX["full.bin"]
+s.virtual["/user/appdata/map/maprefs.bin"] = bytes(464)
+s.virtual["/user/appdata/map/mapslots.bin"] = b"MSL1" + struct.pack("<III", zlib.crc32(FIX["full.bin"]), len(FIX["full.bin"]), zlib.crc32(bytes(464))) + b"Large map".ljust(24, b"\0") + bytes(108)
 open_app(); run(500)
 assert "ok roads" in logtext() and "%d B" % len(FIX["full.bin"]) in logtext(), logtext()
 tap("Z-"); tap("Z-"); run(300); tap("L"); run(300)
@@ -905,37 +1033,21 @@ close_app()
 # A switch between two full-size slots never holds both maps: two would exceed the band's ~1.1 MiB heap ceiling,
 # which resets the band instead of returning NULL (docs/band-hardware.md, "Heap ceiling").
 big = FIX["full.bin"]; bigentry = struct.pack("<III", zlib.crc32(big), len(big), zlib.crc32(bytes(464)))
-s.virtual["/user/map2.bin"] = big; s.virtual["/user/maprefs2.bin"] = bytes(464)
-s.virtual["/user/mapslots.bin"] = b"MSL1" + bigentry + b"Large A".ljust(24, b"\0") + bigentry + b"Large B".ljust(24, b"\0") + bytes(72)
+s.virtual["/user/appdata/map/map2.bin"] = big; s.virtual["/user/appdata/map/maprefs2.bin"] = bytes(464)
+s.virtual["/user/appdata/map/mapslots.bin"] = b"MSL1" + bigentry + b"Large A".ljust(24, b"\0") + bigentry + b"Large B".ljust(24, b"\0") + bytes(72)
 open_app(); run(1000); ui["menu"] = False
 tap("gear"); s.point=ZONES["N"]; e.call(A["event_send"],picture(),1,0, max_insns=400_000_000); e.call(A["event_send"],picture(),5,0, max_insns=400_000_000); e.call(A["event_send"],picture(),8,0, max_insns=400_000_000)
 assert "Large B" in vtext(), vtext()
 before = app_live["bytes"]; app_live["peak"] = before
 pill("Large B"); run(1000)
-assert bytes(s.virtual["/user/mapactive.bin"]) == b"MAS1" + struct.pack("<II", 1, zlib.crc32(big))
+assert bytes(s.virtual["/user/appdata/map/mapactive.bin"]) == b"MAS1" + struct.pack("<II", 1, zlib.crc32(big))
 print("slot switch: live %d KiB before, peak %d KiB during" % (before >> 10, app_live["peak"] >> 10), flush=True)
 assert app_live["peak"] - before < len(big) // 4, ("a slot switch held two maps", before, app_live["peak"])
 close_app()
-s.virtual.pop("/user/map2.bin", None); s.virtual.pop("/user/maprefs2.bin", None)
-s.virtual.pop("/user/mapslots.bin", None); s.virtual.pop("/user/maprefs.bin", None); s.virtual.pop("/user/mapmulti.bin", None); s.virtual.pop("/user/mapactive.bin", None)
-# ---- live position (mappos.h): /user/mappos.bin read once a second; the first read is only a baseline; short reads are ignored ----
-def fbfull():            # a whole new frame (the harness keeps stale pixels of areas LVGL did not redraw)
-    s.show(app); e.call(0x2c2782a8, app); s.tick += 30; e.call(0x2c28a46c, max_insns=4_000_000_000); return mapfb()
-def pos_rec(seq, x, y, pct, rem):
-    return b"POS2" + struct.pack("<IiiHHI", seq, x * 16, y * 16, pct, 0, rem)      # x, y given in metres, sent in sixteenths
-if args.slots_only:
-    check_slots(); sys.exit(0)
-s.virtual["/user/map.bin"] = SAMPLE; open_app(); run(1000)
-ring = children(e, app)[1]; DOTC = struct.pack("<H", 0x039f)
-assert DOTC not in fbfull(), "dot visible before any fix"
-s.virtual["/user/mappos.bin"] = pos_rec(5, 100, 100, 30, 800)       # left by an earlier session: baseline only
-run(1200); assert DOTC not in fbfull(), "a file left from an earlier session was shown"
-s.virtual["/user/mappos.bin"] = b""; run(1200); assert DOTC not in fbfull(), "an empty read was taken for a fix"
-s.virtual["/user/mappos.bin"] = pos_rec(5, 100, 100, 30, 800)[:23]; run(1200); assert DOTC not in fbfull(), "a short read was taken for a fix"
-s.virtual["/user/mappos.bin"] = pos_rec(6, 100, 100, 42, 3100); run(1200)
-assert not any("km left" in t for t in vtext()), "the debug progress line is back"
-assert DOTC in fbfull(), ("no dot", logtext())
-assert "42%" not in " ".join(vtext()), vtext()
+s.virtual.pop("/user/appdata/map/map2.bin", None); s.virtual.pop("/user/appdata/map/maprefs2.bin", None)
+s.virtual.pop("/user/appdata/map/mapslots.bin", None); s.virtual.pop("/user/appdata/map/maprefs.bin", None); s.virtual.pop("/user/appdata/map/mapmulti.bin", None); s.virtual.pop("/user/appdata/map/mapactive.bin", None)
+# ---- live position (mappos.h): /user/appdata/map/mappos.bin read once a second; the first read is only a baseline; short reads are ignored ----
+open_first_fix()
 def ringtap():
     s.point = (128, 50); e.call(A["event_send"], picture(), 1, 0); e.call(A["event_send"], picture(), 8, 0); run(300)
 ringtap(); assert any(t.endswith("km") or t.endswith(" m") for t in vtext()) and "42%" not in vtext(), ("distance done", vtext())
@@ -951,7 +1063,7 @@ def dotpos(fb):
     assert n, "no dot"
     return xs / n, ys / n
 d0 = dotpos(fbfull())
-s.virtual["/user/mappos.bin"] = pos_rec(7, 300, 220, 43, 3000); run(500); d1 = dotpos(fbfull()); run(1500); d2 = dotpos(fbfull())
+s.virtual["/user/appdata/map/mappos.bin"] = pos_rec(7, 300, 220, 43, 3000); run(500); d1 = dotpos(fbfull()); run(1500); d2 = dotpos(fbfull())
 assert d0[0] < d1[0] < d2[0] and d1[1] < d0[1] and d2[1] < d1[1], ("the dot did not glide between fixes", d0, d1, d2)      # right and up: partway at 0.5 s, there at 2 s       # same ring text only in tenths of km: the map is not redrawn
 ringtap(); ringtap(); assert "43%" in vtext(), vtext(); ringtap()
 # ---- follow: the locate button turns it on, the map then keeps the dot in the middle; a drag ends it ----
@@ -962,21 +1074,21 @@ tap("Fit"); run(600)  # follow
 assert struct.pack("<H", 0x039f) in mapfb(), "follow button should turn blue"
 touch(150, 300); ui["menu"] = False; run(300)
 dc = dotpos(fbfull()); assert abs(dc[0] - 128) <= 2 and abs(dc[1] - 201) <= 2, ("the dot is not centred after follow", dc)
-s.virtual["/user/mappos.bin"] = pos_rec(8, 160, 130, 0xFFFF, 0xFFFFFFFF); run(2500)
+s.virtual["/user/appdata/map/mappos.bin"] = pos_rec(8, 160, 130, 0xFFFF, 0xFFFFFFFF); run(2500)
 dc = dotpos(fbfull()); assert abs(dc[0] - 128) <= 2 and abs(dc[1] - 201) <= 2, ("the map did not follow the moved dot", dc)
 snap("mapapp-1d-follow.png")
 tap("Fit"); run(600); assert state()["zoom"] < 256, "fourth tap must return to fit map"
 touch(150, 300); ui["menu"] = False; run(300)
 s.point = (100, 140); e.call(A["event_send"], picture(), 1, 0); s.point = (140, 150); e.call(A["event_send"], picture(), 2, 0); s.point = (160, 150); e.call(A["event_send"], picture(), 2, 0); e.call(A["event_send"], picture(), 8, 0)
-s.virtual["/user/mappos.bin"] = pos_rec(9, 160, 130, 0xFFFF, 0xFFFFFFFF); run(1500)
+s.virtual["/user/appdata/map/mappos.bin"] = pos_rec(9, 160, 130, 0xFFFF, 0xFFFFFFFF); run(1500)
 dc = dotpos(fbfull()); assert abs(dc[0] - 128) > 10 or abs(dc[1] - 201) > 10, ("a drag did not end follow", dc)
 assert DOTC in fbfull() and "43%" not in vtext(), "ring text should be the total when the phone sends none"
-s.virtual["/user/mappos.bin"] = b""; run(21000)
+s.virtual["/user/appdata/map/mappos.bin"] = b""; run(21000)
 assert DOTC not in fbfull(), "the dot should hide after 20 s without a new fix"
-del s.virtual["/user/mappos.bin"]; run(1200)
+del s.virtual["/user/appdata/map/mappos.bin"]; run(1200)
 close_app()
 # ---- turns are animated: eased, and the longer the turn the longer it takes; the heading stays when the route is fitted ----
-s.virtual["/user/map.bin"] = SAMPLE; s.virtual.pop("/user/mapview.bin", None); open_app(); run(1000); ui["menu"] = False     # north up: following above saved a route-up view
+s.virtual["/user/appdata/map/map.bin"] = SAMPLE; s.virtual.pop("/user/appdata/map/mapview.bin", None); open_app(); run(1000); ui["menu"] = False     # north up: following above saved a route-up view
 tap("gear"); run(300); f0 = fbfull()
 m0 = state()["made"]; tap("L"); assert state()["angle"] == 15, state()           # the saved view is the goal
 run(600); m1 = state()["made"]; assert 2 <= m1 - m0 <= 5, ("a 15 degree turn is a few frames (235 ms)", m1 - m0)
@@ -1006,14 +1118,14 @@ assert s.sent[-1] == (42, "GPS ON"), s.sent
 assert "Requested GPS..." in vtext() and "Sent to the phone" not in vtext(), vtext()
 assert "Enable GPS?" not in vtext(), vtext()
 snap("mapapp-5b-gps-requested.png")
-s.virtual["/user/mapgps.bin"] = gps_rec(1, 1, 0); run(1000)
+s.virtual["/user/appdata/map/mapgps.bin"] = gps_rec(1, 1, 0); run(1000)
 assert "Acquiring GPS..." in vtext() and "Requested GPS..." not in vtext(), vtext()
 snap("mapapp-5c-gps-acquiring.png")
-s.virtual.pop("/user/mapgps.bin", None)
+s.virtual.pop("/user/appdata/map/mapgps.bin", None)
 close_app()
-# ---- screen timeout from /user/mapcfg.bin: held while touched, released after the timeout, a touch holds it again, 0 = always on, junk = unchanged ----
+# ---- screen timeout from /user/appdata/map/mapcfg.bin: held while touched, released after the timeout, a touch holds it again, 0 = always on, junk = unchanged ----
 def cfg(sec, magic=b"MCF1"): return magic + struct.pack("<HH", sec, 0)
-s.virtual["/user/map.bin"] = SAMPLE; s.virtual["/user/mapcfg.bin"] = cfg(5); s.screen_off_calls.clear(); open_app(); run(1500)
+s.virtual["/user/appdata/map/map.bin"] = SAMPLE; s.virtual["/user/appdata/map/mapcfg.bin"] = cfg(5); s.screen_off_calls.clear(); open_app(); run(1500)
 assert s.screen_off_calls == [1], s.screen_off_calls
 on0 = s.screen_on; run(2500); assert s.screen_on > on0 and s.screen_off_calls == [1], "held within the timeout"
 run(5000); assert s.screen_off_calls == [1, 0], ("released after the timeout", s.screen_off_calls)
@@ -1021,27 +1133,27 @@ on1 = s.screen_on; run(1500); assert s.screen_on == on1, "keep_screen_on must st
 run(2000); touch(150, 150); run(300)
 assert s.screen_off_calls == [1, 0, 1], ("a touch holds the screen again", s.screen_off_calls)
 run(7000); assert s.screen_off_calls == [1, 0, 1, 0], s.screen_off_calls
-s.virtual["/user/mapcfg.bin"] = cfg(3601); run(4000); assert s.screen_off_calls == [1, 0, 1, 0], "an out of range file must be ignored"
-s.virtual["/user/mapcfg.bin"] = cfg(7, b"XXXX"); run(4000); assert s.screen_off_calls == [1, 0, 1, 0], "a foreign file must be ignored"
-s.virtual["/user/mapcfg.bin"] = cfg(0); run(4000); assert s.screen_off_calls == [1, 0, 1, 0, 1], ("0 = always on", s.screen_off_calls)
+s.virtual["/user/appdata/map/mapcfg.bin"] = cfg(3601); run(4000); assert s.screen_off_calls == [1, 0, 1, 0], "an out of range file must be ignored"
+s.virtual["/user/appdata/map/mapcfg.bin"] = cfg(7, b"XXXX"); run(4000); assert s.screen_off_calls == [1, 0, 1, 0], "a foreign file must be ignored"
+s.virtual["/user/appdata/map/mapcfg.bin"] = cfg(0); run(4000); assert s.screen_off_calls == [1, 0, 1, 0, 1], ("0 = always on", s.screen_off_calls)
 close_app(); assert s.screen_off_calls[-1] == 0, s.screen_off_calls
-del s.virtual["/user/mapcfg.bin"]
+del s.virtual["/user/appdata/map/mapcfg.bin"]
 # ---- approximate fix: changing only accuracy redraws a true-scale blue halo;
 # missing progress clears the former percentage. Status failures also override an old dot. ----
-s.virtual["/user/map.bin"] = SAMPLE
-s.virtual.pop("/user/mapview.bin", None)
+s.virtual["/user/appdata/map/map.bin"] = SAMPLE
+s.virtual.pop("/user/appdata/map/mapview.bin", None)
 open_app(); run(1000)
-s.virtual["/user/mappos.bin"] = pos_rec(100, 160, 130, 43, 3000); run(500)
-s.virtual["/user/mappos.bin"] = pos_rec(101, 160, 130, 43, 3000); run(1500)
+s.virtual["/user/appdata/map/mappos.bin"] = pos_rec(100, 160, 130, 43, 3000); run(500)
+s.virtual["/user/appdata/map/mappos.bin"] = pos_rec(101, 160, 130, 43, 3000); run(1500)
 plain = fbfull()
-s.virtual["/user/mappos.bin"] = b"POS2" + struct.pack("<IiiHHI", 102, 160 * 16, 130 * 16, 43, 500, 3000)
+s.virtual["/user/appdata/map/mappos.bin"] = b"POS2" + struct.pack("<IiiHHI", 102, 160 * 16, 130 * 16, 43, 500, 3000)
 run(1500); halo = fbfull()
 assert sum(plain[i:i + 2] != halo[i:i + 2] for i in range(0, len(plain), 2)) > 1000, "accuracy-only update failed to draw halo"
-s.virtual["/user/mappos.bin"] = b"POS2" + struct.pack("<IiiHHI", 103, 160 * 16, 130 * 16, 0xffff, 500, 0xffffffff)
+s.virtual["/user/appdata/map/mappos.bin"] = b"POS2" + struct.pack("<IiiHHI", 103, 160 * 16, 130 * 16, 0xffff, 500, 0xffffffff)
 run(1000)
 assert "43%" not in vtext(), "approximate fix retained old precise route progress"
 snap("mapapp-6-approximate.png")
-s.virtual["/user/mapgps.bin"] = gps_rec(500, 2, 1); run(1000)
+s.virtual["/user/appdata/map/mapgps.bin"] = gps_rec(500, 2, 1); run(1000)
 assert "GPS unavailable" in vtext(), ("failure hidden by old dot", vtext())
 assert "Location permission\ndenied" in vtext(), vtext()
 snap("mapapp-7-permission-failure.png")
@@ -1050,24 +1162,24 @@ assert card_frame[(108 * W + 128) * 2:(108 * W + 128) * 2 + 2] == struct.pack("<
 run(31000); assert "GPS unavailable" in vtext(), "one-off failure vanished"
 touch(128, 160); run(1000)
 assert "GPS unavailable" not in vtext(), "tapping the status card did not dismiss it"
-s.virtual["/user/mapgps.bin"] = gps_rec(501, 2, 1); run(1000)
+s.virtual["/user/appdata/map/mapgps.bin"] = gps_rec(501, 2, 1); run(1000)
 assert "GPS unavailable" not in vtext(), "an identical heartbeat revived a dismissed status"
-s.virtual["/user/mapgps.bin"] = gps_rec(502, 2, 6); run(1000)
+s.virtual["/user/appdata/map/mapgps.bin"] = gps_rec(502, 2, 6); run(1000)
 assert "Open phone app\nto start GPS" in vtext(), vtext()
 snap("mapapp-8-start-required.png")
 touch(200, 300); run(1000)
 assert "GPS unavailable" not in vtext(), "tapping the map did not dismiss the status"
-s.virtual["/user/mapgps.bin"] = gps_rec(503, 2, 1); run(1000)
+s.virtual["/user/appdata/map/mapgps.bin"] = gps_rec(503, 2, 1); run(1000)
 assert "GPS unavailable" in vtext(), "a new failure did not restore the status"
-s.virtual["/user/mappos.bin"] = pos_rec(104, 160, 130, 0xffff, 0xffffffff); run(1000)
+s.virtual["/user/appdata/map/mappos.bin"] = pos_rec(104, 160, 130, 0xffff, 0xffffffff); run(1000)
 assert "GPS unavailable" not in vtext(), "new fix failed to clear old failure"
 close_app(); open_app(); run(1000)
 assert "GPS unavailable" not in vtext(), "new MAP session showed old failure"
 close_app()
 # ---- Offline route tracking: row, correction, play/pause, stop and GPS takeover. ----
-s.virtual["/user/map.bin"] = SAMPLE
-s.virtual.pop("/user/mappos.bin", None); s.virtual.pop("/user/mapgps.bin", None); s.virtual.pop("/user/mapview.bin", None)
-s.virtual["/user/mapcfg.bin"] = b"MCF1" + struct.pack("<HH", 0, 120)  # 12 km/h
+s.virtual["/user/appdata/map/map.bin"] = SAMPLE
+s.virtual.pop("/user/appdata/map/mappos.bin", None); s.virtual.pop("/user/appdata/map/mapgps.bin", None); s.virtual.pop("/user/appdata/map/mapview.bin", None)
+s.virtual["/user/appdata/map/mapcfg.bin"] = b"MCF1" + struct.pack("<HH", 0, 120)  # 12 km/h
 open_app(); run(1000); ui["menu"] = False
 tap("gear"); touch(128, 82); run(300)
 for _ in range(3): touch(221, 358)    # advance 1.5% with no GPS
@@ -1091,17 +1203,17 @@ tap("Fit"); run(500); longpress(*ZONES["Fit"])
 assert "Enable GPS?" in vtext(), "center must offer GPS again after stopping estimate"
 pill("No"); run(500)
 touch(150, 300); ui["menu"] = False; run(300)  # expose the progress label after dismissing the GPS popup
-s.virtual["/user/mappos.bin"] = pos_rec(200, 160, 130, 43, 700); run(500)
-s.virtual["/user/mappos.bin"] = pos_rec(201, 160, 130, 43, 700); run(1500)
+s.virtual["/user/appdata/map/mappos.bin"] = pos_rec(200, 160, 130, 43, 700); run(500)
+s.virtual["/user/appdata/map/mappos.bin"] = pos_rec(201, 160, 130, 43, 700); run(1500)
 assert "43%" in vtext() and DOTC in fbfull(), "a new GPS fix must replace the offline estimate"
-close_app(); s.virtual.pop("/user/mapcfg.bin", None); s.virtual.pop("/user/mappos.bin", None)
+close_app(); s.virtual.pop("/user/appdata/map/mapcfg.bin", None); s.virtual.pop("/user/appdata/map/mappos.bin", None)
 check_high_speed()
 check_persist()
 # ---- Synthetic step counter: play, close, reopen, pause and GPS takeover. ----
 e.uc.mem_map(0x3ce00000, 0x100000); e._pages.add(0x3ce00000)
 e.w32(0x200f7bc0, 0x3ce7d1ec); e.w32(0x3ce7d1f0, 1000)
-s.virtual["/user/mapcfg.bin"] = b"MCF1" + struct.pack("<HHHH", 0, 45, 1, 75)
-s.virtual.pop("/user/mapstep.bin", None)
+s.virtual["/user/appdata/map/mapcfg.bin"] = b"MCF1" + struct.pack("<HHHH", 0, 45, 1, 75)
+s.virtual.pop("/user/appdata/map/mapstep.bin", None)
 open_app(); run(1000); ui["menu"] = False; tap("gear"); touch(128, 82); touch(97, 358); run(300)
 assert (step_state()["playing"], step_state()["valid"], step_state()["last"]) == (1, 1, 1000), step_state()
 e.w32(0x3ce7d1f0, 1010); run(300); close_app()
@@ -1113,10 +1225,10 @@ assert step_state()["playing"] == 0, step_state()
 e.w32(0x3ce7d1f0, 1050); open_app(); run(1000); ui["menu"] = False; tap("gear"); touch(128, 82); touch(97, 358); run(300)
 e.w32(0x3ce7d1f0, 1055); run(300); close_app()
 assert step_state()["dist"] == 420 and step_state()["last"] == 1055, step_state()
-open_app(); run(1000); s.virtual["/user/mappos.bin"] = pos_rec(300, 160, 130, 43, 700); run(500)
-s.virtual["/user/mappos.bin"] = pos_rec(301, 160, 130, 43, 700); run(1000)
-assert s.virtual["/user/mapstep.bin"][:4] != b"MST2", "GPS takeover retained a step checkpoint"
-close_app(); s.virtual.pop("/user/mapcfg.bin", None); s.virtual.pop("/user/mappos.bin", None)
+open_app(); run(1000); s.virtual["/user/appdata/map/mappos.bin"] = pos_rec(300, 160, 130, 43, 700); run(500)
+s.virtual["/user/appdata/map/mappos.bin"] = pos_rec(301, 160, 130, 43, 700); run(1000)
+assert s.virtual["/user/appdata/map/mapstep.bin"][:4] != b"MST2", "GPS takeover retained a step checkpoint"
+close_app(); s.virtual.pop("/user/appdata/map/mapcfg.bin", None); s.virtual.pop("/user/appdata/map/mappos.bin", None)
 # ---- Reference pins: file labels reach the real LVGL objects, and the pin
 # geometry is independent of zoom. Two vertically separated pins avoid label
 # collisions and stay clear of the map's controls. ----
@@ -1128,9 +1240,9 @@ def red_near(fb, cx, cy):
     red = struct.pack("<H", 0xf800)
     return sum(fb[(y * W + x) * 2:(y * W + x) * 2 + 2] == red
                for y in range(cy - 30, cy + 8) for x in range(cx - 16, cx + 17))
-s.virtual["/user/map.bin"] = SAMPLE
-s.virtual["/user/maprefs.bin"] = refs_file()
-s.virtual.pop("/user/mapview.bin", None)
+s.virtual["/user/appdata/map/map.bin"] = SAMPLE
+s.virtual["/user/appdata/map/maprefs.bin"] = refs_file()
+s.virtual.pop("/user/appdata/map/mapview.bin", None)
 open_app(); run(1000); ui["menu"] = False
 for _ in range(4): tap("Z+")  # fit 64 -> 91 -> 128 -> 181 -> 256
 run(300); assert state()["zoom"] == 256, state()
@@ -1146,8 +1258,8 @@ assert counts362 == counts256, ("pin size changed with zoom", counts256, counts3
 snap("mapapp-reference-pins.png")
 tap("Z-"); run(300)
 assert "North" not in vtext() and "South" not in vtext(), ("pin names persisted below 362", vtext())
-close_app(); s.virtual.pop("/user/maprefs.bin", None); s.virtual.pop("/user/mapview.bin", None)
-check_slots()
+close_app(); s.virtual.pop("/user/appdata/map/maprefs.bin", None); s.virtual.pop("/user/appdata/map/mapview.bin", None)
+check_slots(); check_player_budget()
 # ---- MAP autoarms only a compatible GPS-pin patch, without touching a stock flag.
 # Inject just the signature while opening MAP (no face update is run), then restore flash.
 ARM_ADDR, ARM_MAGIC = 0x200f6be4, 0xf17a5eed

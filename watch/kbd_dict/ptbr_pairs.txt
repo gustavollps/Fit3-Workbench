@@ -1,0 +1,47 @@
+# Hand-written next-word pairs for the pt-BR reply keyboard dictionary (watch/make_kbd_dict.py).
+# Written for this project; not copied from any corpus. UTF-8, 2009 spelling, lowercase.
+# Line format:  previous: next1 next2 next3 next4   (at most 4 followers, best first)
+# The previous word is matched by its accent-folded form; followers keep their accents.
+
+tudo: bem certo bom joia
+bom: dia demais saber
+boa: noite tarde sorte
+muito: obrigado obrigada bom bem
+muita: coisa saudade
+estou: chegando saindo indo bem
+tô: chegando saindo indo aqui
+já: estou vou chego vi
+vou: ver chegar sair te
+te: amo ligo mando espero
+eu: te vou estou também
+você: está vai pode quer
+vc: está vai pode quer
+obrigado: pela por
+obrigada: pela por
+de: nada novo manhã
+por: favor isso que
+até: amanhã logo mais já
+fim: de
+com: certeza você
+sem: problema problemas
+tudo: bem
+pode: ser deixar
+daqui: a pouco
+em: casa breve
+na: hora casa
+me: liga avisa manda
+a: gente caminho
+que: bom legal pena horas
+não: sei tem posso vou
+sim: claro
+beleza: então
+bem: obrigado obrigada
+estamos: chegando indo
+chego: em já logo
+está: bem tudo aí
+tá: bom bem certo
+ok: obrigado obrigada
+boa: viagem
+feliz: aniversário natal
+parabéns: pelo
+bom: trabalho

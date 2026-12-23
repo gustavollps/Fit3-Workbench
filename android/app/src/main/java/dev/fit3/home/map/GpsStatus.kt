@@ -19,7 +19,7 @@ data class GpsStatus(val seq: Int, val state: State, val reason: Reason) {
         // One process-wide counter prevents a one-off error and a newly started feed sharing a sequence.
         private val sequence = java.util.concurrent.atomic.AtomicInteger(System.currentTimeMillis().toInt())
         fun nextSequence(): Int = sequence.incrementAndGet()
-        const val PATH = "/user/mapgps.bin"
+        const val PATH = "${dev.fit3.home.MapSlots.DIR}/mapgps.bin"
         const val SIZE = 12
         /** The feed waits this long for a first usable fix before reporting "GPS unavailable (timeout)". A cold start outdoors takes 30 to 60 s, assisted starts a few seconds; indoors a fix may never come. It keeps listening after the timeout: a fix still clears the message. */
         const val FIX_TIMEOUT_MS = 90_000L

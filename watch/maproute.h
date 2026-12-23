@@ -6,7 +6,7 @@
    (the identity the phone checks; the same CRC as POS3 and the slot index). Longest text: "GO w -32768 -32768 ffffffff", 27 characters.
 
    Phone to band, two parts. A route is only ever delivered whole and verified:
-   1. the overlay /user/maproute.bin, one fixed path rewritten whole, at most MR_MAX_BYTES (1620) bytes, written (and read back) only for a found route;
+   1. the overlay MR_PATH (MAP_DIR "/maproute.bin"), one fixed path rewritten whole, at most MR_MAX_BYTES (1620) bytes, written (and read back) only for a found route;
       a failure never touches it:
        0  "RTE1"
        4  u32 sequence = the status sequence of the answer that announces it
@@ -26,6 +26,7 @@
 #ifndef FIT3_MAPROUTE_H
 #define FIT3_MAPROUTE_H
 #include "mapfile.h"
+#include "mapdir.h"
 #include "mapoffline.h"
 
 #define MR_HEADER 20u
@@ -33,12 +34,12 @@
 /* Map-file coordinates are i16 units of `sc` metres (MfMap.scale, 1 for MAP1-3) east and north of the map origin; this file's route points and the GO command use
    the same units. Everything that moves between screen metres and map-file units goes through mr_to_units/mr_from_units and takes sc. */
 #define MR_MAX_BYTES (MR_HEADER + 4u * MR_MAX_POINTS)
-#define MR_PATH "/user/maproute.bin"
+#define MR_PATH MAP_DIR "/maproute.bin"
 #define MR_TEXT_MAX 32u                       /* buffer for mr_text, including the terminating zero */
 #define MR_COL 0xf81fu                        /* magenta: the found route, apart from the orange route and the blue position */
 #define MR_FN static __attribute__((unused))
 
-#define MR_STATUS_PATH "/user/maproutest.bin"
+#define MR_STATUS_PATH MAP_DIR "/maproutest.bin"
 #define MR_STATUS_BYTES 8u
 enum { MR_OK = 10, MR_NO_ROUTE = 11, MR_NO_START = 12, MR_TOO_FAR = 13, MR_UNKNOWN_MAP = 14, MR_EXPIRED = 15, MR_NET = 16, MR_REFUSED = 17, MR_BAD_ANSWER = 18,
        MR_WRITE_FAIL = 19, MR_VERIFY_FAIL = 20, MR_BAD_REQUEST = 21, MR_LAST = 21 };

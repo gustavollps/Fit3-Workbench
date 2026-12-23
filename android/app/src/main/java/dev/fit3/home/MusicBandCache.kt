@@ -22,6 +22,28 @@ object MusicBandCache {
     /** Trusted without a new band read: present, not [Snapshot.stale] and the Music section not flagged ([DesyncStore], [desynced]). No time expiry. */
     fun confirmed(s: Snapshot?, desynced: Boolean): Boolean = s != null && !s.stale && !desynced
 
+    /** The library's mark for a song: [LAST_KNOWN] when the listing that holds it is not [confirmed] (shown dimmed). Display only: commands plan from [confirmed] listings. */
+    enum class Mark { NONE, LAST_KNOWN, ON_BAND }
+
+    fun mark(s: Snapshot?, desynced: Boolean, key: MusicDuplicates.Key): Mark = when {
+        s == null || MusicDuplicates.slotOf(s.slots, key) == null -> Mark.NONE
+        confirmed(s, desynced) -> Mark.ON_BAND
+        else -> Mark.LAST_KNOWN
+    }
+
+    /**
+     * The listing to keep after the band was read. While Music's data migration is unsettled ([migrationPending], [BandMigration.showsNotice]) the band's
+     * Music reads only the new folder, so a read with no song does not show that the songs known before are gone: they stay, as [Snapshot.stale].
+     */
+    fun adopt(prev: Snapshot?, fresh: List<MusicBand.Slot>, now: Long, migrationPending: Boolean): Snapshot {
+        fun songs(l: List<MusicBand.Slot>) = l.any { it.state == MusicBand.State.TRACK }
+        return if (migrationPending && prev != null && songs(prev.slots) && !songs(fresh)) prev.copy(stale = true) else Snapshot(fresh, now)
+    }
+
+    /** The Music screen was shown: ask for the automatic check ([DesyncStore]) of a stale listing nothing has flagged yet. Not while a migration is
+     * unsettled: the read could not find the old songs. */
+    fun checkOnShown(s: Snapshot?, desynced: Boolean, migrationPending: Boolean): Boolean = s != null && s.stale && !desynced && !migrationPending
+
     /** "On the band" opened: read the band's scan quietly only when the list is not [confirmed], and at most once until a read replaces the list
      * ([triedSinceRead]), so a band that does not answer is not polled on every page switch. */
     fun refreshOnOpen(s: Snapshot?, desynced: Boolean, triedSinceRead: Boolean): Boolean = !confirmed(s, desynced) && !triedSinceRead

@@ -4,7 +4,7 @@ Every harness used to carry ~100 identical lines (package build, font extraction
 
   parse/prepare   make_parser(), prepare(): pin and stock-hash checks, build of our apps and of the flash package, main image, fonts
   Harness         the emulator wrapper (a toolkit `Screen`): virtual file layer with correct handle semantics (read AND write handles are dropped on close), hooks that every
-                  harness needs (fopen/fread/fwrite/fclose, mkdir, wm_open log, motor log), the premapped top page, the unmapped-access audit, font boot.
+                  harness needs (fopen/fread/fwrite/fclose, a folder model for fs_opendir/fs_closedir/mkdir_p, wm_open log, motor log), the premapped top page, the unmapped-access audit, font boot.
   opt-in helpers  Harness.hook_sensor_hub(), hook_screen_power(), hook_notice_transport(): per-app fakes, installed only by the scripts that need them.
 
 Guarantees for every harness that goes through Harness:
@@ -135,17 +135,21 @@ def run(*items):
     subprocess.run([str(x) for x in items], check=True, cwd=ROOT)
 
 
-def prepare(args, *, kind="hub", announce=True):
+def prepare(args, *, kind="hub", announce=True, tile_flags=(), only=()):
     """pin/stock checks, build of our apps (watch/build.py) and of the flash package, main image and Samsung language-pack fonts. kind: "hub" (toolkit demo Hub build), "tile"
     (watch/build_tile_package.py), "project-hub" (watch/build_tile_package.py --no-bluetooth-patches: the project Hub overlay, which takes app images up to 128 KiB where the toolkit
-    Hub stops at 32 KiB; watch/capture_music.py) or "stock" (the unmodified stock package itself, nothing built: the stock baseline of watch/capture_stock_tiles.py)."""
+    Hub stops at 32 KiB; watch/capture_music.py) or "stock" (the unmodified stock package itself, nothing built: the stock baseline of watch/capture_stock_tiles.py).
+    only: build just these apps (names of watch/build.py --only) instead of all of them, which takes most of a short run.
+    tile_flags: extra watch/build_tile_package.py options for kind "tile" (e.g. "--reply-keyboard-hook")."""
     toolkit, stock, output = args.toolkit.resolve(), args.stock.resolve(), args.out.resolve()
     assert subprocess.check_output(["git", "-C", str(toolkit), "rev-parse", "HEAD"], text=True).strip() == PIN
     assert hashlib.sha256(stock.read_bytes()).hexdigest() == STOCK_HASH, "Wrong private stock input"
     private = ROOT / "build/watch-emulator-private"
     private.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
-    if kind != "stock": run("python3", ROOT / "watch/build.py", "--toolkit", toolkit)
+    if kind != "stock" and only:
+        for app in only: run("python3", ROOT / "watch/build.py", "--toolkit", toolkit, "--only", app)
+    elif kind != "stock": run("python3", ROOT / "watch/build.py", "--toolkit", toolkit)
     if kind == "stock":
         package = stock
     elif getattr(args, "package", None):
@@ -153,7 +157,7 @@ def prepare(args, *, kind="hub", announce=True):
         run("python3", "-I", toolkit / "src/firmware/validate_fwd.py", package)
     elif kind == "tile":
         package = private / "tile-emulator-only.bin"
-        run("python3", ROOT / "watch/build_tile_package.py", stock, package, "--toolkit", toolkit)
+        run("python3", ROOT / "watch/build_tile_package.py", stock, package, "--toolkit", toolkit, *tile_flags)
     elif kind == "project-hub":
         package = private / "project-hub-emulator-only.bin"
         run("python3", ROOT / "watch/build_tile_package.py", stock, package, "--toolkit", toolkit, "--no-bluetooth-patches")
@@ -217,7 +221,10 @@ class Harness(Screen):
         e.hook(0x2c142dcc, self.file_read)
         e.hook(0x2c142ee0, self.file_write)
         e.hook(0x2c142c24, self.file_close)
-        e.hook(0x2c1435e0, lambda em: 0)                                                    # mkdir -p
+        self.dirs = set(); self.absent_dirs = set(); self.mkdirs = []; self.dir_handles = 0
+        e.hook(0x2c1435e0, self.mkdir_p)                                                    # mkdir -p
+        e.hook(0x2c143428, self.fs_opendir)
+        e.hook(0x2c143530, lambda em: 0)                                                    # fs_closedir
         e.hook(0x2c225ddc, lambda em: self.opens.append(tuple(em.arg(i) for i in range(4))) or 0)   # wm_open(op, id, arg, anim)
         e.hook(0x2c1423f8, lambda em: self.motor.append(em.arg(0)) or 1)                    # motor_once
 
@@ -344,6 +351,20 @@ class Harness(Screen):
         self.fd.pop(em.arg(0), None)                                         # read and write handles alike
         return 0
 
+    # ---- folder model (fs_opendir 0x2c143428, fs_closedir 0x2c143530, mkdir_p 0x2c1435e0; watch/appdata.h). Scripts that model a file tree (capture_fs_probe, capture_space_probe) hook their own.
+    def dir_exists(self, path):
+        """a folder exists when mkdir_p made it, or when a virtual file lies below it and the script did not mark it absent (self.absent_dirs: "the folder is missing")"""
+        if path in self.dirs: return True
+        return path not in self.absent_dirs and any(k.startswith(path + "/") for k in self.virtual)
+    def fs_opendir(self, em):
+        if not self.dir_exists(self.e.cstr(em.arg(0))): return 0xfffffffe              # -2, as the firmware answers a missing path
+        self.dir_handles += 1; return self.dir_handles
+    def mkdir_p(self, em):
+        path = self.e.cstr(em.arg(0)); self.mkdirs.append(path)
+        while path:
+            self.dirs.add(path); self.absent_dirs.discard(path); path = path.rpartition("/")[0]
+        return 0
+
     # ---- opt-in fakes
     def hook_sensor_hub(self):
         """subscribe / unsubscribe / set-rate of the sensor hub: recorded in subs, unsubs, rates (Level, sensor probe)"""
@@ -358,7 +379,7 @@ class Harness(Screen):
         self.e.hook(0x2c224f2c, lambda em: setattr(self, "screen_on", self.screen_on + 1) or 0)
     def hook_notice_transport(self):
         """Phone side of the notification-reply transport (watch/notice.h): the link flag, the band's notice store and the reply sender, at the firmware addresses the toolkit's reply keyboard uses on a watch."""
-        self.linked = 0; self.notices = []; self.sent = []; self.fetches = 0
+        self.linked = 0; self.notices = []; self.sent = []; self.fetches = 0; self.lists = 0
         e = self.e
         e.hook(0x2c0e6ef4, lambda em: self.linked)
         e.hook(0x2c0ed1f8, self.fetch_notice)
@@ -378,6 +399,7 @@ class Harness(Screen):
         # (rec, 1, 0, 0, ordinal, &groups): head record of the group at list position `ordinal`
         rec, ordinal, count = em.arg(0), em.arg(4), em.arg(5)
         assert (em.arg(1), em.arg(2), em.arg(3)) == (1, 0, 0), (em.arg(1), em.arg(2), em.arg(3))
+        self.lists += 1
         keys = list(dict.fromkeys(n[0] for n in self.notices))   # groups in order of first appearance
         self.e.write(count, bytes([len(keys)]))
         if ordinal >= len(keys): return 0

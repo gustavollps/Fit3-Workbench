@@ -1,0 +1,41 @@
+# Hand-written next-word pairs for the English reply keyboard dictionary (watch/make_kbd_dict.py --lang en).
+# Written for this project; not copied from any corpus. Lowercase a-z only.
+# Line format:  previous: next1 next2 next3 next4   (at most 4 followers, best first)
+
+good: morning night luck job
+thank: you god
+thanks: for so
+how: are is do about
+i: am will have love
+im: on home here coming
+you: too are can know
+are: you we there
+love: you it
+see: you
+on: my the it
+my: way
+be: there right back home
+right: now back there
+no: problem worries way thanks
+of: course
+what: time about are is
+where: are is
+when: are is will
+let: me us
+call: me you
+text: me you
+miss: you
+talk: later soon
+have: a fun
+take: care
+happy: birthday new
+merry: christmas
+sounds: good great
+all: good right
+can: you we i
+will: do be call
+just: got left arrived leaving
+almost: there home
+running: late
+at: home work the
+in: a the

@@ -52,7 +52,7 @@ class MapSlotsTest {
             override fun write(b: Int) = band.output.write(b)
             override fun write(b: ByteArray, off: Int, len: Int) {
                 val part = b.copyOfRange(off, off + len)
-                if (String(part, Charsets.ISO_8859_1).startsWith("33bin,/user/map3.bin,")) throw java.io.IOException("link lost")
+                if (Regex("^\\d+bin,${Regex.escape(MapSlots.maps[2])},").containsMatchIn(String(part, Charsets.ISO_8859_1))) throw java.io.IOException("link lost")
                 band.output.write(part)
             }
         }

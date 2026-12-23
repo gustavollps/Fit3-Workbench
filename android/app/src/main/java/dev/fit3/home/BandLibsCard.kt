@@ -17,7 +17,7 @@ class BandLibsCard(private val act: Activity, private val ui: Ui) {
         views += ui.muted(act.getString(R.string.libs_body))
         for (lib in BandLibs.CATALOG) {
             val r = records[lib.id]
-            val head = lib.label + if (lib.testData) " (${act.getString(R.string.libs_test_data)})" else ""
+            val head = lib.label
             views += ui.text(head, 15f, bold = true).apply { setPadding(0, ui.dp(12), 0, 0) }
             views += ui.text(if (r == null) act.getString(R.string.libs_none)
                 else act.getString(R.string.libs_record, DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(r.at))), 14f,

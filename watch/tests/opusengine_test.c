@@ -365,7 +365,7 @@ static void test_heap_guard(void) {
     r = or_guarded(&io, &rt, stub_load); CHECK(r == OR_OK && rt && g_stub_calls == 1 && g_heap.live == 2 && sh.pad[HG_OPUS_LIVE] == 1);
     sh.pad[HG_MAP_LIVE] = 1;                                         /* a Map that opens now sees the mark; the engine's blocks are not touched */
     CHECK(hg_map_budget(&sh) == HG_MAP_BUDGET_OPUS && g_heap.live == 2);
-    opusrt_free(&io, rt); CHECK(g_heap.live == 0 && sh.pad[HG_OPUS_LIVE] == 0 && hg_map_budget(&sh) == 0);
+    opusrt_free(&io, rt); CHECK(g_heap.live == 0 && sh.pad[HG_OPUS_LIVE] == 0 && hg_map_budget(&sh) == HG_MAP_BUDGET_MUSIC);
     sh.pad[HG_MAP_LIVE] = 0;
     /* every failure clears the mark again (a plugin refused, an allocation that fails) */
     g_stub_result = OR_DAMAGED; r = or_guarded(&io, &rt, stub_load); CHECK(r == OR_DAMAGED && sh.pad[HG_OPUS_LIVE] == 0 && g_heap.live == 0);
@@ -385,7 +385,7 @@ static void test_heap_guard(void) {
         plug = hp_alloc(100); CHECK(or_state(&io, plug, real, HG_OPUS_BLOCKS, &rt) == OR_VERSION && g_heap.live == 0);   /* too big together: refused before the state block is allocated (the plugin block is released) */
     }
     /* the Map's side of the numbers */
-    CHECK(HG_MAP_BUDGET_OPUS == HG_SAFE_TOTAL - HG_MUSIC_RESIDENT - HG_OPUS_BLOCKS - HG_MAP_RESIDENT && HG_SAFE_TOTAL + 96u * 1024u == 1120u * 1024u);
+    CHECK(HG_MAP_BUDGET_OPUS == HG_SAFE_TOTAL - HG_MUSIC_RESIDENT - HG_OPUS_BLOCKS - HG_MAP_RESIDENT - HG_BATTERY_RESIDENT && HG_SAFE_TOTAL + 96u * 1024u == 1120u * 1024u);
 }
 static void test_engine_policy(void) {
     uint32_t w = 0, run = 0, i;
@@ -404,15 +404,34 @@ static void test_engine_policy(void) {
     /* S2: the AVDTP state of the old session is not read as a failure until the BT thread has started the new one */
     /* the pump pacer (dedicated thread, priority 45): periods per state, when it posts, and pump_kick's delegation */
     CHECK(THREAD_PRIO_PACER > 41 && THREAD_PRIO_PACER < 46 && THREAD_STACK_PACER == 4096u);              /* above the stock GUI thread, below the BT thread */
-    CHECK(ep_pacer_period_ms(1, 0, 0, 0) == 10u && ep_pacer_period_ms(1, 1, 0, 0) == 10u);              /* connecting / streaming */
-    CHECK(ep_pacer_period_ms(0, 0, 1, 0) == 10u && ep_pacer_period_ms(0, 1, 1, 0) == 10u);              /* a close in progress, even while paused */
-    CHECK(ep_pacer_period_ms(0, 0, 0, 1) == EP_PACE_RUN_MS);   /* deferred closes to reap */
+    CHECK(ep_pacer_period_ms(1, 0, 0, 0, 0) == 10u && ep_pacer_period_ms(1, 1, 0, 0, 0) == 10u);              /* connecting / streaming */
+    CHECK(ep_pacer_period_ms(0, 0, 1, 0, 0) == 10u && ep_pacer_period_ms(0, 1, 1, 0, 0) == 10u);              /* a close in progress, even while paused */
+    CHECK(ep_pacer_period_ms(0, 0, 0, 1, 0) == EP_PACE_RUN_MS);   /* deferred closes to reap */
     CHECK(ep_pacer_adapt(13u, 0u, 10u) == 26u && ep_pacer_adapt(13u, 4u, 10u) == 26u);   /* sleep returned early or at once: double (never spin) */
     CHECK(ep_pacer_adapt(1000u, 10u, 10u) == 1000u && ep_pacer_adapt(1000u, 19u, 10u) == 1000u);   /* about right: keep */
     CHECK(ep_pacer_adapt(1000u, 25u, 10u) == 500u && ep_pacer_adapt(1u, 99u, 10u) == 1u);   /* far too long: halve, floor 1 */
     CHECK(ep_pacer_adapt(EP_PACER_UNITS_MAX, 0u, 10u) == EP_PACER_UNITS_MAX);   /* capped */
-    CHECK(ep_pacer_period_ms(0, 1, 0, 0) == 100u && EP_PACE_PAUSED_MS == 100u);                         /* paused */
-    CHECK(ep_pacer_period_ms(0, 0, 0, 0) == 100u && EP_PACE_IDLE_MS == 100u);                         /* idle / error */
+    CHECK(ep_pacer_period_ms(0, 1, 0, 0, 0) == 100u && EP_PACE_PAUSED_MS == 100u);                         /* paused */
+    CHECK(ep_pacer_period_ms(0, 0, 0, 0, 0) == 100u && EP_PACE_IDLE_MS == 100u);                         /* idle / error */
+    CHECK(ep_pacer_period_ms(0, 0, 0, 0, 1) == EP_PACE_DARK_MS && EP_PACE_DARK_MS == 1000u);             /* idle with the screen off */
+    CHECK(ep_pacer_period_ms(0, 1, 0, 0, 1) == EP_PACE_PAUSED_MS && ep_pacer_period_ms(1, 0, 0, 0, 1) == EP_PACE_RUN_MS && ep_pacer_period_ms(0, 0, 1, 0, 1) == EP_PACE_RUN_MS);   /* dark changes only idle */
+    CHECK(ep_engine_period_ms(1, 0, 1) == EP_PACE_RUN_MS && ep_engine_period_ms(1, 1, 0) == EP_PACE_RUN_MS);   /* busy wins */
+    CHECK(ep_engine_period_ms(0, 1, 1) == EP_PACE_PAUSED_MS && ep_engine_period_ms(0, 1, 0) == EP_PACE_PAUSED_MS);   /* paused keeps 100 ms, screen or not */
+    CHECK(ep_engine_period_ms(0, 0, 0) == EP_PACE_IDLE_MS && ep_engine_period_ms(0, 0, 1) == EP_PACE_DARK_MS);       /* idle: 100 ms lit, 1 s dark */
+    /* parking: leases (wrap-safe), the park predicate, and the PARK log line */
+    CHECK(!ep_lease_on(100u, 100u) && ep_lease_on(100u, 101u) && ep_lease_on(0xfffffff0u, 0x10u) && !ep_lease_on(0x10u, 0xfffffff0u));
+    CHECK(ep_lease_renew(1000u, 0u, EP_LEASE_UI_MS) == 1000u + EP_LEASE_UI_MS);                           /* expired: a fresh lease */
+    CHECK(ep_lease_renew(1000u, 1000u + EP_LEASE_XFER_MS, EP_LEASE_UI_MS) == 1000u + EP_LEASE_XFER_MS);    /* never shortens a longer one */
+    CHECK(ep_lease_renew(1000u, 2000u, EP_LEASE_UI_MS) == 1000u + EP_LEASE_UI_MS);                        /* extends a shorter one */
+    CHECK(ep_lease_renew(0xffffff00u, 0u, 0x200u) == 0x100u);                                              /* across the tick wrap */
+    CHECK(ep_engine_park(1, 0, 0, EP_PARK_QUIET_MS) && !ep_engine_park(1, 0, 0, EP_PARK_QUIET_MS - 1u));
+    CHECK(!ep_engine_park(0, 0, 0, 999999u) && !ep_engine_park(1, 1, 0, 999999u) && !ep_engine_park(1, 0, 1, 999999u));   /* busy, a screen open, a lease */
+    CHECK(EP_PARK_BEAT_MS >= 10000u && EP_LEASE_UI_MS > 120000u && EP_LEASE_XFER_MS > EP_LEASE_UI_MS);   /* the UI lease outlives the firmware's 2-minute close */
+    { static MlEnRing en; static MlBtRing bt; MlSummary m; char b[MLG_FILE_MAX + 16]; size_t n;
+      memset(&bt, 0, sizeof bt); memset(&en, 0, sizeof en); memset(&m, 0, sizeof m);
+      MLG_ADD(&en, MLG_EN_N, 9000u, LK_PARK, 0, 0, 125, 2, 0); MLG_ADD(&en, MLG_EN_N, 9500u, LK_PARK, 1, 0, 3, 0, 0);
+      n = mlg_render(b, sizeof b, &m, &bt, &en, 1000u); b[n] = 0;
+      CHECK(strstr(b, "PARK 125s beats 2 woke") != 0 && strstr(b, "PARK 3s beats 0 semfail") != 0); }
     { static MlBtRing bt; static MlEnRing en; MlSummary m; char b[MLG_FILE_MAX + 16]; size_t n; unsigned i;               /* diagnostic log: wraps, bounded, text */
       memset(&bt, 0, sizeof bt); memset(&en, 0, sizeof en); memset(&m, 0, sizeof m);
       for (i = 0; i < 100u; i++) MLG_ADD(&bt, MLG_BT_N, 5000u + i, LK_GAP, 0, 83, 420, 4, 300);

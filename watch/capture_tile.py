@@ -4,7 +4,7 @@
 Builds (or takes with --package) the tile package of watch/build_tile_package.py, runs its main image in the pinned Unicorn harness and drives the REAL firmware tile framework:
 the .data initialiser blocks (tile descriptors, window records) are copied to RAM as the boot does, the tile state is set to "one tile selected, World Clock", then the window manager's
 calls are replayed through the window record of position window 0x52 (create, enter event, post-enter, leave event, screen delete). Taps, swipes and the teardown are checked through the
-firmware's own tile_event_cb and the app's own handlers. Sections 1-9: World Clock (tile id 0x12) alone; 10-17: Together (tile id 0xd) alone, with a golden /user/todo.dat; 18-19: both
+firmware's own tile_event_cb and the app's own handlers. Sections 1-9: World Clock (tile id 0x12) alone; 10-17: Together (tile id 0xd) alone, with a golden /user/appdata/todo/todo.dat; 18-19: both
 tiles selected, ids = [0x12, 0xd], built in carousel positions 0 and 1. Private stock firmware and patched images stay in ignored build/. No device, Bluetooth or flash is touched.
 
 Not modelled (see docs/tiles-feasibility.md, "Option 2 emulator result"): the RTOS, the window manager's slide animation, real touch (LVGL's input device read and its hit test are replaced
@@ -86,7 +86,7 @@ emu_harness.BENIGN_FETCH_FROM_NO_STARTUP[0x2c14de08] = 0x40   # --no-startup, se
 
 class Tile(Harness):
     def __init__(self, files):
-        super().__init__(env, dict(files), writable=lambda path: path == "/user/todo.sav")
+        super().__init__(env, dict(files), writable=lambda path: path == "/user/appdata/todo/todo.sav")
         # tracking app heap (amalloc/afree below) in its own mapped region, away from the Harness app heap and the emulator stack
         self.e.uc.mem_map(0x21000000, 0x800000)
         self.heap = 0x21000000
@@ -104,11 +104,11 @@ class Tile(Harness):
         self.hook_notice_transport()
     @property
     def sav(self):                     # the marks file the app saved last (None until it saves or after the harness cleared it)
-        return self.written.get("/user/todo.sav")
+        return self.written.get("/user/appdata/todo/todo.sav")
     @sav.setter
     def sav(self, value):
         assert value is None
-        self.written.pop("/user/todo.sav", None)
+        self.written.pop("/user/appdata/todo/todo.sav", None)
     def observe(self, addr, fn):
         uc = self.e.uc
         uc.hook_add(UC_HOOK_CODE, lambda u, a, sz, ud: fn(u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R0 + 1), u.reg_read(UC_ARM_REG_R2)), begin=addr, end=addr)
@@ -152,7 +152,7 @@ GOLDEN_DAT = bytes.fromhex("54444f3104030201020004000000000007436f6d707261730300
 GOLDEN_SAV = bytes.fromhex("54444d31040302010400000001032556b71a")        # after toggling item 0 (now done) and item 1 (reopened)
 import zlib
 assert zlib.crc32(GOLDEN_DAT[:-4]) == struct.unpack("<I", GOLDEN_DAT[-4:])[0] and zlib.crc32(GOLDEN_SAV[:-4]) == struct.unpack("<I", GOLDEN_SAV[-4:])[0], "golden bytes are damaged"
-s = Tile({HOME_PATH: HOME, TODO_PATH: TODO_APP, "/user/todo.dat": GOLDEN_DAT}); e = s.e
+s = Tile({HOME_PATH: HOME, TODO_PATH: TODO_APP, "/user/appdata/todo/todo.dat": GOLDEN_DAT}); e = s.e
 # Real firmware font loader + real Samsung language-pack bitmap fonts (as watch/capture.py).
 e.max_insns = 400_000_000                                                      # building the Home controls grid (8 round buttons with icons) takes more than the emulator's default 3 M instructions
 s.boot_fonts(announce=False)
@@ -297,6 +297,10 @@ ok(not flags(scr) & FL_GESTURE_BUBBLE, "the screen itself ends the gesture routi
 shot(scr, "watch-tile-controls.png")
 ok(s.opens == [], "creating the tile opened no window")
 
+def is_ble(sent, device):
+    """one reply-sender call of the BLE reserved-seq frame (watch/notice.h): seq 0xFFFFFFFE, text F3C1:<id hex 2>:<device 2 digits>"""
+    import re
+    return sent[0] == 0xFFFFFFFE and re.fullmatch(r"F3C1:[0-9A-F]{2}:%02d" % device, sent[1]) is not None
 center = lambda b: ((coords(b)[0] + coords(b)[2]) // 2, (coords(b)[1] + coords(b)[3]) // 2)
 def press(b):
     """a click on a grid button: a real tap when it lies on the 402 px display, else (4th row, below it until the grid is scrolled) the click event straight to the button"""
@@ -311,7 +315,7 @@ s.logs.clear(); s.opens.clear(); s.sent.clear()
 x, y = center(by_name["Kitchen"])
 ok(hit(scr, x, y) == by_name["Kitchen"], "hit test finds the Kitchen button")
 tap(scr, x, y)
-ok(s.sent == [(40, "KITCHEN")], "transport reply path ran: exact label KITCHEN sent to the companion notice seq 40: %s" % s.sent)
+ok(len(s.sent) == 1 and is_ble(s.sent[0], 1) and s.fetches == 0 and s.lists == 0, "BLE frame path ran: one F3C1 frame for device 1 with seq 0xFFFFFFFE, no notice fetch: %s" % s.sent)
 ok(line(by_name["Kitchen"]) == ["Sending"], "button shows Sending (app handler and render ran): %r" % labels_of(by_name["Kitchen"]))
 ok(s.opens == [], "wm_open NOT called by a tap on a button")
 ok(tile_logs() == [] and s.logs == [], "tile_event_cb did not run for the button tap (no log call)")
@@ -319,11 +323,11 @@ shot(scr, "watch-tile-sent.png")
 s.virtual["/user/home_result.bin"] = bytes([1, 5]) + bytes(46); pump(500)      # the companion's status file (watch/notice.h NT_RESULT_PATH): device 1 got seq 1, status 5 (accepted)
 ok(line(by_name["Kitchen"]) == ["Accepted"], "app timer ran inside the tile: the companion's status file entry for Kitchen becomes Accepted")
 pump(41_000)
-for name, label in (("Porch", "PORCH"), ("All off", "ALL OFF")):
+for name, dev in (("Porch", 4), ("All off", 8)):
     s.sent.clear()
     if coords(by_name[name])[3] < 402: tap(scr, *center(by_name[name]))
     else: e.call(A["event_send"], by_name[name], EV_CLICKED, 0)                    # the 4th grid row lies below the display until the grid is scrolled: the click event goes straight to the button
-    ok(s.sent and s.sent[-1][1] == label, "button %s sends %s" % (name.replace("\n", " "), label)); pump(41_000)
+    ok(s.sent and is_ble(s.sent[-1], dev), "button %s sends the BLE frame for device %d: %s" % (name.replace("\n", " "), dev, s.sent)); pump(41_000)
 ok(s.opens == [], "no wm_open after any button tap")
 
 # ---- 3. tap outside the buttons: the gap between the columns is the scrolling grid (clickable, no EVENT_BUBBLE: it consumes the tap), the top pad above the frame is the screen itself
@@ -362,7 +366,7 @@ send(scr, EV_PRESSED); ok(e.u8(SCROLLED) == 0, "the next press clears the scroll
 send(scr, EV_SHORT_CLICKED); ok(s.opens == [(2, 0x2b, 0x176f, 0xf)], "...and then a click opens the descriptor window again (control for the line above)")
 e.write(DESC + 0x14, struct.pack("<h", -1)); e.w32(DESC + 0x18, 0)               # back to the patched descriptor
 s.opens.clear(); send(scr, EV_SHORT_CLICKED); ok(s.opens == [], "patched descriptor restored: tap on the screen opens nothing")
-s.sent.clear(); tap(scr, *center(by_name["Kitchen"])); ok(s.sent and s.sent[-1][1] == "KITCHEN", "buttons still work after the swipes")
+s.sent.clear(); tap(scr, *center(by_name["Kitchen"])); ok(s.sent and is_ble(s.sent[-1], 1), "buttons still work after the swipes")
 pump(41_000)
 
 # ---- 5. leave: destroy runs, the block is freed, the heap is back where it was
@@ -435,7 +439,7 @@ ok(s.live == base and not s.double_free, "Hub and its hosted app leave the app h
 ok(e.call(0x2c1ecd68, 0, 8, 0) == 0x2c4, "Hub window event (0,8) still answers 0x2c4")
 
 # =====================================================================================================================================================================
-# Together tile (tile id 0xd, descriptor 16) hosting To-do from slot 6, with the golden /user/todo.dat of docs/todo-sync.md
+# Together tile (tile id 0xd, descriptor 16) hosting To-do from slot 6, with the golden /user/appdata/todo/todo.dat of docs/todo-sync.md
 # =====================================================================================================================================================================
 def select(ids):
     """the tile state as after the KV list builder (stubbed): the selected ids in order, the count, no current tile yet"""
@@ -517,7 +521,7 @@ squared(scr); shot(scr, "watch-todotile-items.png")
 e.call(A["event_send"], row_of(scr, "Show checked"), 7, 0, max_insns=200_000_000)
 s.motor.clear(); tap_item(scr, "Leite"); ok(bytes(s.sav) != GOLDEN_SAV, "tap on Leite checks it: 2 of 3 done, marks saved at once")
 tap_item(scr, "Pão integral"); ok(has(scr, "Leite", "Café"), "tap on 'Pão integral' reopens it: 1 of 3 done")
-ok(bytes(s.sav) == GOLDEN_SAV, "bytes saved to /user/todo.sav are exactly the golden marks file of docs/todo-sync.md: %s" % bytes(s.sav).hex())
+ok(bytes(s.sav) == GOLDEN_SAV, "bytes saved to /user/appdata/todo/todo.sav are exactly the golden marks file of docs/todo-sync.md: %s" % bytes(s.sav).hex())
 ok(len(s.motor) == 2, "haptic click on each of the two item taps (%d motor calls)" % len(s.motor))
 ok(s.opens == [] and tile_logs() == [] and s.logs == [], "taps on rows: wm_open NOT called and tile_event_cb did not run (no log call)")
 # probe (not part of the golden): does a tap on the round check mark itself toggle? (the ring is a clickable child box without EVENT_BUBBLE)
@@ -590,22 +594,22 @@ ok(len(children(e, scr)) == 2 and len(app_kids(scr)) == 1 and has(scr, "Compras"
 stock_leave(scr); ok(s.live == base and not s.double_free, "heap clean after the in-place switches")
 
 # ---- 17. the other states: marks of an earlier session, no file, damaged file, app not installed, app file damaged
-s.virtual["/user/todo.sav"] = GOLDEN_SAV
+s.virtual["/user/appdata/todo/todo.sav"] = GOLDEN_SAV
 scr = stock_create(); relayout(scr)
-ok(has(scr, "2 changes to sync", "Compras", "Work"), "a /user/todo.sav of this snapshot is loaded: the lists announce 2 changes"); tap_row(scr, "Compras")
-ok(has(scr, "Pão integral", "Café") and "Leite" not in vtexts(scr), "...and checked Leite is hidden, 'Pão integral' is open (1 of 3)"); stock_leave(scr); del s.virtual["/user/todo.sav"]
+ok(has(scr, "2 changes to sync", "Compras", "Work"), "a /user/appdata/todo/todo.sav of this snapshot is loaded: the lists announce 2 changes"); tap_row(scr, "Compras")
+ok(has(scr, "Pão integral", "Café") and "Leite" not in vtexts(scr), "...and checked Leite is hidden, 'Pão integral' is open (1 of 3)"); stock_leave(scr); del s.virtual["/user/appdata/todo/todo.sav"]
 ok(s.live == base, "heap clean")
-good = s.virtual.pop("/user/todo.dat")
+good = s.virtual.pop("/user/appdata/todo/todo.dat")
 scr = stock_create(); relayout(scr)
-ok(has(scr, "No lists yet", "Sync from the phone app") and s.live != base, "no /user/todo.dat: 'No lists yet / Sync from the phone app' (the app is running, its state is alive)")
+ok(has(scr, "No lists yet", "Sync from the phone app") and s.live != base, "no /user/appdata/todo/todo.dat: 'No lists yet / Sync from the phone app' (the app is running, its state is alive)")
 squared(scr); shot(scr, "watch-todotile-nolists.png"); s.opens.clear(); tap(scr, 128, 120); ok(s.opens == [], "tap on the message opens nothing")
 stock_leave(scr); ok(s.live == base and not s.double_free, "heap clean after leaving")
-bad = bytearray(good); bad[20] ^= 0xff; s.virtual["/user/todo.dat"] = bytes(bad)
+bad = bytearray(good); bad[20] ^= 0xff; s.virtual["/user/appdata/todo/todo.dat"] = bytes(bad)
 scr = stock_create(); relayout(scr)
-ok(has(scr, "Bad list file", "Sync from the phone app"), "damaged /user/todo.dat (CRC): 'Bad list file'"); stock_leave(scr); ok(s.live == base, "heap clean")
-s.virtual["/user/todo.dat"] = good[:-3]
-scr = stock_create(); relayout(scr); ok(has(scr, "Bad list file"), "truncated /user/todo.dat: 'Bad list file'"); stock_leave(scr); ok(s.live == base, "heap clean")
-s.virtual["/user/todo.dat"] = good
+ok(has(scr, "Bad list file", "Sync from the phone app"), "damaged /user/appdata/todo/todo.dat (CRC): 'Bad list file'"); stock_leave(scr); ok(s.live == base, "heap clean")
+s.virtual["/user/appdata/todo/todo.dat"] = good[:-3]
+scr = stock_create(); relayout(scr); ok(has(scr, "Bad list file"), "truncated /user/appdata/todo/todo.dat: 'Bad list file'"); stock_leave(scr); ok(s.live == base, "heap clean")
+s.virtual["/user/appdata/todo/todo.dat"] = good
 installed_todo = s.virtual.pop(TODO_PATH)
 scr = stock_create(); relayout(scr)
 ok("Together\nslot 6 empty\nor damaged" in labels_of(scr) and s.live == base, "slot 6 empty: 'To-do not installed', no memory held")
@@ -626,7 +630,7 @@ ok(has(scrA, "Kitchen", "Living room") and "Compras" not in vtexts(scrA), "posit
 ok(has(scrB, "Compras", "Work") and "Kitchen" not in vtexts(scrB), "position 1 shows To-do")
 s.linked = 1; s.notices = [(70009, 40, "dev.fit3.home", "Fit3 Home Control", "Control lights")]; s.sent.clear()
 bsA = {labels_of(b)[0]: b for b in grid_kids(scrA) if not flags(b) & FL_HIDDEN and any(n in labels_of(b) for n in NAMES)}
-tap(scrA, *center(bsA["Kitchen"])); ok(s.sent == [(40, "KITCHEN")], "both alive: Kitchen button of the Home tile works: %s" % s.sent)
+tap(scrA, *center(bsA["Kitchen"])); ok(len(s.sent) == 1 and is_ble(s.sent[0], 1), "both alive: Kitchen button of the Home tile works: %s" % s.sent)
 pump(41_000)
 tap_row(scrB, "Compras"); tap_item(scrB, "Leite"); tap_item(scrB, "Pão integral"); ok(bytes(s.sav) == GOLDEN_SAV, "both alive: the To-do tile saves exactly the golden marks file")
 ok(s.opens == [], "no wm_open from any tap on a control")

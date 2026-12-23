@@ -1,6 +1,8 @@
 /* The Map's resident alert worker (docs/map-app.md, "Background alerts"; footprint: docs/band-hardware.md, "Map alert worker").
    A small RTOS thread that outlives the Map app and vibrates at run alerts while the app's LVGL tick does not run (app closed or
-   screen off). It never wakes the screen, opens an app or posts a notification: it only calls motor_once.
+   screen off). After each such vibration it turns the screen on and asks for the Map app back, as the Sets timer does
+   (docs/resident-services.md "Remote start of a band app"): the worker bumps wake_seq, and mr_wake_tick, a GUI-thread timer in the same copied
+   code, opens the Map's hub slot unless the Map's tick ran after the request (it is already on screen).
 
    - Shared state: one MapResident block on the app heap, found again through the slot word MR_SLOT_ADDR (the RAM copy of the zero
      flash word MR_SLOT_FLASH, docs/firmware-map.md "Free flash and its allocation"; cleared by every reset).
@@ -9,7 +11,7 @@
    - One rule: the app's strip and the worker both run ma_eval (mapalert.h) on r->st; whoever evaluates takes r->lock first
      (try-lock, never a wait), so each crossing alerts once, and the evaluator vibrates.
    - The worker evaluates only while armed and while the app's heartbeat r->beat is older than MR_STALE_MS; it then reads its own feed:
-     /user/mappos.bin (GPS), or continues the no-GPS estimate the app handed over (time or steps).
+     MAP_DIR "/mappos.bin" (GPS), or continues the no-GPS estimate the app handed over (time or steps).
    - The app re-reads r->wevals: when the worker evaluated, the app takes back the estimate and the lap before it goes on.
    mr_step is pure and host-tested (watch/tests/mapresident_test.c); the thread loop and attach are in watch/map_app.c. */
 #ifndef FIT3_MAPRESIDENT_H
@@ -20,7 +22,7 @@
 #include "maproute.h"
 
 #define MR_MAGIC 0x3152504du          /* "MPR1" */
-#define MR_ABI 2u
+#define MR_ABI 5u                     /* 3: `signal`, the worker parks while nothing is active (mr_park); 4: the wake fields; 5: path[32] for the app data folder */
 #define MR_SLOT_ADDR 0x200f6bf0u      /* RAM = flash - 0x0c2b8d1c (reset copy) */
 #define MR_SLOT_FLASH 0x2c3af90cu     /* must read 0 in the flashed image, or the worker is not used */
 #define MR_CODE_MAX 0x1000u            /* the copied worker code (a build output, checked at attach); map_app.c refuses a larger slice */
@@ -30,6 +32,8 @@
 #define MR_IDLE_PERIOD_MS 4000u       /* no active feed or disarmed */
 #define MR_STALE_MS 2000u             /* the app's tick runs every 10 ms; silent this long = closed or screen off */
 #define MR_GPS_FRESH_MS 60000u        /* the app hands over the GPS feed only if a new fix came within this time */
+#define MR_WAKE_MS 200u               /* mr_wake_tick's GUI timer period */
+#define MR_WAKE_WAIT_MS 400u          /* after the screen is on, the Map's own tick has this long to show it is on screen */
 #define MR_BARRIER() __sync_synchronize()
 enum { MR_FEED_NONE = 0, MR_FEED_GPS = 1, MR_FEED_TIME = 2, MR_FEED_STEPS = 3 };
 enum { MR_LOCK_FREE = 0, MR_LOCK_APP = 1, MR_LOCK_WORKER = 2 };
@@ -46,8 +50,13 @@ typedef struct {
     md_u32 pos_last, overlay_seq, overlay_n; int overlay_scale;
     md_u8 overlay_pts[4u * MR_MAX_POINTS]; /* own geometry: no pointers into MapApp */
     md_u32 buzz2, buzz2_at, wbuzz;     /* the pending second lap vibration; worker vibrations (diagnostic) */
-    char path[20], mode[4], name[12];  /* the feed path, "r" and the thread name live here: the copied code holds no pointers */
+    char path[32], mode[4], name[12];  /* the feed path, "r" and the thread name live here: the copied code holds no pointers */
     void *code, *thread; md_u32 code_size;
+    void *volatile signal;            /* binary semaphore (rtos.h), or 0: the idle worker (mr_park) waits on it without a timeout; the app gives it when mr_active turns on */
+    volatile md_u32 wake_seq;         /* +1 by the worker at each vibration it makes: a request to bring the Map app back */
+    md_u32 wake_seen, wake_pending, wake_stage, wake_since, wake_slot;   /* GUI thread only (mr_wake_tick and the app); wake_slot 1..16, 0 = unknown */
+    void *wake_timer;                 /* the GUI timer running mr_wake_tick from the copied code; created once by the app */
+    char hub_path[20], app_name[24];  /* /user/hub/aNN.f3x of wake_slot and the Map's F3X name: mr_wake_tick checks the slot still holds it */
     struct { const char *name; md_u32 attr_bits; void *cb_mem; md_u32 cb_size; void *stack_mem; md_u32 stack_size; int priority; md_u32 tz_module, reserved; } attr;
 } MapResident;
 /* the permanent footprint bound (struct + code slice); the RTOS stack MR_STACK comes on top */
@@ -58,9 +67,14 @@ static inline int mr_try_lock(MapResident *r, md_u32 who) { return __sync_bool_c
 static inline void mr_unlock(MapResident *r) { MR_BARRIER(); r->lock = MR_LOCK_FREE; }
 /* the worker is the evaluator: armed, and the app's tick has been silent for MR_STALE_MS */
 static inline int mr_due(const MapResident *r, md_u32 now) { return r->armed && (int)(now - r->beat) >= (int)MR_STALE_MS; }
-static inline md_u32 mr_period(const MapResident *r) {
-    return r->armed && (r->feed == MR_FEED_GPS || ((r->feed == MR_FEED_TIME || r->feed == MR_FEED_STEPS) && r->off.playing)) ? MR_PERIOD_MS : MR_IDLE_PERIOD_MS;
+/* a feed that can move the run on its own: phone fixes, or a playing time/step estimate (only the app starts or stops the playing) */
+static inline int mr_active(const MapResident *r) {
+    return r->armed && (r->feed == MR_FEED_GPS || ((r->feed == MR_FEED_TIME || r->feed == MR_FEED_STEPS) && r->off.playing));
 }
+/* nothing can change until the app publishes again (disarmed by Exit, no feed, or a paused/unstarted estimate) and no second lap vibration is due:
+   the worker parks on its semaphore; the app gives it when mr_active turns on (docs/resident-services.md "Park the workers") */
+static inline int mr_park(const MapResident *r) { return !mr_active(r) && !r->buzz2; }
+static inline md_u32 mr_period(const MapResident *r) { return mr_active(r) ? MR_PERIOD_MS : MR_IDLE_PERIOD_MS; }
 
 /* One worker evaluation (call with the lock held). `b`/`n` = the bytes read from the feed file (GPS feed), `steps_ok`/`count` = the step
    counter (steps feed). Returns MA_* and *value as ma_eval. Dedups GPS fixes by sequence and applies the app's map checks; continues the

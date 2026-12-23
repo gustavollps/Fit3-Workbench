@@ -61,6 +61,7 @@ class PermissionsDialog(private val act: Activity, private val ui: Ui, private v
             AppPermissions.Need.RESTRICTED -> AppPermissions.openAppSettings(act)
             AppPermissions.Need.NOTIFICATION_ACCESS -> AppPermissions.openNotificationAccess(act)
             AppPermissions.Need.PHOTOS -> act.requestPermissions(arrayOf(AppPermissions.photoPermission(android.os.Build.VERSION.SDK_INT)), 3)
+            AppPermissions.Need.CALLS -> act.requestPermissions(PhoneCalls.PERMISSIONS.toTypedArray(), 3)
             // Granted but switched off in app settings (or Android 12 and older, where there is no runtime permission): only the settings page helps.
             AppPermissions.Need.NOTIFICATIONS -> if (AppPermissions.notificationsRequestable(act))
                 act.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3) else AppPermissions.openAppSettings(act)
@@ -79,6 +80,7 @@ class PermissionsDialog(private val act: Activity, private val ui: Ui, private v
             AppPermissions.Need.RESTRICTED -> R.string.perm_title_restricted
             AppPermissions.Need.PHOTOS -> R.string.perm_title_photos
             AppPermissions.Need.NOTIFICATION_ACCESS -> R.string.perm_title_notification_access
+            AppPermissions.Need.CALLS -> R.string.perm_title_calls
             AppPermissions.Need.BATTERY -> R.string.perm_title_battery
         }
         fun whyOf(n: AppPermissions.Need) = when (n) {
@@ -89,6 +91,7 @@ class PermissionsDialog(private val act: Activity, private val ui: Ui, private v
             AppPermissions.Need.RESTRICTED -> R.string.perm_why_restricted
             AppPermissions.Need.PHOTOS -> R.string.perm_why_photos
             AppPermissions.Need.NOTIFICATION_ACCESS -> R.string.perm_why_notification_access
+            AppPermissions.Need.CALLS -> R.string.perm_why_calls
             AppPermissions.Need.BATTERY -> R.string.perm_why_battery
         }
     }

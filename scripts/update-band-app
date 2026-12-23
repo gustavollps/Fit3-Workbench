@@ -21,7 +21,7 @@ import sys
 import tempfile
 import zipfile
 
-from bundle_f3x import companion_check
+from bundle_f3x import companion_check, f3x_version
 
 PKG = 'dev.fit3.home'
 MARKER = 'assets/f3x-update-protocol-v1'
@@ -67,8 +67,15 @@ def envelope(entry, data, registry=None):
         raise ValueError('invalid band app: %s' % e) from e
     if name != entry['name']:
         raise ValueError('band app name does not match installed companion catalog')
+    # The registry knows a build by its content hash (the header's version field zeroed): a fresh single build is stamped here with its
+    # registered version, a stage file is already stamped. An unknown build keeps the version in its header, if any.
+    content = f3x_version.content_sha(data)
+    version = next((x.get('version', '') for x in (registry or {}).get(name, []) if x.get('sha256') == content), '')
+    if version:
+        data = f3x_version.stamp(data, version)
+    else:
+        version = f3x_version.read(data) or ''
     digest = hashlib.sha256(data).hexdigest()
-    version = next((x.get('version', '') for x in (registry or {}).get(name, []) if x.get('sha256') == digest), '')
     obj = {'file': entry['file'], 'name': name, 'kind': entry['kind'], 'base_sha256': entry['sha256'],
            'size': len(data), 'sha256': digest, 'version': version, 'data': base64.b64encode(data).decode('ascii')}
     raw = (json.dumps(obj, separators=(',', ':')) + '\n').encode()

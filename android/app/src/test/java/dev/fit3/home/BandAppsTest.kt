@@ -155,6 +155,24 @@ class BandAppsTest {
         assertEquals(BandApps.Status(BandApps.State.CURRENT, 4), BandApps.status(e, t))
     }
 
+    @Test fun theSameBuildWithoutItsVersionStampIsCurrent() {
+        val d = f3xFile("Counter")
+        val e = BandApps.Entry("a.f3x", "Counter", d.size, BandInstall.sha256(d), BandApps.Kind.APP, version = "1.5")
+        val history = mapOf("unstamped" to "1.5", BandInstall.sha256(d) to "1.5", "older" to "1.4")
+        val t = MutableList<BandInstall.Slot?>(16) { null }
+        t[4] = slotOf("Counter", d.size, "unstamped")
+        assertEquals(BandApps.Status(BandApps.State.CURRENT, 4), BandApps.status(e, t, history))
+        assertEquals(BandApps.State.DIFFERENT, BandApps.status(e, t).state)
+        t[4] = slotOf("Counter", d.size, "older")
+        assertEquals(BandApps.State.DIFFERENT, BandApps.status(e, t, history).state)
+        t[4] = slotOf("Counter", d.size, "unknown")
+        assertEquals(BandApps.State.DIFFERENT, BandApps.status(e, t, history).state)
+        // An imported app's version is typed by the user: only its bytes make it current.
+        val custom = e.copy(customLabel = "Mine")
+        t[4] = slotOf("Counter", d.size, "unstamped")
+        assertEquals(BandApps.State.DIFFERENT, BandApps.status(custom, t, history).state)
+    }
+
     @Test fun verifiedChecksIndexAndFormat() {
         val d = f3xFile("Counter"); val e = BandApps.Entry("a.f3x", "Counter", d.size, BandInstall.sha256(d), BandApps.Kind.APP)
         assertSame(d, BandApps.verified(e, d))
@@ -211,8 +229,13 @@ class BandAppsTest {
         val i = BandApps.parseIndex(text)
         assertEquals("1.2", i.entries[0].version)
         assertEquals("1.1", i.versionOf("Counter", BandInstall.sha256(old))); assertEquals("1.2", i.versionOf("Counter", BandInstall.sha256(d)))
-        assertNull(i.versionOf("Counter", "0".repeat(64))); assertNull(i.versionOf("Counter", null)); assertNull(i.versionOf("Dice", BandInstall.sha256(d)))
-        // Build metadata is optional in a minimal index.
+        assertNull(i.versionOf("Counter", "0".repeat(64))); assertNull(i.versionOf("Counter", null as String?)); assertNull(i.versionOf("Dice", BandInstall.sha256(d)))
+        // a slot: the history of its bytes wins over its header stamp, which covers bytes the companion does not know
+        assertEquals("1.1", i.versionOf("Counter", BandInstall.Slot("Counter", old.size, BandInstall.sha256(old), "7.0")))
+        assertEquals("7.0", i.versionOf("Counter", BandInstall.Slot("Counter", 10, "0".repeat(64), "7.0")))
+        assertNull(i.versionOf("Counter", BandInstall.Slot("Counter", 10, "0".repeat(64))))
+        assertNull(i.versionOf("Counter", null as BandInstall.Slot?))
+        // an index of an older bundle (no versions, no history) still parses
         val plain = BandApps.parseIndex("""{"apps":[${entryOf("Counter", d)}]}""")
         assertEquals("", plain.entries[0].version); assertTrue(plain.history.isEmpty()); assertNull(plain.versionOf("Counter", BandInstall.sha256(d)))
     }
@@ -323,5 +346,26 @@ class BandAppsTest {
         b.files["/user/hub/a02.f3x"] = f3xFile("Dice"); b.log.clear()
         val r2 = BandApps.removeAndList(client(b), 2, noPause, List(15) { null })
         assertTrue(r2.fresh); assertEquals(2 + 16, slotReads(b).size)
+    }
+
+    @Test fun legacyLinkBuildsAreFlaggedByVersion() {
+        assertEquals(1, BandApps.compareVersions("1.10", "1.9")); assertEquals(0, BandApps.compareVersions("1.4", "1.4.0")); assertNull(BandApps.compareVersions("1.x", "1.0"))
+        assertTrue(BandApps.needsLinkUpdate("Map", "1.47")); assertTrue(BandApps.needsLinkUpdate("Map", "1.9"))
+        assertFalse(BandApps.needsLinkUpdate("Map", "1.48")); assertTrue(BandApps.needsLinkUpdate("WhatsApp viewer", "1.14"))
+        assertFalse(BandApps.needsLinkUpdate("WhatsApp viewer", "1.15")); assertTrue(BandApps.needsLinkUpdate("Home controls", "1.0"))
+        assertFalse(BandApps.needsLinkUpdate("Home controls", "1.7")); assertFalse(BandApps.needsLinkUpdate("Home controls", null))
+        assertFalse(BandApps.needsLinkUpdate("Music", "1.0"))
+    }
+
+    @Test fun anImportedAppsVersionComesFromItsHeaderElseItsFileNameElseIsTyped() {
+        for ((name, v) in listOf("Dice-v1.5.f3x" to "1.5", "dice-V2.f3x" to "2", "My-App-v1.5.3.f3x" to "1.5.3", "Dice-v1.5-beta.f3x" to "1.5-beta",
+                "Dice-v1.5 (1).f3x" to "1.5", "Dice-v1.5(2).F3X" to "1.5"))
+            assertEquals(name, v, CustomBandApps.versionFromFileName(name))
+        for (name in listOf("Dice.f3x", "Dice-1.5.f3x", "Dice-v1.5.f3x.zip", "Dice-v.f3x", "Dice-v1.5-longsuffix.f3x", "1234", null))
+            assertNull(name, CustomBandApps.versionFromFileName(name))
+        val unstamped = F3x.parse(f3xFile("Dice")); val stamped = F3x.parse(f3xFile("Dice", version = "1.7"))
+        assertEquals("1.7", CustomBandApps.suggestedVersion(stamped, "Dice-v1.5.f3x"))
+        assertEquals("1.5", CustomBandApps.suggestedVersion(unstamped, "Dice-v1.5.f3x"))
+        assertEquals("", CustomBandApps.suggestedVersion(unstamped, "Dice.f3x"))
     }
 }

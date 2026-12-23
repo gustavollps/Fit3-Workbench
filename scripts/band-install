@@ -22,7 +22,7 @@ adb can reach the phone over USB or the network (for example `adb connect <phone
     scripts/band-install [-s SERIAL] notices                               # read only: the band's notice history (seq_id probe); raw file kept in the app's files/bandread/
     scripts/band-install [-s SERIAL] read /user/mapapp.txt [--out FILE]    # read only: any one file under /user/ on the band; text is printed, binary shown as hex, the raw bytes kept in the app's files/bandread/ (--out copies them here)
     scripts/band-install [-s SERIAL] storage                               # read only: the size of every file this project keeps on the band (slots, data, probe files) and their total; the band's free space is NOT reported (no safe command is known)
-    scripts/band-install [-s SERIAL] push NAME FILE                        # copy FILE to ONE fixed band path chosen by NAME (opuscodec -> /user/opuscodec.f3x, opusclip -> /user/opusclip.f3oc; max 256 KiB each; no other names or paths). Not a hub app: it never appears in the Hub. The companion writes, reads back byte for byte and reports the SHA-256
+    scripts/band-install [-s SERIAL] push NAME FILE                        # copy FILE to ONE fixed band path chosen by NAME (opuscodec -> /user/appdata/music/opuscodec.f3x, kbddict -> /user/appdata/kbd/ptbr.dic, kbddict_en -> /user/appdata/kbd/en.dic; size caps in PUSH_TARGETS; no other names or paths). Not a hub app: it never appears in the Hub. The companion writes, reads back byte for byte and reports the SHA-256
     scripts/band-install [-s SERIAL] maptest --slot 0 --force              # replace slot 0 with a synthetic 512 KiB map
     scripts/band-install [-s SERIAL] firmware-push PACKAGE.bin             # FIRMWARE: validates the package on the PC and copies it to the phone's Download folder; flashing is done by the user in the companion's Settings > Advanced > Firmware update card. Starts nothing
     scripts/band-install [-s SERIAL] status [TASK]                         # a task's state and details (default: the newest)
@@ -59,7 +59,7 @@ FW_PUSH_DIR = "/sdcard/Download"      # the phone's Download folder: the card's 
 FW_MIN, FW_MAX = 10 << 20, 40 << 20
 VALIDATOR = Path(__file__).resolve().parent.parent / ".research/fit3-toolkit/src/firmware/validate_fwd.py"
 # The only files `push` may send: NAME -> (band path, max bytes). Mirrors BandLibs.CATALOG in the companion, which is the authority: it never takes a path from the request.
-PUSH_TARGETS = {"opuscodec": ("/user/opuscodec.f3x", 256 * 1024), "opusclip": ("/user/opusclip.f3oc", 256 * 1024), "musictest": ("/user/music000.f3sb", 2 * 1024 * 1024)}
+PUSH_TARGETS = {"opuscodec": ("/user/appdata/music/opuscodec.f3x", 256 * 1024), "kbddict": ("/user/appdata/kbd/ptbr.dic", 1536 * 1024), "kbddict_en": ("/user/appdata/kbd/en.dic", 1536 * 1024)}
 PUSH_DIR = "/storage/emulated/0/Android/data/" + PKG + "/files/push"      # the companion reads <PUSH_DIR>/<NAME>.bin and deletes it after the task
 FINAL = {"DONE", "FAILED", "REJECTED", "INTERRUPTED"}
 APP_NAMES = {name.replace("_", "-"): name for name, _kind in REPO_APPS}

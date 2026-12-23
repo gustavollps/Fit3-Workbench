@@ -37,11 +37,7 @@ class CommandJob : JobService() {
                             params.completeWork(item)
                             continue
                         }
-                        val reply = Backend(settings).execute(command)
-                        // The outcome is only logged: nothing is posted to the band after a command.
-                        val message = if (reply.status == Protocol.ACCEPTED) "${Settings.commandLabels[command.device - 1]} accepted" else "Failed/unknown (${reply.status}); do not retry blindly"
-                        android.util.Log.i("CommandJob", message)
-                        if (!stop.get()) BandResult.send(this, command.device, reply.status)
+                        CommandRunner.run(settings, command) { device, status -> if (!stop.get()) BandResult.send(this, device, status) }
                     }
                     if (!stop.get()) { WorkAdmission.release(this, issued); params.completeWork(item) }
                 }
@@ -68,6 +64,14 @@ object WorkAdmission {
     /** Commit before network: process death after dispatch cannot cause a second toggle. */
     @Synchronized fun beginDispatch(context: Context, nonce: String): Boolean {
         if (runCatching { java.util.UUID.fromString(nonce) }.isFailure) return false
+        return commitTombstone(context, nonce)
+    }
+    /** Same persisted tombstone for the BLE route, whose key is `ble-<id>-<device>-<arrival bucket>` (not a UUID). */
+    @Synchronized fun beginDispatchKey(context: Context, key: String): Boolean {
+        if (!key.startsWith("ble-")) return false
+        return commitTombstone(context, key)
+    }
+    private fun commitTombstone(context: Context, nonce: String): Boolean {
         val prefs = context.getSharedPreferences("scene-dispatch", Context.MODE_PRIVATE)
         val dispatched = prefs.getStringSet("ids", emptySet())!!.toMutableSet()
         if (nonce in dispatched) return false

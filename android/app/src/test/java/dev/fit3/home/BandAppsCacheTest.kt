@@ -9,6 +9,7 @@ class BandAppsCacheTest {
         val slots = MutableList<BandInstall.Slot?>(BandInstall.SLOTS) { null }
         slots[3] = BandInstall.Slot(null, 8, "a".repeat(64))
         slots[8] = BandInstall.Slot("Map", 27732, "b".repeat(64))
+        slots[9] = BandInstall.Slot("Dice", 4000, "c".repeat(64), "1.5")
         val snapshot = BandAppsCache.Snapshot(slots, 1_800_000_000_000L)
         assertEquals(snapshot, BandAppsCache.decode(BandAppsCache.encode(snapshot)))
         assertNull(BandAppsCache.decode(null))

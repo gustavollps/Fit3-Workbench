@@ -7,7 +7,7 @@ class MapSendTest {
     @Test fun writesAndVerifiesMapFile() {
         val b = MockBand(); val data = ByteArray(90_000) { (it * 5).toByte() }
         MapSend.write(BandFiles(b.input, b.output) { }, data)
-        assertArrayEquals(data, b.files["/user/map.bin"])
+        assertArrayEquals(data, b.files[MapSlots.maps[0]])
     }
 
     @Test fun refusedWriteFails() {

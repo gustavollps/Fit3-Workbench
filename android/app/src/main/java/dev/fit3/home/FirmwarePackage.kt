@@ -104,8 +104,9 @@ object FirmwareCatalog {
     data class Entry(val file: String, val sha256: String, val size: Int, val summary: String, val patched: Boolean)
 
     val ENTRIES = listOf(
-        Entry("out-music-native-3.bin", "7ec439fff1a8179d52a08117d27962b5e3d3ef069c2d1043cc72ef909bf3af90", 18_270_330, "Hub and original tiles, native Music control with stock volume, queue and row tap", true),
-        Entry("out-ring-pin-left8.bin", "c2477cd38dc98a337b7ef224b7be027004900377c9c9feefeb718eaa7d677719", 18_269_354, "Hub, tiles, ring and GPS pin", true),
+        Entry("fit3-firmware-v1.3.bin", "50bfcdaee0ddc77e5bd73a7ab88fd533cb2e72b0e2290d27a2cf59d7659bdf80", 18_273_520, "v1.3: v1.2 plus the caller name on the call screen (WhatsApp and phone calls)", true),
+        Entry("fit3-firmware-v1.2.bin", "c58f47c331981be0c56b031438ce54e58f0b0a724526befe9f2ec77ffc695d18", 18_272_617, "v1.2: v1.1 plus the Write reply row for a keyboard app", true),
+        Entry("fit3-firmware-v1.1.bin", "10d24488bfdc4040f6566f8375695cc2124cfb5865d5877d1e5d401e3a756c3c", 18_270_883, "v1.1: Hub, original tiles, native Music, GPS pin, WhatsApp actions", true),
         Entry("stock-aza3.bin", "25e692badec82afe111c517c19c5dbdb1d28c8558c2b027143c43f5c8d05998a", 0, "Original Samsung R390XXU0AZA3: removes the Hub and the Bluetooth patches", false),
     )
 

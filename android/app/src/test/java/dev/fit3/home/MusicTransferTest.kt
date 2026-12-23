@@ -27,9 +27,9 @@ class MusicTransferTest {
     @Test fun sendsFixedPathsAndVerifiesBoth() {
         val band = MockBand(mutableMapOf(BandSpace.PATH to probe(1, 20_000_000, 1)))
         send(band)
-        assertArrayEquals(track(), band.files["/user/music002.f3sb"])
+        assertArrayEquals(track(), band.files["/user/appdata/music/t002.f3sb"])
         assertTrue(band.log.first().startsWith("061${BandSpace.PATH}"))
-        assertTrue(band.log.count { it.startsWith("061/user/music0") } == 1)      // the slot's read-back
+        assertTrue(band.log.count { it.startsWith("061/user/appdata/music/t0") } == 1)      // the slot's read-back
     }
     @Test fun acceptsTrackLargerThanOldLimitAndRejectsOverNewLimit() {
         val frames = (7 * 1024 * 1024 / 83) + 1
@@ -43,7 +43,7 @@ class MusicTransferTest {
     @Test fun noSpaceReadingDoesNotBlockTheSend() {
         val band = MockBand()
         send(band)
-        assertArrayEquals(track(), band.files["/user/music002.f3sb"])
+        assertArrayEquals(track(), band.files["/user/appdata/music/t002.f3sb"])
     }
     @Test fun refusesWhenTheBackgroundReadingShowsTooLittleSpace() {
         for (measurement in listOf(probe(1, 5_000_000, 90_000_000), probe(1, 0, 90_000_000))) {
@@ -55,7 +55,7 @@ class MusicTransferTest {
     @Test fun singleDeviceUsesNandSpace() {
         val band = MockBand(mutableMapOf(BandSpace.PATH to "SP1 0\nuser -1 -1\nnand 20000000 100000000\n".toByteArray()))
         send(band)
-        assertNotNull(band.files["/user/music002.f3sb"])
+        assertNotNull(band.files["/user/appdata/music/t002.f3sb"])
     }
     @Test fun rejectsBadTrackBeforeWriting() {
         val band = MockBand(mutableMapOf(BandSpace.PATH to probe(1, 20_000_000, 1)))
@@ -67,20 +67,20 @@ class MusicTransferTest {
     private fun writes(band: MockBand) = band.log.filter { it.startsWith("33bin,") }
 
     @Test fun expectEmptyRefusesANonEmptyDestinationWithoutWritingAnything() {
-        val band = MockBand(mutableMapOf("/user/music002.f3sb" to trackHeader("Keep me") + ByteArray(900)))
-        val before = band.files["/user/music002.f3sb"]!!.copyOf()
+        val band = MockBand(mutableMapOf("/user/appdata/music/t002.f3sb" to trackHeader("Keep me") + ByteArray(900)))
+        val before = band.files["/user/appdata/music/t002.f3sb"]!!.copyOf()
         var beforeRan = false
         val e = assertThrows(BandFiles.BandException::class.java) { MusicTransfer.sendFiles(client(band), track(), 2, expectEmpty = true, before = { beforeRan = true }) }
         assertTrue(e.message, e.message!!.contains("Slot 3 now holds a song"))
         assertFalse(beforeRan); assertTrue(writes(band).isEmpty())
-        assertArrayEquals(before, band.files["/user/music002.f3sb"])
+        assertArrayEquals(before, band.files["/user/appdata/music/t002.f3sb"])
     }
 
     @Test fun expectEmptyAcceptsAMissingOrClearedDestination() {
         for (existing in listOf<ByteArray?>(null, MusicBand.TOMBSTONE.copyOf())) {
-            val band = MockBand(mutableMapOf<String, ByteArray>().also { if (existing != null) it["/user/music002.f3sb"] = existing })
+            val band = MockBand(mutableMapOf<String, ByteArray>().also { if (existing != null) it["/user/appdata/music/t002.f3sb"] = existing })
             MusicTransfer.sendFiles(client(band), track(), 2, expectEmpty = true)
-            assertArrayEquals(track(), band.files["/user/music002.f3sb"])
+            assertArrayEquals(track(), band.files["/user/appdata/music/t002.f3sb"])
         }
     }
 
@@ -137,9 +137,9 @@ class MusicTransferTest {
     }
 
     @Test fun withoutExpectEmptyAnExistingSongIsOverwrittenAsBefore() {
-        val band = MockBand(mutableMapOf("/user/music002.f3sb" to trackHeader("Old") + ByteArray(900)))
+        val band = MockBand(mutableMapOf("/user/appdata/music/t002.f3sb" to trackHeader("Old") + ByteArray(900)))
         send(band)
-        assertArrayEquals(track(), band.files["/user/music002.f3sb"])
+        assertArrayEquals(track(), band.files["/user/appdata/music/t002.f3sb"])
     }
 
     @Test fun checkSpaceFalseSkipsTheSpaceReadingEvenWhenItWouldRefuse() {
@@ -147,19 +147,19 @@ class MusicTransferTest {
         assertThrows(BandFiles.BandException::class.java) { MusicTransfer.sendFiles(client(tight()), track(), 2) }
         val band = tight()
         MusicTransfer.sendFiles(client(band), track(), 2, checkSpace = false)
-        assertArrayEquals(track(), band.files["/user/music002.f3sb"])
+        assertArrayEquals(track(), band.files["/user/appdata/music/t002.f3sb"])
         assertTrue(band.log.none { it.startsWith("061${BandSpace.PATH}") })
     }
 
     @Test fun beforeRunsOnTheSessionAfterTheChecksAndBeforeTheFirstWrite() {
-        val band = MockBand(mutableMapOf("/user/music002.f3sb" to MusicBand.TOMBSTONE.copyOf()))
+        val band = MockBand(mutableMapOf("/user/appdata/music/t002.f3sb" to MusicBand.TOMBSTONE.copyOf()))
         var calls = 0; var writesSeen = -1; var destReadSeen = false
         MusicTransfer.sendFiles(client(band), track(), 2, expectEmpty = true, before = { f ->
-            calls++; writesSeen = writes(band).size; destReadSeen = band.log.any { it.startsWith("061/user/music002") }
+            calls++; writesSeen = writes(band).size; destReadSeen = band.log.any { it.startsWith("061/user/appdata/music/t002") }
             assertNotNull(f)
         })
         assertEquals(1, calls); assertEquals(0, writesSeen); assertTrue(destReadSeen)
-        assertArrayEquals(track(), band.files["/user/music002.f3sb"])
+        assertArrayEquals(track(), band.files["/user/appdata/music/t002.f3sb"])
     }
 
     @Test fun aFailingBeforeStopsTheSendWithoutWritingTheSongOrTheAddress() {
@@ -207,7 +207,10 @@ class MusicTransferTest {
         val r = MusicTransfer.settleBatch(client(band), batch, now = c::now, sleep = c::sleep)
         assertEquals(listOf(4), r.byReadBack); assertTrue(r.byHash.isEmpty())
         assertEquals(1, band.log.count { it.startsWith("061" + MusicTransfer.path(4)) })
-        assertEquals(MusicHashVerify.Settle.ACK_MS, c.t)
+        assertTrue(c.t >= MusicHashVerify.Settle.FIRST_ANSWER_MS && c.t < MusicHashVerify.Settle.FIRST_ANSWER_MS + MusicHashVerify.Settle.POLL_MS)
+        // the silent band was asked again under later sequences (a freshly loaded engine answers only a token it did not find first)
+        assertTrue(batch.seq > 1)
+        assertArrayEquals(MusicHashVerify.buildRequest(batch.token(batch.seq), listOf(4)), band.files[MusicHashVerify.REQUEST_PATH])
         // a corrupted stored file fails the read-back
         val bad = MockBand(); val b2 = hybrid(bad, 4); bad.files[MusicTransfer.path(4)] = track().also { it[90] = 0x55 }
         bad.files[MusicHashVerify.RESULT_PATH] = bandHashResult(b2.token(1), listOf(Triple(4, MusicHashVerify.Status.FAILED, null)))

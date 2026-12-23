@@ -6,6 +6,7 @@ Notifications and transferred photos are synthetic; this does not test Bluetooth
 Android URI permissions, native notification buttons, or physical gestures/panning.
 """
 import io
+import re
 import struct
 import zlib
 from emu_harness import Harness, make_parser, prepare, hub_virtual, children
@@ -14,13 +15,14 @@ from probe_lvgl import A
 from rig import Rig
 
 parser = make_parser(__doc__, hub_options=False)
+parser.add_argument("--appdata-present", action="store_true", help="start with the app data folder already on the band: no open may call mkdir_p")
 args = parser.parse_args(); args.install = []
 env = prepare(args, kind="project-hub")
 
 CAMERA = "\U0001F4F7 Photo"
 class Capture(Harness):
     def __init__(self):
-        super().__init__(env, hub_virtual(args, "whatsapp_viewer"), writable=lambda p: p == "/user/noticedump.txt" or p.startswith("/user/wac"))
+        super().__init__(env, hub_virtual(args, "whatsapp_viewer"), writable=lambda p: p == "/user/noticedump.txt" or p.startswith("/user/appdata/whatsapp/wac"))
         self.notices = [(1, 11, "com.whatsapp", "First", 1700000000123, CAMERA),
                         (2, 12, "com.whatsapp", "Second", 1700000001456, CAMERA),        # three records of one band stack (same key and title)
                         (2, 8, "com.whatsapp", "Second", 1700000000456, CAMERA),
@@ -72,7 +74,14 @@ argument = s.opens[-1][2]; record = 0x200fb4e4 + 0x10 * 0x30
 mailbox=0x200f6bf4; site=0x2c1d17f2; hook=0x2c3a1000
 e.write(mailbox, struct.pack("<IIII", 0x31484157, 1, 11, s.tick))
 e.w32(0x200f6be0, 0)
+# App data folder: missing on the first open unless --appdata-present; the app creates it with exactly one mkdir_p, and no later open calls it again.
+APPDATA = "/user/appdata/whatsapp"
+if args.appdata_present: s.dirs.add(APPDATA)
+else: s.absent_dirs.add(APPDATA)
+mk_before = len(s.mkdirs)   # the launcher boot already ensured /user/hub
 app = e.call(e.u32(record + 0x1c) & ~1, argument, max_insns=400_000_000)
+assert s.mkdirs[mk_before:] == ([] if args.appdata_present else [APPDATA]), s.mkdirs[mk_before:]
+print("appdata folder", "present: no mkdir_p" if args.appdata_present else "missing: mkdir_p once", flush=True)
 assert e.u32(mailbox) == 0x31484157 and not s.sent, "stock firmware must not consume a mailbox"
 e.w32(record + 0x10, app); e.call(e.u32(record + 0x24) & ~1, 0, 0, 0)
 def click(o): e.call(A["event_send"], o, 7, 0, max_insns=400_000_000)
@@ -100,33 +109,34 @@ def command(timestamp, title, text=CAMERA): return f"WA PHOTO {timestamp} {finge
 def back(): e.call(A["event_send"], app, 12, 0, max_insns=400_000_000)
 def bubble(image): return bool(e.u32(image + 0x24) & (1 << 15))
 def deliver(seq, timestamp):
-    s.virtual["/user/waphoto.bin"] = photo(seq); s.virtual["/user/waphotost.bin"] = status(seq, timestamp); pump()
+    s.virtual["/user/appdata/whatsapp/waphoto.bin"] = photo(seq); s.virtual["/user/appdata/whatsapp/waphotost.bin"] = status(seq, timestamp); pump()
     for path, data in s.written.items():                       # the band's cache copies become readable
-        if path.startswith("/user/wac") and path != "/user/wacidx.bin": s.virtual[path] = bytes(data)
+        if path.startswith("/user/appdata/whatsapp/wac") and path != "/user/appdata/whatsapp/wacidx.bin": s.virtual[path] = bytes(data)
 def sent(): return len(s.sent)
+def is_req(entry, cmd): return entry[0] == 0xFFFFFFFE and re.fullmatch(r"F3C2:[0-9A-F]{2}:" + re.escape(cmd), entry[1]) is not None   # BLE reserved-seq text frame; the command id varies
 # Picture is the last root child: image, status, zoom out, zoom in, previous, next.
 picture = children(e, app)[-1]; image, message, minus, plus, older, newer = children(e, picture)
 assert hidden(picture)
 assert "Chat" not in labels(app) and "Fit 3 Link" not in labels(app), "only notifications with the camera emoji are listed"
-click(find("First")); assert s.sent[-1] == (50, command(1700000000123, "First")), s.sent
+click(find("First")); assert is_req(s.sent[-1], command(1700000000123, "First")), s.sent
 deliver(1, 1700000000123)
 assert hidden(message) and hidden(older) and hidden(newer), "a picture alone in its band stack has no arrows"
 back(); assert hidden(picture), "back from picture returns to the list"
 # "Second": the newest of three band records stacked in one notification (056, 456, 1456).
 T = 1700000001456
-click(find("Second")); assert s.sent[-1] == (50, command(T, "Second")), s.sent
+click(find("Second")); assert is_req(s.sent[-1], command(T, "Second")), s.sent
 assert not hidden(picture) and "Requesting photo..." in labels(picture)
-s.virtual["/user/waphotost.bin"] = status(2, 1700000000123); pump()
+s.virtual["/user/appdata/whatsapp/waphotost.bin"] = status(2, 1700000000123); pump()
 assert "Requesting photo..." in labels(picture), "response for another timestamp must be ignored"
 deliver(2, T)
 assert hidden(message) and not hidden(older) and hidden(newer), "the stack's newest picture: only the previous arrow"
 assert bubble(image); click(plus); assert not bubble(image), "zoom must retain pan gestures"
-s.tick += 1000; click(older); assert s.sent[-1] == (50, command(T - 1000, "Second")), "a step asks for that band record's own picture"
+s.tick += 1000; click(older); assert is_req(s.sent[-1], command(T - 1000, "Second")), "a step asks for that band record's own picture"
 deliver(3, T - 1000)
 assert hidden(message) and not hidden(older) and not hidden(newer) and bubble(image), "the middle picture: both arrows, back at full view"
 n = sent(); click(newer); assert sent() == n and hidden(newer) and not hidden(older), "stepping back to a seen picture uses the band's copy"
 click(older); assert sent() == n and not hidden(newer), "and so does stepping forward again"
-click(older); assert s.sent[-1] == (50, command(T - 1400, "Second")), s.sent
+click(older); assert is_req(s.sent[-1], command(T - 1400, "Second")), s.sent
 deliver(4, T - 1400)
 assert hidden(older) and not hidden(newer), "the stack's oldest picture: only the next arrow"
 n = sent(); click(newer); click(newer); assert sent() == n and hidden(newer), "the whole stack is cached"
@@ -152,8 +162,9 @@ e.write(mailbox, struct.pack("<IIII", 0x31484157, 2, 12, s.tick))
 app = e.call(e.u32(record + 0x1c) & ~1, argument, max_insns=400_000_000)
 assert e.u32(mailbox)==0, "fresh handoff must be consumed"
 assert e.u32(0x200f6be0)==0x57414732, "opening the viewer must arm recognized firmware"
-assert s.sent[-1] == (50, command(1700000001456, "Second")), s.sent     # the new instance's cache index is empty (the index file is not handed back)
+assert is_req(s.sent[-1], command(1700000001456, "Second")), s.sent     # the new instance's cache index is empty (the index file is not handed back)
 assert "Requesting photo..." in labels(app)
 e.call(0x2c27b164, app, max_insns=400_000_000)
+assert s.mkdirs[mk_before:] == ([] if args.appdata_present else [APPDATA]), ("a later open created the folder again", s.mkdirs[mk_before:])
 s.assert_clean("WhatsApp viewer")
 print("WhatsApp viewer selection, matching, stack steps, cache, History, zoom and back checks passed")

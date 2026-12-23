@@ -36,12 +36,13 @@ object BandInstall {
 
     fun slotPath(n: Int): String { if (n !in 0 until SLOTS) throw InstallException("the slot must be 0..${SLOTS - 1}"); return "/user/hub/a%02d.f3x".format(n) }
 
-    /** null = no file; name null = a tombstone or a file the hub ignores. */
-    data class Slot(val name: String?, val size: Int, val sha256: String? = null)
+    /** null = no file; name null = a tombstone or a file the hub ignores. [version] is the one stamped in the header ([F3x.version]), null when unstamped. */
+    data class Slot(val name: String?, val size: Int, val sha256: String? = null, val version: String? = null)
 
     fun readSlot(files: BandFiles, n: Int): Slot? {
         val data = files.read(slotPath(n), READ_LIMIT) ?: return null
-        return Slot(runCatching { F3x.parse(data).name }.getOrNull(), data.size, sha256(data))
+        val app = runCatching { F3x.parse(data) }.getOrNull()
+        return Slot(app?.name, data.size, sha256(data), app?.version)
     }
 
     fun list(files: BandFiles, pause: (Long) -> Unit = { Thread.sleep(it) }, onSlot: (done: Int) -> Unit = {}): List<Slot?> {
@@ -100,7 +101,7 @@ object BandInstall {
             if (old?.name != null && old.name != app.name && !force) throw InstallException("slot $n holds \"${old.name}\": use force to overwrite it")
         }
         writeChecked(files, slotPath(n), data, progress)
-        val after = table?.toMutableList()?.also { it[n] = Slot(app.name, data.size, sha256(data)) }
+        val after = table?.toMutableList()?.also { it[n] = Slot(app.name, data.size, sha256(data), app.version) }
         return Installed(n, app.name, data.size, old?.name, after, scanned, mismatch)
     }
 
@@ -187,6 +188,12 @@ object BandInstall {
 
     fun writeShortcutsCfg(files: BandFiles, data: ByteArray, progress: (InstallProgress.Step) -> Unit = {}): List<Int> { val cells = decodeShortcutsCfg(data); writeChecked(files, SHORTCUTS_CFG, data, progress); return cells }
 
+    /** Writes the reply keyboard selection: a valid [ReplyKeyboard.encode] result or the None marker, nothing else (16 bytes, one fixed path). */
+    fun writeKbdCfg(files: BandFiles, data: ByteArray) {
+        if (ReplyKeyboard.decode(data) == null && !data.contentEquals(ReplyKeyboard.NONE_MARKER)) throw InstallException("kbd.cfg: not a valid selection")
+        writeChecked(files, ReplyKeyboard.PATH, data)
+    }
+
     /** What a failed write leaves behind, and how to recover (a partly written file fails its CRC, so the hub and tiles never run it). */
     fun afterFailedWrite(path: String) = "$path may now be empty or damaged (the earlier copy is overwritten); the hub and tiles ignore it. " +
         "Run the same command again. If writes keep failing, restart the band: an interrupted transfer can block later writes until it restarts."
@@ -206,7 +213,8 @@ object BandInstall {
 /** The .f3x format of the toolkit (src/f3x/f3x.py parse): the same checks the hub makes before it loads an app. */
 object F3x {
     class F3xException(message: String) : Exception(message)
-    data class App(val name: String, val imageSize: Int)
+    /** [version]: stamped by our builder in the reserved header bytes ([version]), null when the file has none. */
+    data class App(val name: String, val imageSize: Int, val version: String? = null)
 
     private const val HEADER = 64
     private const val ICON = 64 * 32 + 64
@@ -230,6 +238,21 @@ object F3x {
         if (name[23] != 0.toByte() || name[0] == 0.toByte()) throw F3xException("bad name")
         val text = String(name, Charsets.US_ASCII).trimEnd('\u0000')
         if (text.any { it.code > 0x7e }) throw F3xException("bad name")
-        return App(text, isz.toInt())
+        return App(text, isz.toInt(), version(data))
+    }
+
+    private val VERSION = Regex("[0-9A-Za-z.+_-]{1,10}")
+
+    /**
+     * The app version stamped in the 12 reserved header bytes (offset 52): 'V', 1..10 characters of [VERSION], NUL padding.
+     * Not covered by the CRC, ignored by the hub. Null when absent or malformed. Mirror of watch/f3x_version.py read.
+     */
+    fun version(data: ByteArray): String? {
+        if (data.size < HEADER || data[52] != 'V'.code.toByte()) return null
+        val field = data.copyOfRange(53, HEADER)
+        val end = field.indexOf(0)
+        if (end < 0 || (end until field.size).any { field[it] != 0.toByte() }) return null
+        val text = String(field, 0, end, Charsets.US_ASCII)
+        return text.takeIf { VERSION.matches(it) }
     }
 }

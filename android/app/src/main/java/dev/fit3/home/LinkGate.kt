@@ -20,7 +20,7 @@ enum class LinkDestination { BAND, TILES, SHORTCUTS, BAND_APPS, MAP, TODO, HOME,
             label == "Band face" -> BAND
             label == "To-do sync" -> TODO
             label == "Home controls result" -> HOME
-            label.startsWith("Band data check") -> SETTINGS
+            label.startsWith("Band data check") || label == CallNameLink.WHO -> SETTINGS
             label.startsWith("GPS ") || label.startsWith("Map ") -> MAP
             else -> SETTINGS_ADVANCED // "Band install/read (...)" is the PC tool; "Position probe" and unknown holders: Settings > Advanced
         }

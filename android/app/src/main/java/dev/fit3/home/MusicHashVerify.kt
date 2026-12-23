@@ -14,8 +14,8 @@ import java.util.zip.CRC32
  * Pure Kotlin: no Android dependencies.
  */
 object MusicHashVerify {
-    const val REQUEST_PATH = "/user/musicrefresh.bin"
-    const val RESULT_PATH = "/user/musichash.bin"
+    const val REQUEST_PATH = MusicTransfer.REFRESH_PATH
+    const val RESULT_PATH = "${MusicTransfer.DIR}/hash.bin"
     const val TOKEN_BYTES = 8
     const val MAX_SLOTS = 32
     const val REQUEST_HEADER = 16
@@ -195,6 +195,15 @@ object MusicHashVerify {
             items[slot] = Pending(slot, expected, source); seq++
             return buildRequest(token(), slots)
         }
+        /**
+         * The same slots under a new request sequence. A Music engine that loaded after the last request only notes the token it finds (watch/music_app.c
+         * `eng_poll`), so only a later token is answered; the band carries DONE entries across tokens of one batch, so nothing is hashed twice.
+         */
+        fun reissue(): ByteArray {
+            require(items.isNotEmpty()) { "empty batch" }
+            seq++
+            return buildRequest(token(), slots)
+        }
         /** A result for one of this batch's requests (an earlier request's results are as good: no slot is rewritten in a batch). */
         fun owns(token: ByteArray): Boolean {
             if (token.size != TOKEN_BYTES || !token.copyOf(BATCH_ID_BYTES).contentEquals(id)) return false
@@ -215,8 +224,19 @@ object MusicHashVerify {
      * docs/verification/music.md) and the band's poll cadence (watch/musichash.h): nothing here is measured end to end.
      */
     object Settle {
-        /** No result of this batch at all within this time: an engine that does not answer (old build, playing, foreground): read back. Covers one slow poll (10 s). */
+        /** Slack added to the band's hashing time before a batch with contact counts as stalled ([stallMs]). Covers one slow poll (10 s). */
         const val ACK_MS = 15_000L
+        /**
+         * No result of this batch at all within this time, counted from the first request: the band is told the check is stuck ([NoAnswer]), or, without
+         * a [NoAnswer], every song is read back. A Music engine parked with the app closed reads its request file only on its heartbeat (`EP_PARK_BEAT_MS`,
+         * 20 s, watch/enginepolicy.h) plus one `MRF_POLL_MS` (10 s); the band then writes PENDING at once, so 35 s covers it. An engine that is not loaded
+         * (Music not opened since the band restarted) never answers in time.
+         */
+        const val FIRST_ANSWER_MS = 35_000L
+        /** While no result came, the request is written again under a new token this often ([Batch.reissue]), so a Music engine opened meanwhile answers. */
+        const val REISSUE_MS = 15_000L
+        /** After [FIRST_ANSWER_MS] with a [NoAnswer] shown, the longest further wait (re-sending the request) before every song is read back anyway. */
+        const val NO_ANSWER_MAX_MS = 5 * 60_000L
         /** The least wait for a first answer when the first request was written long before the settle began (the band polls its request file every 10 s). */
         const val MIN_ACK_MS = 5_000L
         const val POLL_MS = 1_500L
@@ -235,35 +255,53 @@ object MusicHashVerify {
     /** The token a whole-length result file carries, or null. */
     fun resultToken(bytes: ByteArray?): ByteArray? = if (bytes != null && bytes.size == RESULT_BYTES) bytes.copyOfRange(8, 8 + TOKEN_BYTES) else null
 
+    /** What the user sees while the band does not answer (MusicTab: a popup). [show] once the first-answer window passed, [close] when the wait ends
+     *  (an answer, the user's choice, or the end of [Settle.NO_ANSWER_MAX_MS]); [readBack] true = stop waiting and read every song back now. */
+    interface NoAnswer { fun show(); fun readBack(): Boolean; fun close() }
+
     /**
-     * Polls [read] until every slot of [batch] has an answer, the band never answered ([Settle.ACK_MS]) or stopped making progress
-     * ([Settle.stallMs]). Returns the best outcome per slot: Verified, a mismatch (failure), BandFailed or Missing (the caller reads those back).
+     * Polls [read] until every slot of [batch] has an answer, the band never answered or stopped making progress ([Settle.stallMs]). While nothing
+     * came, the request is re-sent through [reissue] every [Settle.REISSUE_MS]. No answer within [Settle.FIRST_ANSWER_MS]: without [noAnswer] the
+     * wait ends; with it, [NoAnswer.show] and the wait goes on until an answer, [NoAnswer.readBack] or [Settle.NO_ANSWER_MAX_MS].
+     * Returns the best outcome per slot: Verified, a mismatch (failure), BandFailed or Missing (the caller reads those back).
      */
-    fun settle(batch: Batch, read: () -> ByteArray?, now: () -> Long, sleep: (Long) -> Unit, activity: () -> Unit = {}): Map<Int, SlotOutcome> {
+    fun settle(batch: Batch, read: () -> ByteArray?, now: () -> Long, sleep: (Long) -> Unit, activity: () -> Unit = {},
+               reissue: ((ByteArray) -> Unit)? = null, noAnswer: NoAnswer? = null): Map<Int, SlotOutcome> {
         val expected = batch.pending.associate { it.slot to it.expected }
         val out = LinkedHashMap<Int, SlotOutcome>().apply { expected.keys.forEach { put(it, SlotOutcome.Missing(null)) } }
-        val start = now(); var contact = false; var lastProgress = start
+        val start = now(); var contact = false; var lastProgress = start; var lastIssue = start; var shown = false
         // The first request was written during the transfer; the band has had that long to answer it already.
-        val ackDeadline = maxOf(batch.firstRequestAt.takeIf { it in 0..start } ?: start, start - (Settle.ACK_MS - Settle.MIN_ACK_MS)) + Settle.ACK_MS
-        while (expected.isNotEmpty()) {
-            activity()
-            val bytes = read()
-            val token = resultToken(bytes)
-            if (token != null && batch.owns(token)) {
-                val v = verify(expected, bytes, token)
-                if (v is Verification.Checked) {
-                    var progressed = !contact
-                    contact = true
-                    for ((slot, o) in v.slots) if (Settle.rank(o) > Settle.rank(out.getValue(slot))) { out[slot] = o; progressed = true }
-                    if (progressed) lastProgress = now()
+        var ackDeadline = maxOf(batch.firstRequestAt.takeIf { it in 0..start } ?: start, start - (Settle.FIRST_ANSWER_MS - Settle.MIN_ACK_MS)) + Settle.FIRST_ANSWER_MS
+        try {
+            while (expected.isNotEmpty()) {
+                activity()
+                val bytes = read()
+                val token = resultToken(bytes)
+                if (token != null && batch.owns(token)) {
+                    val v = verify(expected, bytes, token)
+                    if (v is Verification.Checked) {
+                        var progressed = !contact
+                        contact = true
+                        if (shown) { shown = false; noAnswer?.close() }
+                        for ((slot, o) in v.slots) if (Settle.rank(o) > Settle.rank(out.getValue(slot))) { out[slot] = o; progressed = true }
+                        if (progressed) lastProgress = now()
+                    }
                 }
+                if (out.values.all { Settle.rank(it) > 0 }) break
+                val t = now()
+                val largest = batch.pending.filter { Settle.rank(out.getValue(it.slot)) == 0 }.maxOf { it.expected.size }
+                if (contact) { if (t - lastProgress >= Settle.stallMs(largest)) break }
+                else {
+                    if (shown && noAnswer!!.readBack()) break
+                    if (t >= ackDeadline) {
+                        if (noAnswer == null || shown) break
+                        shown = true; noAnswer.show(); ackDeadline = t + Settle.NO_ANSWER_MAX_MS
+                    }
+                    if (reissue != null && t - lastIssue >= Settle.REISSUE_MS) { reissue(batch.reissue()); lastIssue = t }
+                }
+                sleep(Settle.POLL_MS)
             }
-            if (out.values.all { Settle.rank(it) > 0 }) break
-            val t = now()
-            val largest = batch.pending.filter { Settle.rank(out.getValue(it.slot)) == 0 }.maxOf { it.expected.size }
-            if (if (contact) t - lastProgress >= Settle.stallMs(largest) else t >= ackDeadline) break
-            sleep(Settle.POLL_MS)
-        }
+        } finally { if (shown) noAnswer?.close() }
         return out
     }
 

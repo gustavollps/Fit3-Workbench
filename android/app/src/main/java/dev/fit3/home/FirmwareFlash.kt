@@ -48,7 +48,7 @@ object FirmwareFlash {
         stage(Stage.UPLOADING, 0, data.size)
         sessions.run("Firmware upload", UPLOAD_TIMEOUT_MS, IDLE_MS) { f ->
             // A missing probe file (the band answers the open with a generic failure) is not a stop: the space was never probed on this band
-            // (a reset band, or no Space probe or Music run since), so the upload continues with a warning. A malformed file, a reading with
+            // (a reset band, or no Storage manager or Music run since), so the upload continues with a warning. A malformed file, a reading with
             // too little space or a transport error still stops it.
             val raw = f.read(BandSpace.PATH, BandSpace.MAX)
             FirmwareRequirements.bandStorageProblem(raw)?.let { throw IllegalStateException(it) }
@@ -102,7 +102,7 @@ object FirmwareRequirements {
 
     data class Inputs(
         val nearbyPermission: Boolean, val notificationPermission: Boolean, val batteryOptimizationRemoved: Boolean,
-        val bandBonded: Boolean, val linkFree: Boolean, val phoneBatteryPercent: Int, val phoneCharging: Boolean,
+        val bandBonded: Boolean, val linkFree: Boolean, val phoneBatteryPercent: Int,
         val packageValid: Boolean, val confirmedVersion: Boolean, val confirmedCharger: Boolean, val confirmedRisk: Boolean, val typedFlash: String,
         val bandFreeBytes: Long? = null,
         val firstInstall: Boolean = false,
@@ -117,8 +117,8 @@ object FirmwareRequirements {
     fun isSoleBand(confirmed: String?, bonded: List<String>): Boolean = confirmed != null && bonded.singleOrNull() == confirmed
 
     private fun storageProblem(free: Long?, firstInstall: Boolean): String? = when {
-        free == null && !firstInstall -> "Read band storage with Space probe before uploading."
-        free != null && free < MIN_BAND_FREE -> "Band reports ${BandSpace.size(free)} free. Free at least 25 MiB and read Space probe again."
+        free == null && !firstInstall -> "Read band storage with Storage manager before uploading."
+        free != null && free < MIN_BAND_FREE -> "Band reports ${BandSpace.size(free)} free. Free at least 25 MiB and read Storage manager again."
         else -> null
     }
 
@@ -139,7 +139,7 @@ object FirmwareRequirements {
         if (!i.batteryOptimizationRemoved) add("Remove the companion's battery optimization (Android may otherwise stop the transfer midway).")
         if (!i.bandBonded) add("Pair the band with this phone first.")
         if (!i.linkFree) add("The band link is in use by another companion feature; stop it first.")
-        if (!i.phoneCharging || i.phoneBatteryPercent < MIN_PHONE_BATTERY) add("Charge the phone: it must be charging and at least $MIN_PHONE_BATTERY %.")
+        if (i.phoneBatteryPercent < MIN_PHONE_BATTERY) add("Charge the phone to at least $MIN_PHONE_BATTERY %.")
         if (!i.packageValid) add("Choose a firmware package that passes the checks.")
         if (!i.confirmedVersion) add("Confirm the band runs exactly ${FirmwarePackage.VERSION}.")
         if (!i.confirmedCharger) add("Confirm the band is on its charger, at 50 % or more, next to the phone.")

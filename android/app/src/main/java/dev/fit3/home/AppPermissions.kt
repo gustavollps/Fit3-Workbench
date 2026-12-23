@@ -29,14 +29,16 @@ object AppPermissions {
         RESTRICTED(false, true),
         /** Read the camera pictures (READ_MEDIA_IMAGES on Android 13+, storage before): the band's Photo app. */
         PHOTOS(false, false),
-        /** Notification access for [WhatsAppPhotos]: the band's WhatsApp photo view. */
+        /** Notification access for [WhatsAppPhotos]: the band's WhatsApp photo view and the caller name ([CallNameLink], [CallNotice]). */
         NOTIFICATION_ACCESS(false, false),
+        /** Phone state, call log and contacts ([PhoneCalls.PERMISSIONS]): the caller name of normal calls. Listed only while a caller-name switch is on. */
+        CALLS(false, false),
         /** Not exempt from battery optimisation. Optional: the foreground feed and notification-reply starts work without it; Doze may slow it. */
         BATTERY(false, true)
     }
 
     /** Pure core. [granted] answers a runtime permission name; the special accesses come as booleans. */
-    fun missing(sdk: Int, granted: (String) -> Boolean, batteryExempt: Boolean, listenerEnabled: Boolean = true, backgroundRestricted: Boolean = false): List<Need> {
+    fun missing(sdk: Int, granted: (String) -> Boolean, batteryExempt: Boolean, listenerEnabled: Boolean = true, backgroundRestricted: Boolean = false, callNames: Boolean = false): List<Need> {
         val out = ArrayList<Need>()
         val location = granted(Manifest.permission.ACCESS_COARSE_LOCATION) || granted(Manifest.permission.ACCESS_FINE_LOCATION)
         if (!location) out += Need.LOCATION
@@ -46,6 +48,7 @@ object AppPermissions {
         if (sdk >= 28 && backgroundRestricted) out += Need.RESTRICTED
         if (!granted(photoPermission(sdk))) out += Need.PHOTOS
         if (!listenerEnabled) out += Need.NOTIFICATION_ACCESS
+        if (callNames && !PhoneCalls.PERMISSIONS.all(granted)) out += Need.CALLS
         if (!batteryExempt) out += Need.BATTERY
         return out
     }
@@ -60,7 +63,7 @@ object AppPermissions {
         // Notifications switched off in the app's settings count too (POST_NOTIFICATIONS is only the Android 13+ runtime half of it).
         val notifications = runCatching { context.getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled() }.getOrDefault(true)
         return missing(sdk, { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED && (it != Manifest.permission.POST_NOTIFICATIONS || notifications) },
-            exempt, runCatching { WhatsAppPhotos.enabled(context) }.getOrDefault(true), restricted)
+            exempt, runCatching { WhatsAppPhotos.enabled(context) }.getOrDefault(true), restricted, PhoneCalls.wanted(context))
             .let { if (!notifications && Need.NOTIFICATIONS !in it) (it + Need.NOTIFICATIONS).sortedBy { n -> n.ordinal } else it }
     }
 

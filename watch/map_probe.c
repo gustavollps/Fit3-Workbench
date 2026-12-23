@@ -17,11 +17,13 @@
       shows a frozen picture or the drawn count stays at 0 for a config, that is the answer.
       Look at the screen too: the road picture should keep turning and moving, without stale or torn parts.
    3. Touch: a drag on the picture moves the map (Drag button), and the counters show PRESSED / PRESSING / RELEASED /
-      GESTURE events. Gest switches whether a swipe on the picture bubbles to the Hub (a right swipe then leaves the
-      app) or stays with the picture ("own", the default; the Exit button leaves; the flag bit 15 is assumed to be GESTURE_BUBBLE).
+      GESTURE events. A swipe on the picture stays with the picture instead of bubbling to the Hub (the first band run
+      showed that bubbling made a right swipe close the app); the Exit button leaves. Flag bit 15 is assumed to be GESTURE_BUBBLE.
    4. File: once a second /user/mapprobe.pos is read (16 bytes) and timed; if it starts with "POS1" the next u32
       is shown as a sequence number. Write that file from the PC or the phone while the app is open: the screen and
       the log then show whether a file rewritten under a running app is seen, and how long reading it takes.
+
+   5. Heap total (Heap button, two taps; can reset the band): how much app_malloc gives in all, in small blocks held together.
 
    Unattended run: about 2 min (7 configs x 8 s + setup). Next skips to the next config, Drag/Auto switches between
    the benchmark and manual dragging of config 1.
@@ -53,7 +55,11 @@
 #define LV_SEARCH_MAX (128u * 1024u)
 #define MAP_BUFFER_BYTES (256u * 402u * 2u)
 #define MAP_FILE_BYTES (250u * 1024u)
-enum { ST_BOOT = 0, ST_HEAP, ST_RUN, ST_DONE };
+#define SUM_STEP (32u * 1024u)         /* heap total test: blocks of this size are held one after another */
+#define SUM_BLOCKS 64u                 /* at most this many: 2 MiB, well past the ceiling if it is a total */
+#define SUM_MS 150u                    /* between steps, so the firmware runs and the screen shows the last good total */
+#define SUM_ARM_MS 5000u               /* the second tap on Heap must come within this time */
+enum { ST_BOOT = 0, ST_HEAP, ST_RUN, ST_DONE, ST_SUM };
 enum { EV_PRESSING = 2, EV_RELEASED = 8, EV_DRAW_BEGIN = 20, EV_DRAW_END = 22 };
 
 /* bpp, width, height, 1 = refresh by setting the source again (0 = lv_obj_invalidate) */
@@ -63,9 +69,9 @@ typedef struct {
     Icon dsc; MdCanvas cv; MdView view;
     u8 *buf; u32 buf_bytes;
     short *pts;
-    lv_obj_t *root, *img, *dot, *l0, *l1, *l2, *lab_mode, *lab_gest;
+    lv_obj_t *root, *img, *dot, *l0, *l1, *l2, *lab_mode, *lab_heap;
     lv_timer_t *timer;
-    char c0[TXT_MAX], c1[TXT_MAX], c2[TXT_MAX], cm[TXT_MAX], cg[TXT_MAX], res[TXT_MAX];
+    char c0[TXT_MAX], c1[TXT_MAX], c2[TXT_MAX], cm[TXT_MAX], ch[TXT_MAX], res[TXT_MAX];
     u32 stage, cfg, phase, t_phase, t_last, t_ui, held;
     u32 frame, made, drawn, rast_ms, img_ms, t_main;
     u32 m0, d0, r0, i0;
@@ -73,6 +79,7 @@ typedef struct {
     i32 last_x, last_y, pt[2];
     u32 pos_t, pos_ms, pos_max, pos_n, pos_seq, pos_seen, t0;
     u32 fps_made10, fps_drawn10, cfg_ok, moves;
+    void *sum[SUM_BLOCKS]; u32 sum_n, sum_base, sum_arm, sum_over;
     u32 loglen; char log[LOG_MAX];
 } Probe;
 
@@ -126,6 +133,36 @@ static void heap_test(Probe *p, const char *when) {
     lg(p, when); lg(p, " lvgl search starting\n"); lg_save(p);
     l = largest(p, "lvgl", lv_alloc_w, lv_free_w, LV_SEARCH_MAX);
     lg(p, when); lg(p, " heap: lvgl block >= "); lgn(p, l); lg(p, " B\n"); lg_save(p);
+}
+
+static void lgx(Probe *p, u32 v) { char t[9]; u32 i; for (i = 0; i < 8u; i++) { u32 d = (v >> (28u - 4u * i)) & 15u; t[i] = (char)(d < 10u ? '0' + d : 'a' + d - 10u); } t[8] = 0; lg(p, "0x"); lg(p, t); }
+/* Heap total test, started by two taps on Heap (it can reset the band): is the ceiling of a single block also the total of all app_malloc blocks? (Yes: docs/band-hardware.md "Heap ceiling".) Holds
+   blocks of SUM_STEP until app_malloc returns NULL, the band resets, or SUM_BLOCKS are held. Small blocks, so a missing contiguous range cannot be taken for a
+   missing total. The running total is saved before and after each allocation: after a reset the file's last line is how far it got. */
+static void sum_free(Probe *p) { while (p->sum_n) app_free(p->sum[--p->sum_n]); }
+static void sum_start(Probe *p) {
+    p->loglen = 0; p->log[0] = 0;       /* a fresh log: the benchmark's lines would fill the buffer */
+    lg(p, "map_probe 4 heap total test\nprobe itself "); lgn(p, (u32)sizeof(Probe) + NPOLY * (NSEG + 1u) * 4u); lg(p, " B, step "); lgn(p, SUM_STEP); lg(p, " B\n"); lg_save(p);
+    p->sum_base = p->loglen; p->sum_over = 0;
+}
+static int sum_step(Probe *p) {         /* 1 = finished */
+    void *b; u32 k; int full = p->sum_n >= SUM_BLOCKS;
+    p->loglen = p->sum_base; p->log[p->loglen] = 0;
+    if (!full) {
+        lg(p, "held "); lgn(p, p->sum_n * SUM_STEP); lg(p, " B; allocating one more\n"); lg_save(p);
+        b = app_malloc(SUM_STEP);
+        p->loglen = p->sum_base; p->log[p->loglen] = 0;
+        if (b) {
+            for (k = 0; k < p->sum_n; k++) { u32 x = (u32)b, y = (u32)p->sum[k]; if (x < y + SUM_STEP && y < x + SUM_STEP) p->sum_over++; }
+            p->sum[p->sum_n++] = b;
+            lg(p, "held "); lgn(p, p->sum_n * SUM_STEP); lg(p, " B; last at "); lgx(p, (u32)b); lg(p, "\n"); lg_save(p);
+            return 0;
+        }
+    }
+    lg(p, full ? "RESULT: cap reached, held " : "RESULT: NULL returned, held "); lgn(p, p->sum_n * SUM_STEP);
+    lg(p, " B, overlaps "); lgn(p, p->sum_over); lg(p, "\n"); lg_save(p);
+    sum_free(p); lg(p, "all freed\n"); lg_save(p);
+    return 1;
 }
 
 /* ---- the picture ---- */
@@ -265,7 +302,7 @@ static void show(Probe *p, u32 now) {
     set_txt(p->l2, p->c2, b);
 }
 static void tick(lv_timer_t *tm) {
-    Probe *p = (Probe *)timer_user_data(tm); u32 now = lv_tick_get();
+    Probe *p = (Probe *)timer_user_data(tm); u32 now = lv_tick_get(), k; int done;
     keep_screen_on();
     if (!p->held) { p->held = 1; screen_off_disable(1); }
     poll_pos(p, now);
@@ -274,6 +311,16 @@ static void tick(lv_timer_t *tm) {
         lg(p, "tick 2\n"); lg_save(p);
         heap_test(p, "start"); p->cfg = 0;
         if (open_cfg(p, 0)) p->stage = ST_RUN; else { p->stage = ST_RUN; next_cfg(p); }
+        return;
+    }
+    if (p->stage == ST_SUM) {
+        char b[TXT_MAX], *q;
+        if (now - p->t_last < SUM_MS) return;
+        p->t_last = now;
+        if (p->sum_over == ~0u) return;                 /* finished: the result stays on the screen */
+        k = p->sum_n; done = sum_step(p); if (!done) k = p->sum_n;
+        q = put(b, done ? "end " : "held "); q = putn(q, k * (SUM_STEP / 1024u), 1); put(q, " KiB"); set_txt(p->l0, p->c0, b);
+        if (done) { p->sum_over = ~0u; set_txt(p->l1, p->c1, "finished, tap Exit"); }
         return;
     }
     if (p->stage == ST_RUN && !p->drag) {
@@ -295,14 +342,23 @@ static void restart_bench(Probe *p) { p->stage = ST_RUN; p->drag = 0; set_txt(p-
 static void b_next(lv_event_t *e) {
     Probe *p = (Probe *)lv_event_get_user_data(e);
     if (lv_event_get_code(e) != EV_CLICKED) return;
+    if (p->stage == ST_SUM) return;
     if (p->drag || p->stage == ST_DONE) { if (!open_cfg(p, (p->cfg + 1u) % NCFG)) open_cfg(p, 0); p->dirty = 1; }
     else next_cfg(p);
 }
 static void b_mode(lv_event_t *e) {
     Probe *p = (Probe *)lv_event_get_user_data(e);
     if (lv_event_get_code(e) != EV_CLICKED) return;
+    if (p->stage == ST_SUM) return;
     if (p->drag) restart_bench(p);
     else { p->drag = 1; set_txt(p->lab_mode, p->cm, "Auto"); open_cfg(p, p->cfg); p->dirty = 1; }
+}
+static void b_heap(lv_event_t *e) {
+    Probe *p = (Probe *)lv_event_get_user_data(e); u32 now = lv_tick_get();
+    if (lv_event_get_code(e) != EV_CLICKED || p->stage < ST_RUN || p->stage == ST_SUM) return;
+    if (!p->sum_arm || now - p->sum_arm > SUM_ARM_MS) { p->sum_arm = now ? now : 1u; set_txt(p->lab_heap, p->ch, "Sure"); return; }
+    free_cfg(p); p->stage = ST_SUM; p->t_last = now; sum_start(p);
+    set_txt(p->lab_heap, p->ch, "Heap"); set_txt(p->l0, p->c0, "heap total test"); set_txt(p->l1, p->c1, "may reset the band");
 }
 static void b_exit(lv_event_t *e) {
     Probe *p = (Probe *)lv_event_get_user_data(e);
@@ -310,14 +366,6 @@ static void b_exit(lv_event_t *e) {
     if (lv_tick_get() - p->t0 < 800u) return;   /* the tap that opened the app releases on this button: ignore it */
     wm_open(3, -1, 0, BACK_ANIM);
 }   /* the way out while the map keeps its own swipes; same call as the Hub's back from its list */
-static void b_gest(lv_event_t *e) {
-    Probe *p = (Probe *)lv_event_get_user_data(e);
-    if (lv_event_get_code(e) != EV_CLICKED) return;
-    p->gest_own ^= 1u;
-    if (p->img) { if (p->gest_own) lv_obj_clear_flag(p->img, FL_GESTURE_BUBBLE); else lv_obj_add_flag(p->img, FL_GESTURE_BUBBLE); }
-    set_txt(p->lab_gest, p->cg, p->gest_own ? "Own" : "Bub");
-}
-
 static void *probe_create(lv_obj_t *root) {
     Probe *p = (Probe *)app_malloc(sizeof(Probe));
     if (!p) return 0;
@@ -333,9 +381,9 @@ static void *probe_create(lv_obj_t *root) {
     p->l2 = mk_text(root, 0, IMG_Y + 256, SCREEN_W, FT_SMALL, C_MUTED, ALIGN_CENTER, "-");
     mk_pill(root, 2, 350, 61, "Next", 0, b_next, p);
     mk_pill(root, 66, 350, 61, "Drag", &p->lab_mode, b_mode, p);
-    mk_pill(root, 130, 350, 61, "Own", &p->lab_gest, b_gest, p);
+    mk_pill(root, 130, 350, 61, "Heap", &p->lab_heap, b_heap, p);
     mk_pill(root, 194, 350, 60, "Exit", 0, b_exit, p);
-    lg(p, "map_probe 2\ncreated\n"); lg_save(p);                /* a trail: if the band resets, the file shows how far this got */
+    lg(p, "map_probe 4\ncreated\n"); lg_save(p);                /* a trail: if the band resets, the file shows how far this got */
     p->timer = lv_timer_create(tick, 10, p);
     return p;
 }
@@ -345,6 +393,7 @@ static void probe_destroy(void *state) {
     if (!p) return;
     if (p->timer) lv_timer_del(p->timer);
     if (p->held) screen_off_disable(0);
+    sum_free(p);
     if (p->buf) { app_free(p->buf); p->buf = 0; }     /* the image object is deleted by the host after this; it is not drawn again */
     app_free(p->pts); app_free(p);
 }

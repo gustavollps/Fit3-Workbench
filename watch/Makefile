@@ -1,4 +1,4 @@
-.PHONY: test
+.PHONY: test accent-font
 test:
 	mkdir -p ../build/watch
 	python3 tests/home_icons_test.py
@@ -12,14 +12,29 @@ test:
 	../build/watch/setsresident_test
 	$(CC) -std=c99 -D_GNU_SOURCE -Wall -Wextra -Werror -o ../build/watch/level_test tests/level_test.c -lm
 	../build/watch/level_test
+	$(CC) -std=c99 -D_GNU_SOURCE -Wall -Wextra -Werror -o ../build/watch/gesture_test tests/gesture_test.c -lm
+	../build/watch/gesture_test
+	python3 -I tests/gesture_report_test.py
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/notice_test tests/notice_test.c
 	../build/watch/notice_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/noticedump_test tests/noticedump_test.c
 	../build/watch/noticedump_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/whatsapp_notices_test tests/whatsapp_notices_test.c
 	../build/watch/whatsapp_notices_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/ntfy_notices_test tests/ntfy_notices_test.c
+	../build/watch/ntfy_notices_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/wa_handoff_test tests/wa_handoff_test.c
 	../build/watch/wa_handoff_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/callname_test tests/callname_test.c
+	../build/watch/callname_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/reply_test tests/reply_test.c
+	../build/watch/reply_test
+	python3 -I tests/kbd_dict_test.py
+	python3 -I make_kbd_dict.py --quiet --out ../build/kbd_ptbr.dic
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/kbd_dict_test tests/kbd_dict_test.c
+	../build/watch/kbd_dict_test ../build/kbd_ptbr.dic
+	python3 -I make_kbd_dict.py --quiet --lang en --out ../build/kbd_en.dic
+	../build/watch/kbd_dict_test --en ../build/kbd_en.dic
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/gpspintest_test tests/gpspintest_test.c
 	../build/watch/gpspintest_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/ticktest_test tests/ticktest_test.c
@@ -30,6 +45,10 @@ test:
 	../build/watch/spaceprobe_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/fsprobe_test tests/fsprobe_test.c
 	../build/watch/fsprobe_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/appdata_test tests/appdata_test.c
+	../build/watch/appdata_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/stmfile_test tests/stmfile_test.c
+	../build/watch/stmfile_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/flagarm_test tests/flagarm_test.c
 	../build/watch/flagarm_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/gpspinchk_test tests/gpspinchk_test.c
@@ -65,6 +84,12 @@ test:
 	../build/watch/musichash_test tests/musichash_interop.hex
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/heapguard_test tests/heapguard_test.c
 	../build/watch/heapguard_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/battlog_test tests/battlog_test.c
+	../build/watch/battlog_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/accent_font_test tests/accent_font_test.c
+	../build/watch/accent_font_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/kbd_app_test tests/kbd_app_test.c
+	../build/watch/kbd_app_test ../build/kbd_ptbr.dic
 	python3 -I mapbin.py fixtures ../build/watch/mapfix
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/mapfile_test tests/mapfile_test.c -lm
 	../build/watch/mapfile_test ../build/watch/mapfix
@@ -96,6 +121,8 @@ test:
 	../build/watch/tapzoom_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/wacache_test tests/wacache_test.c
 	../build/watch/wacache_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/ntfycache_test tests/ntfycache_test.c
+	../build/watch/ntfycache_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/photocfg_test tests/photocfg_test.c
 	../build/watch/photocfg_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/camremote_test tests/camremote_test.c
@@ -117,3 +144,8 @@ test:
 	  $(addprefix codec-study/third_party/opus-1.6.1/celt/,bands.c celt.c celt_decoder.c celt_lpc.c cwrs.c entcode.c entdec.c entenc.c kiss_fft.c laplace.c mathops.c mdct.c modes.c pitch.c quant_bands.c rate.c vq.c) \
 	  ../android/app/src/main/cpp/libsbc/sbc.c ../android/app/src/main/cpp/libsbc/bits.c tests/opusengine_test.c -lm -o ../build/watch/opusengine_test
 	../build/watch/opusengine_test ../build/watch/opus_v2.f3sb
+
+# Regenerate accent_font_24.h / accent_font_28.h (docs/kbd-font.md); fetches the pinned Roboto zip into ../build/fonts/ unless TTF= names a local copy.
+TOOLKIT ?= /opt/fit3-toolkit
+accent-font:
+	python3 -I make_accent_font.py --toolkit $(TOOLKIT) $(if $(TTF),--ttf $(TTF))

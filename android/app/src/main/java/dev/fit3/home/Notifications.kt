@@ -37,6 +37,18 @@ object Notifications {
         fun hash(s: String): Long? = s.takeIf { it.length == 8 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }?.toLongOrNull(16)
         return WhatsAppPhotoRequest(time, hash(parts[1]) ?: return null, hash(parts[2]) ?: return null)
     }
+    /** `NTFY LIST <nonce as 4 hex digits>` from the ntfy viewer: ask for the notifications alive now. Returns the nonce the answer must carry. */
+    const val NTFY_LIST = "NTFY LIST "
+    fun ntfyListNonce(text: String?): Int? = text?.takeIf { it.startsWith(NTFY_LIST) }?.substring(NTFY_LIST.length)
+        ?.takeIf { it.length == 4 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }?.toInt(16)
+    /** `NTFY PHOTO <time> <titlehash8hex> <texthash8hex>` from the ntfy viewer: same shape as [WA_PHOTO] but the hashes are mandatory. */
+    const val NTFY_PHOTO = "NTFY PHOTO "
+    fun ntfyPhotoRequest(text: String?): WhatsAppPhotoRequest? {
+        if (text == null || !text.startsWith(NTFY_PHOTO)) return null
+        val parts = text.substring(NTFY_PHOTO.length).split(' ')
+        if (parts.size != 3) return null
+        return whatsAppPhotoRequest(WA_PHOTO + parts.joinToString(" "))
+    }
     fun whatsAppPhotoTime(text: String?): Long? = whatsAppPhotoRequest(text)?.time
     /** Either request may end in " 0", " 1" or " 2": the picture size the band chose (small, normal, large; PhotoFrame.SIZE_*). Null: no size, the companion's setting applies. */
     fun photoSize(text: String?): Int? = text?.takeIf { it.length >= 2 && it[it.length - 2] == ' ' && (it.startsWith(PHOTO) || it.startsWith(PHOTO_NEW)) }?.last()?.digitToIntOrNull()?.takeIf { it in 0..2 }
@@ -47,12 +59,14 @@ object Notifications {
     const val TEXT = ""
     /** The native watch app can only send a command as a reply to this notification, and dismissing it on the
      *  band also cancels it on the phone. So a dismissal reposts it (it alerts again), unless the user removed it
-     *  in this app. At most RESTORE_LIMIT reposts per RESTORE_WINDOW_MS stop a dismiss/repost loop. */
-    private const val ACTIVE = "controls_active"
+     *  in this app. At most RESTORE_LIMIT reposts per RESTORE_WINDOW_MS stop a dismiss/repost loop.
+     *  Legacy route: current band apps send commands over the Band link (BLE), so this notice is opt-in (Settings), off by
+     *  default. A new key on purpose: the old "controls_active" defaulted to true, and its stored value must not repost it. */
+    private const val ACTIVE = "legacy_link_active"
     private const val RESTORES = "restores"
     const val RESTORE_LIMIT = 5
     const val RESTORE_WINDOW_MS = 60_000L
-    fun active(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(ACTIVE, true)
+    fun active(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(ACTIVE, false)
     @Synchronized fun setActive(context: Context, on: Boolean) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(ACTIVE, on).commit()
     /** Reposts still allowed: the recent ones inside the window, and whether one more fits. */
     fun allowRestore(history: List<Long>, now: Long): Pair<Boolean, List<Long>> {
@@ -107,18 +121,7 @@ class ReplyReceiver : BroadcastReceiver() {
         // Isolated safe diagnostic: it must never fall through to scene dispatch.
         if (intent.action == BandProof.ACTION) { BandProof.receive(context, intent); return }
         val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(Notifications.REPLY)?.toString() ?: return
-        // GPS needs no Tuya config: handle it before the home labels. Starting the service is quick, so no goAsync.
-        if (Notifications.isGpsOn(text)) { GpsRequest.handle(context); return }
-        if (Notifications.isGpsOff(text)) { GpsRequest.stop(context); return }
-        if (RouteRequest.claims(text)) { RouteRequests.handle(context, text); return }
-        if (text == Notifications.PHOTO_OPEN) { PhotoWarm.open(context); return }
-        if (text == Notifications.PHOTO_CLOSE) { PhotoWarm.close(context); return }
-        if (text.startsWith(Notifications.WA_PHOTO)) {
-            Notifications.whatsAppPhotoRequest(text)?.let { PhotoRequests.handle(context, whatsAppTime = it.time, whatsAppTitleHash = it.titleHash, whatsAppTextHash = it.textHash) }
-            return
-        }
-        if (Notifications.isPhoto(text)) { PhotoRequests.handle(context, size = Notifications.photoSize(text)); return }
-        if (Notifications.isPhotoNew(text)) { PhotoRequests.handle(context, newOnly = true, size = Notifications.photoSize(text)); return }
+        if (BandTextCommands.dispatchNow(context, text)) return   // Map, Photo, WhatsApp: same handlers as the BLE text frame
         val settings = SettingsStore(context).load() ?: return
         if (Notifications.parse(text, 1) == null) return
         val stamp = WorkAdmission.claim(context)

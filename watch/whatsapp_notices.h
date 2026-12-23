@@ -2,10 +2,11 @@
 #define FIT3_WHATSAPP_NOTICES_H
 /* Live band notification candidates; with images_only they are the ones whose text starts a picture message (camera emoji). */
 #include "notice.h"
+#include "whatsappdir.h"
 #define WA_MAX 10u
 #define WA_TITLE 28u
-#define WA_STATUS_PATH "/user/waphotost.bin"
-#define WA_PHOTO_PATH "/user/waphoto.bin"       /* the one file the companion writes a WhatsApp picture to (never a camera ring slot) */
+#define WA_STATUS_PATH WHATSAPP_DIR "/waphotost.bin"
+#define WA_PHOTO_PATH WHATSAPP_DIR "/waphoto.bin"       /* the one file the companion writes a WhatsApp picture to (never a camera ring slot) */
 #define WA_STATUS_BYTES 16u
 /* PST1 plus timestamp; reject incomplete, invalid or another request's reply. */
 static __attribute__((unused)) int wa_status(const hc_u8 *b, unsigned n, hc_u32 lo, hc_u32 hi) {

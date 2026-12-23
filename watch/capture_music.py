@@ -11,6 +11,7 @@ import struct
 
 from emu_harness import Harness, make_parser, prepare, hub_virtual, children
 parser = make_parser(__doc__, hub_options=False)
+parser.add_argument("--appdata-present", action="store_true", help="start with /user/appdata/music already present (checks that mkdir_p is not called)")
 args = parser.parse_args()
 args.install = []
 env = prepare(args, kind="project-hub")        # the project Hub overlay: the Music image is over the toolkit Hub's 32 KiB limit
@@ -27,13 +28,16 @@ def track(title, artist):
     h[48:48+len(artist)] = artist.encode()
     return bytes(h) + bytes(83)
 
+OLD_ROOT = {"/user/musicidx.bin": b"old index", "/user/music000.f3sb": track("Old", "Old artist"), "/user/musicaddr.txt": b"AA:AA:AA:AA:AA:AA\nOld Buds"}
+
 class Capture(Harness):
     def __init__(self):
         virtual = hub_virtual(args, "music_app")
-        virtual.update({"/user/musicaddr.txt": b"AA:BB:CC:DD:EE:FF\nTest Buds",
-                        "/user/music000.f3sb": track("Alpha", "Artist A"),
-                        "/user/music001.f3sb": track("Beta", "Artist B"),
-                        "/user/music002.f3sb": track("Gamma", "Artist C")})
+        virtual.update({"/user/appdata/music/addr.txt": b"AA:BB:CC:DD:EE:FF\nTest Buds",
+                        "/user/appdata/music/t000.f3sb": track("Alpha", "Artist A"),
+                        "/user/appdata/music/t001.f3sb": track("Beta", "Artist B"),
+                        "/user/appdata/music/t002.f3sb": track("Gamma", "Artist C")})
+        virtual.update(OLD_ROOT)   # files of the old /user root layout: Music opens normally and never touches them (the companion migrates them, docs/music-app.md)
         super().__init__(env, virtual)
         self.posts = []
         self.fileopens = []
@@ -53,12 +57,20 @@ rows = children(e, children(e, hub)[1]); labels = lambda o: Rig.alltext(s, o)
 names = [labels(row) for row in rows]; assert ["Music"] in names, names
 row = rows[names.index(["Music"])]; e.call(A["event_send"], row, 1, 0); e.call(A["event_send"], row, 7, 0)
 assert s.opens; argument = s.opens[-1][2]; record = 0x200fb4e4 + 0x10 * 0x30
+# App data folder (watch/appdata.h): by default it is missing on this open (emu_harness folder model) and the engine must create it with mkdir_p, exactly once, before
+# any write. --appdata-present runs the same capture with the folder already there: then mkdir_p must not be called at all.
+appdata_present = args.appdata_present
+if not appdata_present: s.absent_dirs.add("/user/appdata/music")
+mk_before = len(s.mkdirs)   # the launcher boot already ensures /user/hub; count only what the Music app adds
 app = e.call(e.u32(record + 0x1c) & ~1, argument, max_insns=400_000_000)
 e.w32(record + 0x10, app); e.call(e.u32(record + 0x24) & ~1, 0, 0, 0)
+assert s.mkdirs[mk_before:] == ([] if appdata_present else ["/user/appdata/music"]), s.mkdirs
+print("appdata folder", "present: no mkdir_p" if appdata_present else "missing: mkdir_p once", flush=True)
 s.show(app); e.call(0x2c2782a8, app); s.tick += 1000; e.call(0x2c28a46c, max_insns=4_000_000_000)
 s.settle(12); e.call(0x2c2782a8, app); s.tick += 30; e.call(0x2c28a46c, max_insns=4_000_000_000); s.png(str(output / "music-ui.png"), scale=1)
 roots = children(e, app); print("ROOT CHILDREN", len(roots), [labels(o) for o in roots], flush=True)
 assert len(roots) == 7          # Now-playing, Browse, toast scrim, toast, Bluetooth, volume and equalizer
+assert not [p for p in s.fileopens if p in OLD_ROOT], [p for p in s.fileopens if p in OLD_ROOT]   # old root files present: no gate, never opened
 now, browser = roots[0], roots[1]
 # The two invisible seek targets extend one button width toward the center.
 coords = lambda o: tuple(e.i32(o + 0x14 + 4 * k) for k in range(4))
@@ -113,7 +125,7 @@ assert [labels(t) for t in tracks] == [["Alpha", "Artist A"], ["Beta", "Artist B
 # Direct LVGL click events: selecting Beta while idle loads it without starting a connection.
 posts_before = len(s.posts)
 e.call(A["event_send"], tracks[1], 7, 0, max_insns=400_000_000); pump(4)
-assert s.fileopens.count("/user/music001.f3sb") >= 2, s.fileopens
+assert s.fileopens.count("/user/appdata/music/t001.f3sb") >= 2, s.fileopens
 assert len(s.posts) == posts_before, s.posts
 # Back to the now-playing page: Beta is the current track and the three mode icons cycle on each click.
 click(children(e, browser)[0]); click(children(e, browser)[0]); assert hidden(browser) and not hidden(now)   # back: list -> menu -> now playing
@@ -123,5 +135,6 @@ mode = children(e, now)[2]; icons = children(e, children(e, mode)[0]); assert le
 assert [hidden(x) for x in icons] == [False, True, True]
 click(mode); assert [hidden(x) for x in icons] == [True, False, True]
 click(mode); assert [hidden(x) for x in icons] == [True, True, False]
+assert not [p for p in s.fileopens if p in OLD_ROOT] and all(OLD_ROOT[p] == s.virtual[p] for p in OLD_ROOT), "the old root files were never opened (no on-band migration)"
 s.assert_clean("Music")
-print("Music UI: track selection and mode icons passed", flush=True)
+print("Music UI: track selection and mode icons passed (old root files present, untouched)", flush=True)

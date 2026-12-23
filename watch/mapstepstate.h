@@ -1,4 +1,4 @@
-/* Bounded checkpoint of the no-GPS route estimate (steps and time modes): /user/mapstep.bin, MS_BYTES, one fixed path.
+/* Bounded checkpoint of the no-GPS route estimate (steps and time modes): MAP_DIR "/mapstep.bin" (watch/mapdir.h), MS_BYTES, one fixed path.
    Fifteen little-endian words, then an FNV-1a checksum of them. No pointers on disk. The body after magic and key
    mirrors a run of the Map app's fields (MapApp: offline .. off_t), so it is saved and restored as one copy.
    tick is lv_tick_get() at the estimate's last settlement: the band's uptime clock, which keeps running while the app

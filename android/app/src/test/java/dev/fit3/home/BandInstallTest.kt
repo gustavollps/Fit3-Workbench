@@ -4,13 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.util.zip.CRC32
 
-/** A valid .f3x as src/f3x/f3x.py packs it: header, 2112-byte icon, image, two relocation bytes. */
-fun f3xFile(name: String, imageSize: Int = 64, fw: Long = F3x.FW_ID, seed: Int = 1): ByteArray {
+/** A valid .f3x as src/f3x/f3x.py packs it: header, 2112-byte icon, image, two relocation bytes; [version] stamped as watch/f3x_version.py does. */
+fun f3xFile(name: String, imageSize: Int = 64, fw: Long = F3x.FW_ID, seed: Int = 1, version: String? = null): ByteArray {
     val body = ByteArray(2112 + imageSize + 2) { (it * seed).toByte() }
     body[2112 + imageSize] = 1; body[2112 + imageSize + 1] = 1
     val h = java.nio.ByteBuffer.allocate(64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
     h.put("F3X1".toByteArray()).putShort(1).putShort(0).putInt(fw.toInt()).putInt(imageSize).putInt(0).putInt(2)
-        .putInt(CRC32().apply { update(body) }.value.toInt()).put(name.toByteArray().copyOf(24)).put(ByteArray(12))
+        .putInt(CRC32().apply { update(body) }.value.toInt()).put(name.toByteArray().copyOf(24)).put(version?.let { "V$it".toByteArray().copyOf(12) } ?: ByteArray(12))
     return h.array() + body
 }
 
@@ -35,6 +35,25 @@ class BandInstallTest {
     }
 
     @Test fun parsesAValidApp() = assertEquals("Home", F3x.parse(f3xFile("Home")).name)
+
+    @Test fun readsTheVersionStampedInTheHeader() {
+        assertEquals("1.5", F3x.parse(f3xFile("Home", version = "1.5")).version)
+        assertEquals("2.0-beta_1", F3x.version(f3xFile("Home", version = "2.0-beta_1")))
+        assertNull(F3x.parse(f3xFile("Home")).version)   // every older build: reserved bytes all zero
+        fun field(vararg b: Int) = f3xFile("Home").also { d -> b.forEachIndexed { i, v -> d[52 + i] = v.toByte() } }
+        assertNull(F3x.version(field('X'.code, '1'.code)))                 // no marker
+        assertNull(F3x.version(field('V'.code)))                           // empty
+        assertNull(F3x.version(field('V'.code, '1'.code, 0, '2'.code)))    // bytes after the padding
+        assertNull(F3x.version(field('V'.code, ' '.code)))                 // a character outside the set
+        assertNull(F3x.version(field('V'.code, *IntArray(11) { '1'.code })))  // 11 characters: no room for the NUL
+        assertNull(F3x.version(ByteArray(40)))
+    }
+
+    @Test fun aSlotCarriesTheStampedVersion() {
+        val b = MockBand(); val data = f3xFile("Dice", version = "1.4")
+        b.files[BandInstall.slotPath(2)] = data
+        assertEquals(BandInstall.Slot("Dice", data.size, BandInstall.sha256(data), "1.4"), BandInstall.readSlot(client(b), 2))
+    }
 
     @Test fun imageLimitAllowsExpandedAppsAndRejectsLargerOnes() {
         val max = f3xFile("Large", imageSize = 0x20000)

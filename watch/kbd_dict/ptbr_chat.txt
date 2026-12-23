@@ -1,0 +1,52 @@
+# Hand-written chat list for the pt-BR reply keyboard dictionary (watch/make_kbd_dict.py).
+# Written for this project from general knowledge of Brazilian chat usage; not copied from any corpus.
+# Spelling is the 2009 orthography, lowercase, UTF-8 (NFC).
+#
+# "= N" starts group N. Every word below it gets at least that group's floor frequency
+# (GROUP_FLOOR in make_kbd_dict.py); the AOSP frequency wins when it is higher.
+# A word missing from AOSP is added with the floor. Order inside a group does not matter.
+
+= 0
+# the most typed reply words
+é não sim você vc oi olá tá tô pra pro já né só que eu tu ok
+tudo bem obrigado obrigada valeu beleza bom boa dia noite tarde
+aqui lá agora depois hoje amanhã ontem
+meu minha seu sua te me a gente
+vai vou vamos foi era tem tenho
+
+= 1
+# chat abbreviations and interjections
+kkk kkkk kkkkk haha hahaha rs rsrs blz vlw flw tmj pq vcs tb tbm td hj msm
+mto mt obg cmg ctz dps agr sla mds vdd qdo qnd pfv pfvr bjs bj abs
+oii oiii aham uhum hum ah eh ih oh opa eita nossa poxa putz caramba
+tchau beijo beijos abraço abraços saudade saudades
+cadê tava tavam tou tamo bora partiu
+# chat verbs in first person past
+achei pensei falei cheguei entendi consegui vi fiz disse liguei mandei
+recebi esqueci lembrei acordei dormi comi saí voltei terminei comecei
+gostei amei adorei vou estou estava tava fui
+# words AOSP ranks far too low (à is a hand-added entry at f=30 there)
+à às
+# common answers
+claro certo exato verdade sério mesmo talvez nunca sempre
+pode posso podemos quero queria preciso sei sabe acho acha
+
+= 2
+# everyday words
+casa trabalho escola faculdade aula reunião mercado médico
+comida almoço janta jantar café lanche
+amor mãe pai filho filha irmão irmã vó vô tia tio amigo amiga
+hora horas minuto minutos semana mês ano
+chegando saindo indo vindo esperando dormindo trabalhando
+ligar ligo liga mandar mando manda ver vejo vê falar falo fala
+onde quando quanto quem qual como porque porquê
+legal ótimo ótima lindo linda bonito bonita feliz triste cansado cansada
+desculpa desculpe perdão parabéns
+fim semana feriado viagem praia
+
+= 3
+# softer boost: frequent but already mostly well ranked
+então também ainda muito muita pouco pouca mais menos melhor pior
+coisa coisas gente pessoa pessoas tempo vez vezes lugar
+certeza problema ideia notícia mensagem foto vídeo áudio
+celular telefone internet carro ônibus uber

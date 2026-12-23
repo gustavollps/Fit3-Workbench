@@ -20,7 +20,7 @@ data class MapPos(val seq: Int, val x: Int, val y: Int, val percent: Int?, val r
     }
 
     companion object {
-        const val PATH = "/user/mappos.bin"
+        const val PATH = "${dev.fit3.home.MapSlots.DIR}/mappos.bin"
         const val SIZE = 24
         private val MAGIC = "POS2".toByteArray(Charsets.ISO_8859_1)
         private val MAGIC3 = "POS3".toByteArray(Charsets.ISO_8859_1)

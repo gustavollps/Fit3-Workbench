@@ -264,7 +264,7 @@ object MapJob {
         }, "map-cfg").start()
     }
 
-    /** Writes /user/map.bin through the same BandLink/BandFiles path as the to-do sync, then reads it back. */
+    /** Writes the map file ([MapSend.PATH]) through the same BandLink/BandFiles path as the to-do sync, then reads it back. */
     @Synchronized fun send(ctx: Context, data: ByteArray, slot: Int = 0, name: String = "Map") {
         if (phase != Phase.IDLE) return
         require(slot in 0..3 && name.isNotBlank() && name.length <= MapSlots.NAME_BYTES && name.all { it in ' '..'~' })
@@ -328,7 +328,7 @@ class MapIndexUnreadable(message: String) : BandFiles.BandException(message)
 
 /** The band write for the map file; split out so it can be tested with a mock band. */
 object MapSend {
-    const val PATH = "/user/map.bin"
+    const val PATH = "${MapSlots.DIR}/map.bin"
     private const val PREFS = "map-slots-protocol"
     private fun checked(files: BandFiles, path: String, data: ByteArray, limit: Int, progress: (Int) -> Unit = {}) {
         files.write(path, data) { done, _ -> progress(done) }

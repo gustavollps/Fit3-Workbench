@@ -1,4 +1,4 @@
-/* Map: the band side of the map app (docs/map-app.md, docs/map-feasibility.md). Shows /user/map.bin (roads around a route,
+/* Map: the band side of the map app (docs/map-app.md, docs/map-feasibility.md). Shows MAP_DIR "/map.bin" (watch/mapdir.h: every Map file is in /user/appdata/map, created at open; roads around a route,
    written by the companion's Map tab) as a north-up picture that can be dragged, zoomed and rotated.
 
    - The file is read whole at open (no seek on the band), checked by mf_parse (mapfile.h, host-tested) and kept in RAM.
@@ -13,13 +13,13 @@
      cleared) so a right swipe on it does not close the app; the way out is Exit (bottom row; an Exit at the top right
      made the band reset) or the side key; every button ignores clicks in the first EXIT_GUARD_MS after the app opened
      (the tap that opens the app releases on a button there); the screen is kept on while the app is open.
-   - Live position: four times a second /user/mappos.bin (mappos.h, written by the companion) is read; each new sequence number
+   - Live position: four times a second MAP_DIR "/mappos.bin" (mappos.h, written by the companion) is read; each new sequence number
      starts a glide of the dot from where it is shown to the new fix over about one fix interval (learned from the sequence
      numbers), redrawn at most at the 10 Hz pace and only when the dot moved a pixel (map_set_fix; the dot is drawn into the
      picture). The re-centre button of the menu fits the whole map, then the route, then the map again (fit_cycle; docs/map-app.md, "Re-centre button"); the first fix after the GPS was asked for on the band makes the map follow it (focus_fix: turned so the route ahead (40 m) runs up the screen, the move and turn eased; a drag ends it). With a fix, when it carries progress, fills the ring and its text. A short, empty or foreign read is ignored (a rewrite briefly empties the file). The first read after opening is
      only a baseline (a file left by an earlier session is not shown). With no new sequence for POS_STALE_MS the dot and the
      progress are hidden again.
-   - GPS status (mapgps.h): the queued request shows "Requested GPS..." until the phone writes /user/mapgps.bin with "Acquiring GPS...",
+   - GPS status (mapgps.h): the queued request shows "Requested GPS..." until the phone writes MAP_DIR "/mapgps.bin" with "Acquiring GPS...",
      "GPS unavailable" with the reason (permission, location off, timeout, no provider, no route), "No reply from phone" when nothing came
      within 30 s of the request. The label sits under the header and goes away when a position is shown.
    - Run alerts (mapalert.h) and the resident alert worker (mapresident.h, mr_thread below): the strip and the vibration follow one rule on
@@ -46,6 +46,8 @@
 #include "mapalert.h"
 #include "mapresident.h"
 #include "rtos.h"
+#include "appwake.h"
+#include "mapdir.h"
 #ifdef F3X_BUILD
 extern const App f3x_app;
 #endif
@@ -59,13 +61,13 @@ extern const App f3x_app;
 #define lv_label_set_long_mode(o, m) F(0x2c28eb48, void, (lv_obj_t *, u32))(o, m)
 #define FL_GESTURE_BUBBLE         (1u << 15)                                   /* inferred; confirmed on the band by the probe's Own mode */
 
-#define MAP_PATH "/user/map.bin"
+#define MAP_PATH MAP_DIR "/map.bin"
 #define LOG_PATH "/user/mapapp.txt"
-#define CFG_PATH "/user/mapcfg.bin"
-#define STEP_STATE_PATH "/user/mapstep.bin"
+#define CFG_PATH MAP_DIR "/mapcfg.bin"
+#define STEP_STATE_PATH MAP_DIR "/mapstep.bin"
 #define STEP_SAVE_MS 60000u
 #define CFG_POLL_MS 3000u                     /* the settings file is read every 3 s */
-#define VIEW_PATH "/user/mapview.bin"
+#define VIEW_PATH MAP_DIR "/mapview.bin"
 #define MAP_W 256u
 #define MAP_H_MAX 402u                       /* the whole screen: 206 KB. Tried first; smaller heights if the heap is short */
 #define MAP_BYTES(h) (MAP_W * (h) * 2u)
@@ -89,8 +91,8 @@ extern const App f3x_app;
 #define DOT 40                              /* the position dot's diameter (radius 20, twice the first version's) */
 #define DOT_COL 0x039fu                      /* blue centre, with a white rim like the reference */
 #define LOG_MAX 640u
-#define POS_PATH "/user/mappos.bin"
-#define GPS_PATH "/user/mapgps.bin"
+#define POS_PATH MAP_DIR "/mappos.bin"
+#define GPS_PATH MAP_DIR "/mapgps.bin"
 #define HD_MS 300u                            /* a following map re-checks the route's heading this often, so every bend turns it */
 #define HD_MIN_DEG 5                          /* ...and turns when the heading is this far off */
 #define HOLD_DELAY_MS 400u                    /* a held advance/reverse button starts walking after this */
@@ -149,7 +151,7 @@ typedef struct {
     u32 delta_on, delta_col; char delta_txt[8];            /* the strip's second line: how far the walked estimate is from the GPS at a mark (alert_delta_set) */
     char big_cache[TXT_MAX], alert_cache[TXT_MAX];
     MaCfg acfg; MaState ast;                     /* the alert settings (mc_alerts, mc_alert_m) and, with no resident worker, the alert state (else the worker's r->st) */
-    MapResident *mr; u32 mr_err, mr_seen, mr_pub_t, mr_cfg_new, mr_reset;   /* the resident alert worker (0 = none; mr_err 1 unsupported, 2 another build: "Restart band"), the worker evaluations taken back, last publish, pending rebase/reset */
+    MapResident *mr; u32 mr_err, mr_seen, mr_pub_t, mr_cfg_new, mr_reset, mr_was_active;   /* the resident alert worker (0 = none; mr_err 1 unsupported, 2 another build: "Restart band"), the worker evaluations taken back, last publish, pending rebase/reset */
     u32 drew_full;                               /* the last frame was a full one (mapmode.h) */
     u32 cfg_s, t_touch, cfg_t, cfg_ok, music_route_only, cfg_page, cfg_failed; char cpace[TXT_MAX];
     u32 ref_n; struct { i32 x, y; char name[21]; } refs[16];
@@ -166,13 +168,13 @@ static int gps_live(const MapApp *a) { return a->pos_last && !a->mg.stop && lv_t
 static int off_row(const MapApp *a) { return mo_total(&a->map) != 0; }     /* the offline rows are usable whenever there is a route to walk, with or without GPS */
 
 
-static const char *map_path(u32 s) { static const char *p[4] = {"/user/map.bin", "/user/map2.bin", "/user/map3.bin", "/user/map4.bin"}; return p[s < 4 ? s : 0]; }
-static const char *refs_path(u32 s) { static const char *p[4] = {"/user/maprefs.bin", "/user/maprefs2.bin", "/user/maprefs3.bin", "/user/maprefs4.bin"}; return p[s < 4 ? s : 0]; }
+static const char *map_path(u32 s) { static const char *p[4] = {MAP_DIR "/map.bin", MAP_DIR "/map2.bin", MAP_DIR "/map3.bin", MAP_DIR "/map4.bin"}; return p[s < 4 ? s : 0]; }
+static const char *refs_path(u32 s) { static const char *p[4] = {MAP_DIR "/maprefs.bin", MAP_DIR "/maprefs2.bin", MAP_DIR "/maprefs3.bin", MAP_DIR "/maprefs4.bin"}; return p[s < 4 ? s : 0]; }
 /* -1 means malformed, 0 absent, 1 valid. Never interpret partial metadata as legacy. */
 static int slots_read(MlSlot *slots) {
-    u8 b[MLS_BYTES+1]; i32 fd=f_open("/user/mapslots.bin", "r"), r;
+    u8 b[MLS_BYTES+1]; i32 fd=f_open(MAP_DIR "/mapslots.bin", "r"), r;
     if(fd<0) {
-        u32 i; i32 probe=f_open("/user/mapmulti.bin","r");
+        u32 i; i32 probe=f_open(MAP_DIR "/mapmulti.bin","r");
         if(probe>=0) { f_close(probe); return -1; }
         for(i=1;i<MLS_COUNT;i++) {
             probe=f_open(map_path(i),"r"); if(probe>=0) { f_close(probe); return -1; }
@@ -183,8 +185,8 @@ static int slots_read(MlSlot *slots) {
     r=f_read(fd,b,sizeof b); f_close(fd);
     return r == (i32)MLS_BYTES && ml_manifest(b,(u32)r,slots) ? 1 : -1;
 }
-static void multi_guard(void) { static const u8 b[4]={'M','M','U','1'}; blob_save("/user/mapmulti.bin",b,sizeof b); }
-static void active_save(u32 slot, u32 crc) { u8 b[MLS_ACTIVE_BYTES]; ml_active(b,slot,crc); blob_save("/user/mapactive.bin",b,sizeof b); }
+static void multi_guard(void) { static const u8 b[4]={'M','M','U','1'}; blob_save(MAP_DIR "/mapmulti.bin",b,sizeof b); }
+static void active_save(u32 slot, u32 crc) { u8 b[MLS_ACTIVE_BYTES]; ml_active(b,slot,crc); blob_save(MAP_DIR "/mapactive.bin",b,sizeof b); }
 static int refs_valid(u32 slot, u32 crc) {
     u8 b[465]; i32 fd=f_open(refs_path(slot),"r"), r;
     if(fd<0) return 0;
@@ -207,7 +209,7 @@ static void log_save(MapApp *a) {
     if (a->err) { lg(a, "load error "); lgn(a, (u32)a->err); lg(a, ": "); lg(a, mf_error_text(a->err)); lg(a, "\n"); }
     else {
         lg(a, "ok roads "); lgn(a, a->map.nroads); lg(a, " route "); lgn(a, a->map.nroute); lg(a, " len "); lgn(a, a->map.length_m);
-        lg(a, " m, "); lgn(a, a->fsize); lg(a, " B\nzoom "); lgn(a, (u32)a->view.zoom); lg(a, " sh "); lgn(a, (u32)a->view.sh); lg(a, " ang "); lgn(a, a->ang_on ? a->ang_goal : a->view.angle);
+        lg(a, " m, "); lgn(a, a->fsize); lg(a, a->boxes || !a->map.nroads ? " B\nzoom " : " B, no index\nzoom "); lgn(a, (u32)a->view.zoom); lg(a, " sh "); lgn(a, (u32)a->view.sh); lg(a, " ang "); lgn(a, a->ang_on ? a->ang_goal : a->view.angle);
         lg(a, " x "); lgi(a, a->view.cx >> 4); lg(a, " y "); lgi(a, a->view.cy >> 4); lg(a, "\n");
         lg(a, "made "); lgn(a, a->made); lg(a, " drawn "); lgn(a, a->drawn); lg(a, " segs "); lgn(a, a->segs); lg(a, " drags "); lgn(a, a->drags); lg(a, "\n");
         lg(a, "ms tot "); lgn(a, a->rt_sum); lg(a, " max "); lgn(a, a->rt_max); lg(a, " late "); lgn(a, a->rt_late);
@@ -226,8 +228,9 @@ static MsvShared *msv_player(void) {
     m = (MsvShared *)p;
     return msv_shared_ok(m) ? m : 0;
 }
-/* Memory the Map holds apart from the map: its struct, the framebuffer and the route buffer. With Opus music live the whole Map must stay within HG_MAP_BUDGET_OPUS
-   (heapguard.h; going over the heap ceiling resets the band), so a map that would not fit is refused before anything is allocated for it. */
+/* Memory the Map holds apart from the map: its struct, the framebuffer and the route buffer. With a resident Music player the whole Map must stay within
+   its budget (heapguard.h; going over the heap ceiling resets the band). With Opus music live a map that would not fit is refused before anything is allocated for it;
+   with the player alone every map fits once its road index is left out, so load() drops the index instead. */
 static u32 map_fixed(const MapApp *a) { return (u32)sizeof(MapApp) + MAP_BYTES(a->mh) + MR_MAX_BYTES + 1u; }
 /* ---- the file: allocate from the manifest size ----
    The old map is freed before the new one is allocated: two large maps at once (2 x 512 KiB files plus their road
@@ -244,7 +247,7 @@ static int load_blank(MapApp *a) {
     fill8(a->file,0,20); *(u32 *)a->file=0x3150414du; a->fsize=20; return mf_parse(&a->map,a->file,20);     /* "MAP1", no roads */
 }
 static int load(MapApp *a, u32 slot) {
-    u32 got = 0, crc, cap; i32 fd; int err; MfMap m; u8 *file, *rcls; short *boxes;
+    u32 got = 0, crc, cap, budget; i32 fd; int err; MfMap m; u8 *file, *rcls = 0; short *boxes = 0;
     if (slot >= MLS_COUNT || (a->manifest && (!a->slots[slot].name[0] || !refs_valid(slot, a->slots[slot].refs_crc)))) return MF_MISSING;
     /* Legacy files were limited to 96 KiB; new files carry their size in the manifest. */
     cap = a->manifest ? a->slots[slot].size : 96u * 1024u;
@@ -265,9 +268,13 @@ static int load(MapApp *a, u32 slot) {
     if (err) { app_free(file); return err; }
     crc=ml_crc(file,got);
     if(a->manifest && (got!=a->slots[slot].size || crc!=a->slots[slot].crc)) { app_free(file); return MF_MISSING; }
-    if (!hg_map_fits(hg_map_budget(msv_player()), hg_map_need(map_fixed(a), got, m.nroads, m.nroute))) { app_free(file); return MF_STOP_OPUS; }   /* now the road boxes are known too */
-    boxes=(short *)app_malloc(m.nroads*8u+8u); if(boxes) mf_boxes(&m,boxes);
-    rcls=(u8 *)app_malloc(m.nroute+1u); if(rcls) mf_route_classes(&m,boxes,rcls);
+    budget = hg_map_budget(msv_player());
+    if (hg_map_fits(budget, hg_map_need(map_fixed(a), got, m.nroads, m.nroute))) {   /* now the road boxes are known too */
+        boxes=(short *)app_malloc(m.nroads*8u+8u); if(boxes) mf_boxes(&m,boxes);
+        rcls=(u8 *)app_malloc(m.nroute+1u); if(rcls) mf_route_classes(&m,boxes,rcls);
+    } else if (budget == HG_MAP_BUDGET_OPUS) { app_free(file); return MF_STOP_OPUS; }
+    /* else only the resident player is in the way, and it cannot be freed: no road index (the renderer walks every road) and no route classes
+       (finding them without the index takes route points x roads steps; the route is drawn at the path width) */
     a->file=file; a->boxes=boxes; a->rcls=rcls; mcopy(&a->map,&m,sizeof m); a->fsize=got; a->slot=slot; a->map_crc=crc; a->slot_valid=1;
     return MF_OK;
 }
@@ -492,7 +499,7 @@ static void render(MapApp *a) {
 }
 static void total_text(char *b, u32 m);
 /* ---- click and hold route finding (maproute.h): the held point goes to the phone as "GO m x y crc"; the answer is a code in the status file
-   (/user/maproutest.bin) and, for a found route, the verified overlay /user/maproute.bin. A request never hangs: no answer in RT_REPLY_MS
+   (MR_STATUS_PATH) and, for a found route, the verified overlay MR_PATH. A request never hangs: no answer in RT_REPLY_MS
    is "No reply from phone", and any new request clears the route shown, so a stale route is never kept. ---- */
 /* the route the position runs along: a found route when there is one (the phone then reports progress along it), else the map's own */
 static const MfMap *route_map(const MapApp *a, MfMap *tmp) {
@@ -966,15 +973,51 @@ static MR_SECTION __attribute__((flatten)) void mr_thread(void *arg) {
             if (mr_try_lock(r, MR_LOCK_WORKER)) {
                 ev = mr_step(r, now, b, n, ok, count, &value);
                 mr_unlock(r);
-                if (ma_buzzes(&r->cfg, ev)) { motor_once(4, 1); r->wbuzz++; if (ev == MA_LAP) { r->buzz2 = 1; r->buzz2_at = now + MA_BUZZ_GAP_MS; } }
+                if (ma_buzzes(&r->cfg, ev)) {
+                    motor_once(4, 1); r->wbuzz++; if (ev == MA_LAP) { r->buzz2 = 1; r->buzz2_at = now + MA_BUZZ_GAP_MS; }
+                    r->wake_seq++; MR_BARRIER(); aw_lcd_on();           /* screen on; mr_wake_tick brings the Map app back */
+                }
             }
         }
         /* osDelay's unit is firmware dependent (music_app.c): calibrated from the measured sleep, never from an oversleep, as the Sets worker */
+        if (mr_park(r) && r->signal) {                         /* idle: wait for the app's give, no timeout; an at-once failure drops to the timed sleep below */
+            void *sig = r->signal; i32 st;
+            t0 = lv_tick_get(); st = F(RT_SEM_TAKE, i32, (void *, u32))(sig, RT_WAIT_FOREVER); elapsed = lv_tick_get() - t0;
+            if (st == 0 || (st == -2 && elapsed >= 1000u)) continue;
+            r->signal = 0; MR_BARRIER();
+        }
         want = r->buzz2 ? MA_BUZZ_GAP_MS : mr_period(r);
         t0 = lv_tick_get(); F(RT_OS_DELAY, u32, (u32))(want * units);
         elapsed = lv_tick_get() - t0;
         if (elapsed < want - want / 10u && units < 4096u) { u32 next = elapsed ? (want * units + elapsed - 1u) / elapsed : units * 2u; units = next > 4096u ? 4096u : next; }
     }
+}
+/* The slot still holds an app of the Map's name (as the Sets timer's sw_slot_ok): never open a slot another app took since. */
+static inline __attribute__((always_inline)) int mr_hub_match(const F3xHeader *h, const char *name) {
+    unsigned i;
+    if (h->magic != F3X_MAGIC || h->version != 1 || h->fw_id != F3X_FW) return 0;
+    for (i = 0; i < sizeof h->name; i++) { if (h->name[i] != name[i]) return 0; if (!name[i]) return 1; }
+    return 0;
+}
+/* GUI thread, every MR_WAKE_MS, from the copied code (the timer outlives the app): after a worker vibration, give the Map's own tick
+   MR_WAKE_WAIT_MS to show the app is on screen, else open its hub slot, through Hub first when the host window is not free (setswake.h). */
+static MR_SECTION __attribute__((flatten)) void mr_wake_tick(lv_timer_t *t) {
+    MapResident *r = (MapResident *)timer_user_data(t); u32 seq, now;
+    if (!r) return;
+    now = lv_tick_get(); seq = r->wake_seq; MR_BARRIER();
+    if (seq != r->wake_seen) { r->wake_seen = seq; r->wake_pending = 1; r->wake_stage = 0; r->wake_since = now; }
+    if (!r->wake_pending) return;
+    if (!r->armed || !r->wake_slot || (i32)(r->beat - r->wake_since) >= 0 || now - r->wake_since > AW_SETTLE_MS) { r->wake_pending = 0; return; }
+    if (now - r->wake_since < MR_WAKE_WAIT_MS || AW_WM[0x2a]) return;   /* never a second window request while the manager transitions */
+    { F3xHeader h; i32 fd = f_open(r->hub_path, r->mode), z; int ok = 0;
+      if (fd >= 0) { z = f_read(fd, &h, sizeof h); ok = z == (i32)sizeof h && mr_hub_match(&h, r->app_name); f_close(fd); }
+      if (!ok) { r->wake_pending = 0; return; } }
+    if (!AW_HOST_REC[7] || aw_current() == AW_HOST_ID) {
+        if (!r->wake_stage) { r->wake_stage = 1; wm_open(2, AW_HUB_ID, 0x176f, 0xf); }
+        return;
+    }
+    r->wake_pending = 0; r->wake_stage = 0;
+    wm_open(2, AW_HOST_ID, 0x100u + r->wake_slot - 1u, 0xf);
 }
 static MR_SECTION void mr_code_b(void) { __asm__ volatile(""); }
 /* The worker's code slice [lo, hi): in order, bounded, no branch out of it, no word pointing into this image. */
@@ -994,9 +1037,9 @@ static int mr_branch_out(u32 at, u32 h1, u32 h2, u32 lo, u32 hi) {
 }
 static int mr_code_ok(u32 *lo, u32 *hi) {
 #ifdef F3X_BUILD
-    u32 p, me = (u32)&f3x_app, a = (u32)mr_code_a & ~1u, b = (u32)mr_code_b & ~1u, t = (u32)mr_thread & ~1u;
+    u32 p, me = (u32)&f3x_app, a = (u32)mr_code_a & ~1u, b = (u32)mr_code_b & ~1u, t = (u32)mr_thread & ~1u, w = (u32)mr_wake_tick & ~1u;
     *lo = a < b ? a : b; *hi = (a < b ? b : a) + 2u;              /* each marker is one 2-byte bx lr */
-    if (t <= *lo || t >= *hi - 2u || *hi - *lo > MR_CODE_MAX) return 0;
+    if (t <= *lo || t >= *hi - 2u || w <= *lo || w >= *hi - 2u || *hi - *lo > MR_CODE_MAX) return 0;
     for (p = *lo; p + 2u <= *hi; ) {                             /* in instruction order: a 32-bit instruction starts 0xe800..0xffff */
         u32 h1 = *(const u16 *)p;
         if (h1 < 0xe800u || p + 4u > *hi) { p += 2u; continue; }
@@ -1016,6 +1059,25 @@ static int mr_same_code(const MapResident *r, u32 lo, u32 hi) {
     return 1;
 }
 /* The worker of this band session, or a new one (the slot word is cleared by every reset). *err: 1 unsupported / no memory, 2 another build. */
+/* GUI thread, at each Map open: find the Map's hub slot again (an update may move it), and start the wake timer once, its callback in
+   the copied code. No slot or no timer: the worker still vibrates, it only cannot bring the app back. */
+static void mr_wake_attach(MapResident *r, u32 lo) {
+#ifdef F3X_BUILD
+    u32 s; char path[20], *q; F3xHeader h;
+    r->wake_slot = 0;
+    for (s = 0; s < F3X_SLOTS && !r->wake_slot; s++) {
+        i32 fd; q = put(path, "/user/hub/a"); q = putn(q, s, 2); put(q, ".f3x");
+        fd = f_open(path, "r"); if (fd < 0) continue;
+        if (f_read(fd, &h, sizeof h) == (i32)sizeof h && mr_hub_match(&h, f3x_app.name)) {
+            put(r->hub_path, path); put(r->app_name, f3x_app.name);   /* matched above: at most 23 characters */ r->wake_slot = s + 1u;
+        }
+        f_close(fd);
+    }
+    if (!r->wake_timer) r->wake_timer = lv_timer_create((void (*)(lv_timer_t *))((((u32)r->code + (lo & 3u) + (((u32)mr_wake_tick & ~1u) - lo))) | 1u), MR_WAKE_MS, r);
+#else
+    (void)r; (void)lo;
+#endif
+}
 typedef char mr_heapguard_bound[MR_FOOTPRINT <= HG_MAP_RESIDENT ? 1 : -1];   /* the Map/Opus guard counts the worker (heapguard.h) */
 static MapResident *mr_attach(u32 *err) {
     MapResident *r; u8 *code; u32 lo, hi, p;
@@ -1029,6 +1091,7 @@ static MapResident *mr_attach(u32 *err) {
         if (r->magic != MR_MAGIC) return 0;
         if (r->abi != MR_ABI || r->size != sizeof *r) { r->armed = 0; return 0; }
         if (!mr_same_code(r, lo, hi)) { r->armed = 0; return 0; }   /* the copy of another Map build: silence it, the app vibrates itself */
+        mr_wake_attach(r, lo);
         *err = 0; return r;
     }
     r = (MapResident *)app_malloc(sizeof *r);
@@ -1042,7 +1105,9 @@ static MapResident *mr_attach(u32 *err) {
     r->attr.name = r->name; r->attr.stack_size = MR_STACK; r->attr.priority = MR_PRIORITY; r->attr.tz_module = 1;
     r->thread = F(RT_OS_NEW, void *, (u32, void *, const void *))(((u32)code + (lo & 3u) + (((u32)mr_thread & ~1u) - lo)) | 1u, r, &r->attr);
     if (!r->thread) { app_free(code); app_free(r); return 0; }
+    if (rt_sem_supported()) { void *sig = F(RT_SEM_NEW, void *, (u32, u32, const void *))(1u, 0u, 0); MR_BARRIER(); r->signal = sig; }   /* after the thread: a failed start leaks no semaphore; the worker reads it each loop (0: timed sleeps) */
     *(volatile u32 *)MR_SLOT_ADDR = (u32)r;
+    mr_wake_attach(r, lo);
     *err = 0; return r;
 }
 /* With the lock held: take back what the worker did while the app's tick was silent (the no-GPS estimate, the lap), then hand over the
@@ -1086,6 +1151,9 @@ static void mr_sync(MapApp *a, u32 now, int force) {
     if (!force && !a->mr_reset && now - a->mr_pub_t < 250u) return;
     if (!mr_try_lock(r, MR_LOCK_APP)) return;
     mr_takeback(a); mr_publish(a); mr_unlock(r); a->mr_pub_t = now;
+    { u32 on = (u32)mr_active(r);                                    /* published first, then a parked worker is woken: only when its feed turns active */
+      if (on && !a->mr_was_active && r->signal) { MR_BARRIER(); F(RT_SEM_GIVE, i32, (void *))(r->signal); }
+      a->mr_was_active = on; }
 }
 /* Stop and successful map selection end the run, unlike pause or close. */
 static void reset_lap(MapApp *a, u32 now) {
@@ -1168,7 +1236,7 @@ static void offline_tick(MapApp *a, u32 now, int force) {
         a->dirty = 1;
     }
 }
-/* four times a second: read /user/mappos.bin; a new sequence number is a new fix. The first read only sets the baseline. */
+/* four times a second: read POS_PATH; a new sequence number is a new fix. The first read only sets the baseline. */
 static void poll_pos(MapApp *a, u32 now) {
     u8 b[MP_BYTES]; u32 n = 0; i32 fd; MpFix f;
     if (a->err || !a->img) return;
@@ -1236,7 +1304,7 @@ static void gps_btn(lv_event_t *e) {
     }
     if (lv_event_get_code(e) != EV_CLICKED || !a->pop || a->pop_close) return;
     if (t != a->pop_yes) { a->pop_close = lv_tick_get() + 1u; return; }        /* No, or a tap on the dark background, just closes */
-    if (!transport_open(&a->tr)) { gps_end(a, "Not enough memory", "Reopen the map"); return; }
+    if (!transport_open_ble(&a->tr, lv_tick_get()^(lv_tick_get()>>8))) { gps_end(a, "Not enough memory", "Reopen the map"); return; }
     if (transport_post_text(&a->tr, a->pop_disable ? NT_GPS_OFF : NT_GPS_ON)) {
         if (a->pop_disable) {      /* the band goes to its no-GPS state at once; the phone's answer comes later as a card (gps_status) */
             MapFix none; fill8(&none, 0, sizeof none); a->gps_pan = 0; a->pos_last = 0; mg_stop(&a->mg, lv_tick_get()); map_set_fix(a, &none); mr_sync(a, lv_tick_get(), 1);
@@ -1245,7 +1313,6 @@ static void gps_btn(lv_event_t *e) {
         else { mg_request(&a->mg, lv_tick_get()); a->gps_pan = 1; a->gps_pan_t = lv_tick_get(); a->pop_close = lv_tick_get() + 1u; }
     }
     else if (a->tr.nt.why == NT_NO_PHONE) gps_end(a, "Phone disconnected", "Reconnect the phone");
-    else if (a->tr.nt.why == NT_NO_NOTICE) gps_end(a, "Restore the link", "through companion app");
     else gps_end(a, "GPS request failed", "Try again");
     transport_close(&a->tr);
 }
@@ -1300,11 +1367,10 @@ static void route_send(MapApp *a, u32 mode) {
     char text[MR_TEXT_MAX]; u32 now = lv_tick_get();
     if (a->rt_pending) { rt_card(a, "Please wait", "Request in progress", now, RT_CARD_FAIL_MS); return; }
     mr_text(text, mode, a->rt_x, a->rt_y, a->map_crc);
-    if (!transport_open(&a->tr)) { rt_card(a, "Not enough memory", "Reopen the map", now, RT_CARD_FAIL_MS); return; }
+    if (!transport_open_ble(&a->tr, lv_tick_get()^(lv_tick_get()>>8))) { rt_card(a, "Not enough memory", "Reopen the map", now, RT_CARD_FAIL_MS); return; }
     { u32 c0 = 0; a->rt_seq = rt_status(0, &c0); }   /* the sequence now there: only a different one is the answer */
     if (transport_post_text(&a->tr, text)) { rt_clear(a); a->rt_pending = 1; a->rt_t_req = now; a->rt_t_poll = now; if (!a->off_on) { a->fix.has_progress = 0; reset_lap(a, now); } rt_card(a, "Finding route...", "Waiting for phone", now, RT_REPLY_MS); }
     else if (a->tr.nt.why == NT_NO_PHONE) rt_card(a, "Phone disconnected", "Reconnect the phone", now, RT_CARD_FAIL_MS);
-    else if (a->tr.nt.why == NT_NO_NOTICE) rt_card(a, "Restore the link", "through companion app", now, RT_CARD_FAIL_MS);
     else rt_card(a, "Request failed", "Try again", now, RT_CARD_FAIL_MS);
     transport_close(&a->tr);
 }
@@ -1549,11 +1615,12 @@ static void *map_create(lv_obj_t *root) {
           if (!hg_map_fits(hg_map_budget(msv_player()), map_fixed(a))) { opus_block = 1; continue; }   /* too big for the budget with Opus live: try the smaller picture */
           a->pix = (u8 *)app_malloc(MAP_BYTES(a->mh));
       } }
+    appdata_ensure(MAP_DIR);                                     /* before the first write (mapmulti/mapactive below); the companion cannot create the folder */
     if(a->pix) {
         int st=slots_read(a->slots); u8 active[MLS_ACTIVE_BYTES]; u32 first=0, k;
         if(st>0) multi_guard();
         a->manifest=st>0?1u:st<0?2u:0u;
-        if(st>0 && blob_load("/user/mapactive.bin",active,sizeof active) && active[0]=='M' && active[1]=='A' && active[2]=='S' && active[3]=='1' && ml_u32(active+4)<MLS_COUNT) first=ml_u32(active+4);
+        if(st>0 && blob_load(MAP_DIR "/mapactive.bin",active,sizeof active) && active[0]=='M' && active[1]=='A' && active[2]=='S' && active[3]=='1' && ml_u32(active+4)<MLS_COUNT) first=ml_u32(active+4);
         a->err=st<0?MF_MISSING:load(a,first);
         if(a->err==MF_STOP_OPUS) opus_block=1;
         if(a->err && st>0) for(k=0;k<MLS_COUNT;k++) { if(k==first) continue; a->err=load(a,k); if(a->err==MF_STOP_OPUS) opus_block=1; if(!a->err) break; }
@@ -1627,7 +1694,7 @@ static void *map_create(lv_obj_t *root) {
                 if (r->feed == MR_FEED_GPS) { a->pos_base = 1; a->pos_seq = r->pos_seq; a->pos_last = r->pos_last; }
             }   /* a run that went on while closed: take its estimate and lap back */
             else a->mr_reset = 1;                                   /* a new run: the lap of the checkpoint, the first fix is a baseline */
-            r->armed = 1; mr_sync(a, a->t0, 1);
+            r->armed = 1; a->mr_was_active = 0; mr_sync(a, a->t0, 1);   /* mr_sync wakes a parked worker if this run's feed is active */
         }
         show(a);
     } else {

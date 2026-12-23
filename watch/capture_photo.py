@@ -27,6 +27,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--stock", type=Path, default=ROOT / ".research/fit3-flasher/firmware/stock-aza3.bin")
 parser.add_argument("--toolkit", type=Path, default=Path("/opt/fit3-toolkit"))
 parser.add_argument("--out", type=Path, default=ROOT / "build/screenshots")
+parser.add_argument("--appdata-present", action="store_true", help="start with the app data folder already on the band: no open may call mkdir_p")
 args = parser.parse_args()
 toolkit, stock, output = args.toolkit.resolve(), args.stock.resolve(), args.out.resolve()
 assert subprocess.check_output(["git", "-C", str(toolkit), "rev-parse", "HEAD"], text=True).strip() == PIN
@@ -127,7 +128,6 @@ class Capture(Harness):
         self.e.hook(0x2c142dcc, self.file_read)
         self.e.hook(0x2c142c24, lambda em: self.fd.pop(em.arg(0), None) and 0 or 0)
         self.e.hook(0x2c142ee0, lambda em: 0xffffffff)
-        self.e.hook(0x2c1435e0, lambda em: 0)
         self.e.hook(0x2c225ddc, lambda em: self.opens.append(tuple(em.arg(i) for i in range(4))) or 0)
         self.e.hook(0x2c224f2c, lambda em: setattr(self, "screen_on", self.screen_on + 1) or 0)
         self.linked = 0; self.notices = []; self.sent = []
@@ -291,7 +291,13 @@ def holds(sub): return any(sub in x for x in vtext())
 
 # 1. no photo yet
 base = app_live["bytes"]                                    # the Hub's own block (the loaded app image) before the app opens
+# App data folder: missing on the first open unless --appdata-present; the app creates it with exactly one mkdir_p, and no later open calls it again.
+APPDATA = "/user/appdata/photo"
+if args.appdata_present: s.dirs.add(APPDATA)
+else: s.absent_dirs.add(APPDATA)
+mk_before = len(s.mkdirs)   # the launcher boot already ensured /user/hub
 open_app(); run(1000)
+check(s.mkdirs[mk_before:] == ([] if args.appdata_present else [APPDATA]), "app data folder %s: %r" % ("present, no mkdir_p" if args.appdata_present else "missing, one mkdir_p", s.mkdirs[mk_before:]))
 snap("photo-empty.png")
 check(has("Phone disconnected") and not s.cam and not s.subs, "opening disconnected sends no launch (%r)" % s.cam)
 check(holds("No photo yet") and all(has(t) for t in ("Get photo", "Shoot", "-", "+", "Timer 3 s")),
@@ -312,7 +318,7 @@ check(has("Requesting photo..."), "waiting message (%r)" % vtext())
 run(2000)
 check(s.screen_on > 0, "the screen is kept on while waiting")
 data, small_pal = make_photo(1)
-s.virtual["/user/photo0.bin"] = data; s.virtual["/user/photost.bin"] = status(1, 0, 0, 1)
+s.virtual["/user/appdata/photo/photo0.bin"] = data; s.virtual["/user/appdata/photo/photost.bin"] = status(1, 0, 0, 1)
 run(1500)
 check(not holds("Requesting") and not holds("No photo yet"), "answer OK: message and placeholder gone (%r)" % vtext())
 tap()
@@ -414,7 +420,7 @@ press("-"); v.zoom(1); same(v, "- again: 1x, fitted")
 check(bubble(), "back at 1x the picture passes swipes on again")
 drag(60, 60); same(v, "a drag at 1x does not move the picture")
 # 4. an error answer
-latest(); s.virtual["/user/photost.bin"] = status(2, 2); run(1500)
+latest(); s.virtual["/user/appdata/photo/photost.bin"] = status(2, 2); run(1500)
 check(has("No camera photo"), "code NO_PHOTO is shown (%r)" % vtext())
 snap("photo-error.png")
 # 5. no answer
@@ -422,7 +428,7 @@ latest(); run(89000, step=500); check(has("Requesting photo..."), "still waiting
 run(1500, step=500)
 check(has("No reply from phone"), "no answer in 90 s (%r)" % vtext())
 # 6. an OK status whose photo carries another sequence is refused
-latest(); s.virtual["/user/photost.bin"] = status(3, 0); run(1500)
+latest(); s.virtual["/user/appdata/photo/photost.bin"] = status(3, 0); run(1500)
 check(has("Transfer damaged"), "OK status but photo.bin of another sequence: refused (%r)" % vtext())
 run(7000)
 
@@ -453,7 +459,7 @@ check(has("Shutter sent") and not has("1"), "waiting for the new photo, countdow
 # the answer: a large-box picture (512 x 804) read in 4 KB chunks
 data, big_pal = make_photo(4, 512, 804, pad_to=196608)
 check(len(data) == 20 + 512 + 4096 + 196608, "maximum-size JPEG envelope (%d bytes)" % len(data))
-s.virtual["/user/photo1.bin"] = data; s.virtual["/user/photost.bin"] = status(4, 0, 1, 2); app_live["peak"] = app_live["bytes"]
+s.virtual["/user/appdata/photo/photo1.bin"] = data; s.virtual["/user/appdata/photo/photost.bin"] = status(4, 0, 1, 2); app_live["peak"] = app_live["bytes"]
 run(1500)
 check(not holds("Shutter sent") and not holds("Transfer"), "the large picture is accepted (%r)" % vtext())
 peak_big = app_live["peak"]
@@ -472,7 +478,7 @@ press("Shoot"); run(4000); check(s.cam == [] and has("Timer cancelled") and not 
 run(7000)
 press("Timer 3 s"); press("Timer 5 s"); press("Timer 10 s"); check(has("Timer off"), "timer off")
 press("Shoot"); run(100); check(s.cam == [b"\x02"] and reqs() == [(500, "PHOTO NEW")], "timer off: the shutter at once (%r %r)" % (s.cam, s.sent))
-s.virtual["/user/photost.bin"] = status(5, 7, 1, 2); run(1500)
+s.virtual["/user/appdata/photo/photost.bin"] = status(5, 7, 1, 2); run(1500)
 check(has("No new photo"), "code NOT_NEW is shown (%r)" % vtext())
 run(7000)
 # the phone closes its camera, refuses, is locked, or does not answer
@@ -508,6 +514,7 @@ check(s.sent == [(500, "PHOTO CLOSE")], "closing tells the companion to drop it:
 check(s.cam == [b"\x01", b"\x06"] and not s.subs, "automatic launch is closed and unsubscribed (%r)" % s.cam)
 check(app_live["bytes"] == base, "freed again at close")
 print("peak app heap: %d bytes (with the Hub's %d)" % (app_live["peak"], base))
+check(s.mkdirs[mk_before:] == ([] if args.appdata_present else [APPDATA]), "no later open created the folder again (%r)" % s.mkdirs[mk_before:])
 s.assert_clean("Photo")
 print("%d/%d checks passed" % (sum(checks), len(checks)), flush=True)
 sys.exit(0 if all(checks) else 1)

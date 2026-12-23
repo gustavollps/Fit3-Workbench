@@ -7,14 +7,16 @@ import java.util.zip.CRC32
 
 /** Fixed band map slots. A blank name means the slot is unavailable. */
 object MapSlots {
-    const val PATH = "/user/mapslots.bin"
-    const val ACTIVE_PATH = "/user/mapactive.bin"
-    const val GUARD_PATH = "/user/mapmulti.bin"
+    /** The Map app's data folder (watch/mapdir.h `MAP_DIR`), created by the band app when it first runs; a write before that fails with [BandFiles.AppDataFolderMissing]. */
+    const val DIR = "${BandFiles.APPDATA_DIR}/map"
+    const val PATH = "$DIR/mapslots.bin"
+    const val ACTIVE_PATH = "$DIR/mapactive.bin"
+    const val GUARD_PATH = "$DIR/mapmulti.bin"
     val GUARD = "MMU1".toByteArray(Charsets.US_ASCII)
     const val SIZE = 148
     const val NAME_BYTES = 24
-    val maps = listOf("/user/map.bin", "/user/map2.bin", "/user/map3.bin", "/user/map4.bin")
-    val refs = listOf("/user/maprefs.bin", "/user/maprefs2.bin", "/user/maprefs3.bin", "/user/maprefs4.bin")
+    val maps = listOf("$DIR/map.bin", "$DIR/map2.bin", "$DIR/map3.bin", "$DIR/map4.bin")
+    val refs = listOf("$DIR/maprefs.bin", "$DIR/maprefs2.bin", "$DIR/maprefs3.bin", "$DIR/maprefs4.bin")
     data class Entry(val crc: Long, val size: Int, val refsCrc: Long, val name: String)
     data class Active(val slot: Int, val crc: Long)
     fun crc(bytes: ByteArray): Long = CRC32().apply { update(bytes) }.value

@@ -53,6 +53,12 @@ class FirmwareFlashService : Service() {
         const val ACTION_STOP = "dev.fit3.home.action.FIRMWARE_STOP"
         /** Step two of a two-step flash: sends only the update command for the package an earlier [ACTION_FLASH] with start_update false uploaded and verified. Extras: task, confirm ("FLASH"). */
         const val ACTION_UPDATE = "dev.fit3.home.action.FIRMWARE_UPDATE"
+        /**
+         * Checks the package waiting in the band's OTA file with the Storage manager's HASH op instead of the 17-minute read-back: the band hashes the file itself and the
+         * companion compares digest and size with the package it uploaded. Needs the Storage manager (1.6+) open on the band. Extras: task, sha256 (the package), size.
+         * A match sets [verified]; nothing is sent or installed.
+         */
+        const val ACTION_HASH_VERIFY = "dev.fit3.home.action.FIRMWARE_HASH_VERIFY"
         private const val TAG = "Fit3Firmware"
         private const val CHANNEL = "fit3-firmware"
         private const val RESULT_CHANNEL = "fit3-firmware-result"
@@ -102,21 +108,23 @@ class FirmwareFlashService : Service() {
             c.startForegroundService(Intent(c, FirmwareFlashService::class.java).setAction(ACTION_UPDATE).putExtra("task", task).putExtra("sha256", v.sha256).putExtra("confirm", "FLASH"))
         }
 
+        fun startHashVerify(c: Context, task: String, sha256: String, size: Int, label: String) {
+            c.startForegroundService(Intent(c, FirmwareFlashService::class.java).setAction(ACTION_HASH_VERIFY).putExtra("task", task).putExtra("sha256", sha256)
+                .putExtra("size", size).putExtra("label", label))
+        }
+
         fun stop(c: Context) { FirmwareJob.requestStop(); FirmwareJob.changed(); c.startService(Intent(c, FirmwareFlashService::class.java).setAction(ACTION_STOP)) }
 
         /** The checks that need the phone, from the phone. The user's confirmations are not asked here: the screen has them, and a flash is never started from the PC. */
         fun phoneInputs(c: Context, linkFree: Boolean = !BandLink.busy): FirmwareRequirements.Inputs {
             val battery = c.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1; val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-            val status = battery?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
             return FirmwareRequirements.Inputs(
                 nearbyPermission = android.os.Build.VERSION.SDK_INT < 31 || c.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED,
                 notificationPermission = android.os.Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
                 batteryOptimizationRemoved = c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName),
                 bandBonded = runCatching { BandLink.bands(c).isNotEmpty() }.getOrDefault(false), linkFree = linkFree,
                 phoneBatteryPercent = if (level >= 0 && scale > 0) level * 100 / scale else 0,
-                phoneCharging = (battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0 &&
-                    (status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL),
                 packageValid = true, confirmedVersion = true, confirmedCharger = true, confirmedRisk = true, typedFlash = "FLASH",
                 bandFreeBytes = BandStorageStore.latestSpace(c)?.first?.user?.free)
         }
@@ -140,6 +148,7 @@ class FirmwareFlashService : Service() {
         }
         val task = intent?.getStringExtra("task")?.takeIf { TASK_ID.matches(it) }
         if (task == null) { if (!FirmwareJob.running.get()) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(startId) }; return START_NOT_STICKY }
+        if (intent.action == ACTION_HASH_VERIFY) { hashVerify(intent, task, startId); return START_NOT_STICKY }
         val updateOnly = intent.action == ACTION_UPDATE
         val firstInstallBand = intent.getStringExtra("first_install_band")
         val file = intent.getStringExtra("file")?.let { File(it) }; val sha = intent.getStringExtra("sha256")?.lowercase()
@@ -163,6 +172,55 @@ class FirmwareFlashService : Service() {
         FirmwareJob.changed()
         worker.execute { run(task, file, sha, startUpdate, now, updateOnly, firstInstallBand) }
         return START_NOT_STICKY
+    }
+
+    private fun hashVerify(intent: Intent, task: String, startId: Int) {
+        val sha = intent.getStringExtra("sha256")?.lowercase(); val size = intent.getIntExtra("size", 0); val label = intent.getStringExtra("label").orEmpty()
+        if (sha == null || !Regex("[0-9a-f]{64}").matches(sha) || size <= 0) { reject(intent, "missing sha256 or size"); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(startId); return }
+        if (!FirmwareJob.running.compareAndSet(false, true)) { reject(intent, "a firmware flash is already running"); return }
+        FirmwareJob.reset(); FirmwareJob.task = task; FirmwareJob.stage = FirmwareFlash.Stage.VERIFYING; FirmwareJob.percent = 0; FirmwareJob.text = "Checking on the band"
+        BandInstallService.touch(this)
+        val now = System.currentTimeMillis()
+        flashLog(this).put(FlashRecord(task, sha, size, label, false, FirmwareFlash.Stage.VERIFYING.name, FlashOutcome.RUNNING, "the band is hashing its copy", now))
+        BandInstallService.log(this).put(TaskRecord(task, "FLASH", TaskState.QUEUED, "", now))
+        FirmwareJob.changed()
+        worker.execute { runHashVerify(task, sha, size, label, now) }
+    }
+
+    /** The Storage-manager route to [FirmwareFlash.Result.Verified]: digest and size must both match the package the companion uploaded. */
+    private fun runHashVerify(task: String, sha: String, size: Int, label: String, started: Long) {
+        val lock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "fit3:firmware-flash")
+        lock.acquire(WAKE_MS)
+        var outcome = FlashOutcome.FAILED; var detail = ""
+        try {
+            val seq = BandStorageManager.Seq()
+            val h = BandLink.use(this, 50 * 60_000L, who = "firmware-hash", idleMs = 50 * 60_000L) { files ->
+                val pause = { ms: Long -> Thread.sleep(ms); BandLink.activity() }
+                BandStorageManager.ping(files::read, files::write, pause, seq.next())
+                BandStorageManager.hash(files::read, files::write, { Thread.sleep(it); BandLink.activity() }, BandFiles.OTA_PATH, seq.next())
+            }
+            val secs = h.elapsedMs / 1000.0
+            val speed = if (h.elapsedMs > 0) " (%.1f s, %.0f KB/s)".format(secs, h.bytes / 1.024 / h.elapsedMs) else ""
+            if (h.sha256 == sha && h.size == size.toLong() && h.bytes == h.size && h.eof) {
+                outcome = FlashOutcome.VERIFIED; setVerified(this, Verified(sha, size, label, System.currentTimeMillis()))
+                detail = "the band hashed its OTA file itself and it matches the uploaded package$speed; nothing is installed (the package waits in ${BandFiles.OTA_PATH})"
+            } else detail = "the band's OTA file does not match the package: band ${h.sha256.take(16)}… ${h.bytes}/${h.size} bytes, expected ${sha.take(16)}… $size bytes. Upload it again."
+        } catch (e: Throwable) {
+            if (e is VirtualMachineError && e !is OutOfMemoryError) throw e
+            detail = if (e is BandStorageManager.NotOpen) "The Storage manager is not open on the band. On the band, open the Storage manager app and keep it on screen, then tap Check package on band again." else e.message ?: e.javaClass.simpleName
+        } finally {
+            val finished = System.currentTimeMillis(); val ok = outcome == FlashOutcome.VERIFIED
+            flashLog(this).put(FlashRecord(task, sha, size, label, false, FirmwareFlash.Stage.VERIFYING.name, outcome, detail, started, finished))
+            BandInstallService.log(this).put(TaskRecord(task, "FLASH", if (ok) TaskState.DONE else TaskState.FAILED, detail, started, finished))
+            Log.i(TAG, "$task -> $outcome: $detail")
+            if (lock.isHeld) lock.release()
+            FirmwareJob.task = null
+            FirmwareJob.running.set(false); FirmwareJob.stage = null; FirmwareJob.reset(); FirmwareJob.text = detail; FirmwareJob.percent = if (ok) 100 else 0
+            FirmwareJob.changed()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            postResult(outcome, detail)
+            stopSelf()
+        }
     }
 
     private fun reject(intent: Intent?, why: String) {

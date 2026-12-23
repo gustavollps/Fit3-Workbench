@@ -40,7 +40,7 @@ class AndroidBandCaches(context: Context) : BandDataCheck.Caches {
     override fun saveShortcuts(cells: List<Int>) { shortcutsPrefs.edit().putString("selection", ShortcutsModel.encodeSaved(cells)).apply() }
 
     override fun music() = MusicBandCache.load(ctx)
-    override fun saveMusic(slots: List<MusicBand.Slot>) = MusicBandCache.save(ctx, MusicBandCache.Snapshot(slots, System.currentTimeMillis(), false))
+    override fun saveMusic(slots: List<MusicBand.Slot>) = MusicBandCache.save(ctx, MusicBandCache.adopt(music(), slots, System.currentTimeMillis(), BandMigration.notice(ctx, BandMigration.MUSIC.app)))
     override fun playlistsRead(lists: List<MusicPlaylists.ListEntry>?) { if (lists == null) MusicPlaylistCache.clear(ctx) else MusicPlaylistCache.save(ctx, lists) }
 
     /** The names in memory are all empty until a read: that reads as "no earlier copy", not as an empty band. */

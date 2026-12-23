@@ -25,7 +25,7 @@ data class MapCfg(val screenTimeoutS: Int, val speedTenthsKmh: Int = DEFAULT_SPE
     }
 
     companion object {
-        const val PATH = "/user/mapcfg.bin"
+        const val PATH = "${dev.fit3.home.MapSlots.DIR}/mapcfg.bin"
         const val LEGACY_SIZE = 8
         const val OFFLINE_SIZE = 12
         const val MUSIC_SIZE = 14

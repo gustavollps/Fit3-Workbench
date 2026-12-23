@@ -3,12 +3,12 @@
 /* To-do lists on the band: file formats and model, freestanding (no libc, no
    globals, no 64-bit arithmetic), host-testable. Spec and golden bytes: docs/todo-sync.md.
 
-   /user/todo.dat   phone -> band, one snapshot (little-endian):
+   todo.dat         phone -> band (in TODO_DIR, watch/tododir.h), one snapshot (little-endian):
      "TDO1" or "TDO2" | u32 snapshot | u8 nlists | u8 0 | u16 nitems | u16 0 | u16 0
      per list: u8 name_len | name | u8 count | [TDO2: u16 open_total | u16 done_total]
      per item: u8 flags(bit0 done) | u8 len(1..160) | text
      u32 CRC-32 (IEEE) of every byte before it
-   /user/todo.sav   band -> phone, what was toggled on the band against that snapshot:
+   todo.sav         band -> phone, what was toggled on the band against that snapshot:
      "TDM1" | u32 snapshot | u16 nitems | u16 0 | done bits | changed bits | u32 CRC-32
    Items are numbered across lists in file order (0..nitems-1); bit i is byte i/8, bit i%8.
    `changed` is set only where the band's state differs from the snapshot's, so a

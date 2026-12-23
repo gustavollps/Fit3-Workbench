@@ -23,7 +23,6 @@ class SetupGuide(
     private val openAppPermissions: () -> Unit,
     private val requestBatteryExemption: () -> Unit,
     private val openApps: () -> Unit,
-    private val enableNotification: () -> String,
     private val postPing: () -> String
 ) {
     private val prefs = act.getSharedPreferences("setup-guide", Activity.MODE_PRIVATE)
@@ -40,7 +39,6 @@ class SetupGuide(
             R.string.setup_permissions, R.string.setup_apps, R.string.setup_notification, R.string.setup_test)
         lateinit var dialog: AppDialog
         val pingStatus = ui.muted(BandProof.status(act)).apply { setPadding(0, ui.dp(8), 0, 0) }
-        val notificationStatus = ui.muted("")
         val pingActionStatus = ui.muted("")
         fun actionIn(parent: LinearLayout, label: Int, click: () -> Unit) {
             parent.addView(ui.secondary(act.getString(label), click), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ui.dp(6) })
@@ -86,8 +84,7 @@ class SetupGuide(
                 }
                 4 -> action(R.string.setup_apps_button) { navigate(openApps) }
                 5 -> {
-                    action(R.string.setup_notification_button) { notificationStatus.text = enableNotification() }
-                    content.addView(notificationStatus)
+                    action(R.string.setup_notification_button) { navigate(openSettings) }
                     action(R.string.setup_wearable_button) { navigate(openWearable) }
                 }
                 6 -> {

@@ -16,6 +16,9 @@ class BandFiles(private val input: InputStream, private val output: OutputStream
     open class WriteNotStarted(message: String) : BandException(message)
     /** The band answered the `33bin` of a /user/hub/ file with its text "open error:-2": the folder does not exist (a freshly reset band; the hub window creates it, but non-Samsung phones never offer that window). Nothing was sent. Only [createHubFolder], called on the user's confirmation, repairs it. */
     class HubFolderMissing : WriteNotStarted("the band has no $HUB_DIR folder (a freshly reset band does not create it until the Application Hub runs once). Open the companion's Band apps tab and confirm Create folder")
+    /** The band answered the `33bin` of a file in an app data folder ([APPDATA_DIR]/<app>/, watch/appdata.h) with "open error:-2": that folder does not exist yet. Nothing was sent.
+     * The file service cannot create folders; the band app creates its own folder the first time it runs, so the fix is to open that app on the band once. */
+    class AppDataFolderMissing(val folder: String) : WriteNotStarted("the band has no $folder folder yet: its band app creates it the first time it runs. Open the app on the band once, then try again")
 
     /** Cumulative `write` timing of this link session, in nanoseconds: reading the source and its CRC, handing the block to the socket, waiting for the band's `310`, and the closing `32`/`34` steps. For measurement only. */
     class WriteStats { @Volatile var sourceNs = 0L; @Volatile var sendNs = 0L; @Volatile var ackNs = 0L; @Volatile var closeNs = 0L; @Volatile var blocks = 0
@@ -43,6 +46,7 @@ class BandFiles(private val input: InputStream, private val output: OutputStream
     private fun expectStart(text: String, path: String = "") {
         try { expect(text) } catch (e: BandException) {
             if (text == "330" && path.startsWith("$HUB_DIR/") && lastReply.startsWith("open error:-2")) throw HubFolderMissing()
+            if (text == "330" && lastReply.startsWith("open error:-2")) appDataFolder(path)?.let { throw AppDataFolderMissing(it) }
             throw WriteNotStarted(e.message ?: "the band did not accept the write")
         }
     }
@@ -99,6 +103,25 @@ class BandFiles(private val input: InputStream, private val output: OutputStream
         }
         send("062"); pause(100)
         return out.toByteArray()
+    }
+
+    /**
+     * Tells the band the caller's name: one ordinary `061` read of [path] ([CallName.path]), which the band answers as for a missing file.
+     * That answer means the file service got it, not that anything is shown. No retry, no file written. The path is the name, so nothing of
+     * this exchange is traced beyond a redacted line, and no exception text carries it.
+     */
+    fun sendCallName(path: String) {
+        require((path.startsWith(CallName.PREFIX) || path.startsWith(CallName.PHONE_PREFIX)) && path.drop(CallName.PREFIX.length).all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }) { "path" }
+        val sink = trace
+        trace = null
+        try {
+            drain(); sink?.invoke("+${ms()}ms TX 061${CallName.redacted(path)}")
+            send("061$path\u0000")
+            val head = take(5)
+            drainQuiet()                                  // the rest of the reply, before the next command of this session
+            if (!head.contentEquals("AT^FI".toByteArray(Charsets.ISO_8859_1))) throw BandException("unexpected reply to the caller name")
+            sink?.invoke("+${ms()}ms RX answered 061${CallName.redacted(path)}")
+        } finally { trace = sink }
     }
 
     /** The first [want] bytes of a file (fewer when the file is shorter) and the file's total size, or null when the band cannot open it.
@@ -227,6 +250,14 @@ class BandFiles(private val input: InputStream, private val output: OutputStream
         const val RETRY_PAUSE_MS = 500L
         const val BLOCK = 39600
         const val HUB_DIR = "/user/hub"
+        /** Our band apps' own data folders, one per app ([APPDATA_DIR]/<app>), created by the band app itself: watch/appdata.h, docs/band-storage.md "App data folders". */
+        const val APPDATA_DIR = "/user/appdata"
+        /** The app data folder that holds [path] (`/user/appdata/music` for `/user/appdata/music/t000.f3sb`), or null when [path] is not a file inside one. */
+        fun appDataFolder(path: String): String? {
+            if (!path.startsWith("$APPDATA_DIR/")) return null
+            val app = path.substring(APPDATA_DIR.length + 1).substringBefore('/', "")
+            return if (app.isEmpty()) null else "$APPDATA_DIR/$app"
+        }
         /** The only factory (`FI^`) command the companion sends; fixed text, see [createHubFolder] and docs/band-storage.md. */
         const val MKDIR_HUB = "01FI^MKDIR=/user/hub\u0000"
         /** The one firmware file the band takes; it is overwritten by every flash, never a second package (docs/band-storage.md). */

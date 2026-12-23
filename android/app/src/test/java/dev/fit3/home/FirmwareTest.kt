@@ -255,7 +255,7 @@ class FirmwareFlashTest {
 }
 
 class FirmwareRequirementsTest {
-    private val ok = FirmwareRequirements.Inputs(true, true, true, true, true, 80, true, true, true, true, true, "FLASH", FirmwareRequirements.MIN_BAND_FREE)
+    private val ok = FirmwareRequirements.Inputs(true, true, true, true, true, 80, true, true, true, true, "FLASH", FirmwareRequirements.MIN_BAND_FREE)
     @Test fun uploadRequiresAUsableStorageReading() {
         val minimum = FirmwareRequirements.MIN_BAND_FREE
         assertTrue(FirmwareRequirements.uploadMissing(ok.copy(bandFreeBytes = minimum - 1)).isNotEmpty())
@@ -286,7 +286,7 @@ class FirmwareRequirementsTest {
         assertTrue(FirmwareRequirements.uploadMissing(first.copy(bandFreeBytes = 0)).isEmpty())
         assertTrue(FirmwareRequirements.uploadMissing(first.copy(nearbyPermission = false)).isNotEmpty())
         assertTrue(FirmwareRequirements.uploadMissing(first.copy(bandBonded = false)).isNotEmpty())
-        assertTrue(FirmwareRequirements.uploadMissing(first.copy(phoneCharging = false)).isNotEmpty())
+        assertTrue(FirmwareRequirements.uploadMissing(first.copy(phoneBatteryPercent = 10)).isNotEmpty())
         assertTrue(FirmwareRequirements.uploadMissing(first.copy(packageValid = false)).isNotEmpty())
     }
     @Test fun eachTransferPhaseReportsItsOwnPercentage() {
@@ -303,14 +303,14 @@ class FirmwareRequirementsTest {
     @Test fun readyWhenEverythingHolds() = assertTrue(FirmwareRequirements.missing(ok).isEmpty())
     @Test fun eachRequirementBlocks() {
         listOf(ok.copy(nearbyPermission = false), ok.copy(notificationPermission = false), ok.copy(batteryOptimizationRemoved = false), ok.copy(bandBonded = false),
-            ok.copy(linkFree = false), ok.copy(phoneBatteryPercent = 10), ok.copy(phoneCharging = false), ok.copy(packageValid = false), ok.copy(confirmedVersion = false),
+            ok.copy(linkFree = false), ok.copy(phoneBatteryPercent = 10), ok.copy(packageValid = false), ok.copy(confirmedVersion = false),
             ok.copy(confirmedCharger = false), ok.copy(confirmedRisk = false), ok.copy(typedFlash = "flash"), ok.copy(typedFlash = "")).forEach {
             assertEquals(it.toString(), 1, FirmwareRequirements.missing(it).size)
         }
     }
-    @Test fun chargingAndMinimumBatteryAreBothRequired() {
+    @Test fun minimumBatteryIsRequiredButChargingIsNot() {
         assertTrue(FirmwareRequirements.missing(ok.copy(phoneBatteryPercent = 5)).isNotEmpty())
-        assertTrue(FirmwareRequirements.missing(ok.copy(phoneCharging = false)).isNotEmpty())
+        assertTrue(FirmwareRequirements.missing(ok.copy(phoneBatteryPercent = 29)).isNotEmpty())
         assertTrue(FirmwareRequirements.missing(ok.copy(phoneBatteryPercent = 30, typedFlash = " FLASH ")).isEmpty())
     }
 }

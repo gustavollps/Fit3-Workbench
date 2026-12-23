@@ -17,7 +17,7 @@ VERSION = "0.1.0"
 STEM = "Fit3-Workbench-" + VERSION
 FIRMWARE = {
     "stock-aza3.bin": "25e692badec82afe111c517c19c5dbdb1d28c8558c2b027143c43f5c8d05998a",
-    "out-music-native-3.bin": "7ec439fff1a8179d52a08117d27962b5e3d3ef069c2d1043cc72ef909bf3af90",
+    "fit3-firmware-v1.3.bin": "50bfcdaee0ddc77e5bd73a7ab88fd533cb2e72b0e2290d27a2cf59d7659bdf80",
 }
 
 firmware_spec = importlib.util.spec_from_file_location("release_firmware_bundle", ROOT / "scripts/bundle-firmware.py")
@@ -72,7 +72,7 @@ def package(apk, stock, custom, output, guide, notes, *, root=ROOT):
     stage = root / "build/f3x-stage"
     catalog = (root / "android/app/src/main/java/dev/fit3/home/FirmwarePackage.kt").read_text()
     firmware_bytes = {}
-    for filename, source in (("stock-aza3.bin", stock), ("out-music-native-3.bin", custom)):
+    for filename, source in (("stock-aza3.bin", stock), ("fit3-firmware-v1.3.bin", custom)):
         pattern = r'Entry\("' + re.escape(filename) + r'",\s*"([0-9a-f]{64})",\s*([0-9_]+)'
         match = re.search(pattern, catalog)
         if match is None or match[1] != FIRMWARE[filename]:

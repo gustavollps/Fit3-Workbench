@@ -8,7 +8,7 @@
 #include "musicpage.h"
 #include "sbc_file.h"
 #include "musiclists.h"
-#define MI_PATH "/user/musicidx.bin"
+#define MI_PATH MUSIC_DIR "/idx.bin"
 #define MI_HEADER 16u
 #define MI_VERSION 2u
 #define MI_TOKEN_BYTES 8u

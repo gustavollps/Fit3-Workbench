@@ -126,20 +126,33 @@ details.group>summary{cursor:pointer}
    "purpose": "Build option that lets the stock Music controller, always-on page and tile show and control the band's player.",
    "optional": true,
    "docs": []
+  },
+  {
+   "id": "replykbd",
+   "name": "Reply keyboard hook",
+   "purpose": "Adds a \"Write reply\" row to notifications that opens the keyboard app chosen in the companion and sends the typed text as the reply (firmware v1.2).",
+   "docs": []
+  },
+  {
+   "id": "waaction",
+   "name": "WhatsApp notification action",
+   "purpose": "Lets a WhatsApp notification open the WhatsApp viewer, which arms the action after each reset (firmware v1.0 and later).",
+   "docs": []
   }
  ],
  "apps": [
   {
    "id": "music",
    "name": "Music",
-   "summary": "Plays music stored on the band to Bluetooth earphones.",
+   "summary": "Plays music stored on the band to Bluetooth earphones it finds and connects to itself.",
    "features": [
     "Play music stored on the band to Bluetooth earphones, with transport and volume controls",
+    "Bluetooth popup on the band: discovers, connects, disconnects and rescans earphones",
     "Resident background player for listening while using other apps or with the screen off",
     "Track browser and playlists",
     "Live equalizer for Opus playback",
-    "Phone: import MP3, convert to Opus, manage the music library and send tracks to the band",
-    "Phone: choose earphones and manage songs and playlists on the band"
+    "Phone: import MP3 files or a whole folder in a queue, convert to Opus 128/96/64 kbps or SBC, and send tracks to the band",
+    "Phone: search the library, the band's songs and playlists by title or artist; edit playlists stored on the band"
    ],
    "firmware": [
     "hub",
@@ -149,11 +162,11 @@ details.group>summary{cursor:pointer}
    "band": [
     {
      "file": "01-now-playing.png",
-     "caption": "Now playing: Beta / Artist B, progress 0:00/0:00, Browse row, transport with pause highlighted."
+     "caption": "Now playing: Alpha / Artist A, progress 0:00/0:00, Bluetooth, volume and menu buttons, Browse row and transport."
     },
     {
-     "file": "02-paused.png",
-     "caption": "Alpha / Artist A paused (play button), Bluetooth, volume and menu buttons, Browse row."
+     "file": "02-no-headphone.png",
+     "caption": "Play pressed with no earphones connected: dimmed player with the \"No headphone connected\" message."
     },
     {
      "file": "03-equalizer-off.png",
@@ -166,28 +179,28 @@ details.group>summary{cursor:pointer}
     {
      "file": "05-equalizer-high-bands.png",
      "caption": "Equalizer scrolled to high bands (1k-16k Hz), all flat at 0."
+    },
+    {
+     "file": "06-bluetooth-discovery.png",
+     "caption": "Bluetooth popup on the band: the sample device \"Test Buds\" listed, Disconnect and Rescan buttons; the emulator has no radio, so it reports \"Discovery unavailable\"."
     }
    ],
    "companion": [
     {
      "file": "46-music-tab.png",
-     "caption": "Music tab, empty: Earphones card, segmented Music library / On the band / Playlists, empty library."
+     "caption": "Music tab, empty: segmented Music library / On the band / Playlists, search, All songs / Artists, empty library."
     },
     {
      "file": "47-music-add-options.png",
-     "caption": "Add menu expanded: Opus 96 kbps format selector, Add MP3."
+     "caption": "Add expanded: conversion quality selector (Good, 96 kbps, about 2 h 20 min of music) and Add MP3."
     },
     {
      "file": "49-music-library-track.png",
-     "caption": "Music library with one imported track (Conversion check, Opus 96 kbps)."
+     "caption": "Music library with one imported track (Conversion check, Opus 96 kbps). Older capture: taken before the Earphones card was removed from the tab."
     },
     {
      "file": "50-music-library-selected.png",
-     "caption": "Track selected: Send to band (1) / Remove (1) / Clear action bar."
-    },
-    {
-     "file": "53-music-earphones.png",
-     "caption": "Earphones card expanded: Paired devices, Scan for new devices, Bluetooth settings, Enter address."
+     "caption": "Track selected: Send to band (1) / Remove (1) / Clear action bar. Older capture, like the one above."
     }
    ],
    "docs": [],
@@ -226,27 +239,43 @@ details.group>summary{cursor:pointer}
     },
     {
      "file": "09-band-apps-card.png",
-     "caption": "Band apps card: installed apps grid (Home controls, Map, To-do, Shortcuts, Sets timer, Level, Photo, Music, Space probe) with versions."
+     "caption": "Band apps grid: Home controls, Map, To-do, Shortcuts, Sets timer, Level, Photo, Music, WhatsApp viewer, Keyboard, Storage manager, Counter, Dice, Tennis Score, Mars Production, each with its companion version (band not read yet)."
     },
     {
      "file": "11-band-apps-installed-on-band.png",
-     "caption": "'Installed on band' list expanded: slot, size, version and Uninstall per app."
+     "caption": "'Installed on band' list expanded: slot, size, version and Uninstall per app. Older capture: this list appears only after reading a band."
     },
     {
      "file": "12-band-apps-test-apps.png",
-     "caption": "'Test apps (13)' expanded: probe/test apps shown Not installed."
+     "caption": "'Test apps (17)' expanded below Add custom app from a .f3x, Read band apps and Save order to band: Sensor, Step, Map, Notice probes, Reply stub, Reserved seq probe, Notice dump, GPS pin test, Tick test and more."
     },
     {
      "file": "54-band-apps-app-detail.png",
-     "caption": "Band apps > Home controls detail page: screen preview, installed flag, versions."
+     "caption": "Band apps > Home controls page: screen preview, versions in the companion and on the band, Read app data, App data details."
     },
     {
-     "file": "17-settings-check-data-libraries-b.png",
-     "caption": "Check band data checklist (Band apps, Tiles, Shortcuts, Music songs, Playlists, Maps, Watch face, Libraries) with Check now; Libraries / services expanded."
+     "file": "13-settings-sections.png",
+     "caption": "Settings: every section collapsed (Permissions, Background transfers, Band link, Reply keyboard, Band photo, Check band data, Libraries / services, More from the community, Advanced)."
+    },
+    {
+     "file": "16-settings-permissions.png",
+     "caption": "Permissions expanded: one line listing what is missing (location, background location, Nearby devices, notifications, photos, notification access, battery restriction) and Check permissions."
+    },
+    {
+     "file": "18-settings-band-link.png",
+     "caption": "Band link expanded: Commands over Bluetooth LE on, link method Samsung style (no notification, the default)."
+    },
+    {
+     "file": "19-settings-link-method.png",
+     "caption": "Link method dialog: Samsung style or Foreground service."
+    },
+    {
+     "file": "17-settings-check-data.png",
+     "caption": "Check band data expanded: what it reads, checklist (Band apps, Tiles, Shortcuts, Music songs, Playlists, Maps, Watch face, Libraries) and Check now."
     },
     {
      "file": "20-firmware-card.png",
-     "caption": "Firmware card expanded: risk warning, Before you start (Nearby devices, notifications, battery optimisation), package chooser (no package chosen)."
+     "caption": "Advanced > Firmware installation: two-step explanation, the 25 MiB free-space rule with the Storage manager reading, risk warning, \"Which band do you have?\" (update or first installation) and 1. Prepare your phone."
     }
    ],
    "docs": [],
@@ -296,7 +325,7 @@ details.group>summary{cursor:pointer}
    "companion": [
     {
      "file": "03-tiles-card.png",
-     "caption": "Tiles card: carousel of the five stock tiles (World clock first), preview of the app assigned."
+     "caption": "Tiles page: carousel of the stock tiles (Stress first, 1/3), Read from band / Save, and Choose a tile (Empty, Original) for the selected position."
     }
    ],
    "docs": [],
@@ -324,7 +353,8 @@ details.group>summary{cursor:pointer}
    "name": "Home controls",
    "summary": "Smart-home buttons on the band that run Tuya scenes through the phone and report the outcome.",
    "features": [
-    "Grid of room buttons with icons",
+    "Grid of room buttons with icons; a button with several devices opens a list of its commands",
+    "Commands go to the phone as a BLE frame; the outcome comes back in a status file",
     "Per-button result: Sending, Accepted, Failed, No reply, No phone",
     "Phone edits the layout and assigns Tuya scenes to buttons"
    ],
@@ -338,7 +368,7 @@ details.group>summary{cursor:pointer}
     },
     {
      "file": "02-sending.png",
-     "caption": "A command was tapped: Kitchen label reads \"Sending\" while the other names are unchanged; Pool shows \"2/2/1\"."
+     "caption": "A command was tapped: Kitchen reads \"Sending\" while the other names are unchanged."
     },
     {
      "file": "03-accepted.png",
@@ -354,13 +384,17 @@ details.group>summary{cursor:pointer}
     },
     {
      "file": "06-no-phone.png",
-     "caption": "Kitchen shows a yellow \"No phone\" (link down) after a tap; names of the other buttons unchanged."
+     "caption": "Kitchen shows a yellow \"No phone\" (link down) after a tap; the other buttons keep their names."
+    },
+    {
+     "file": "07-device-detail.png",
+     "caption": "Garden pump command list: Start (Accepted) and Stop (Failed), each with its own result."
     }
    ],
    "companion": [
     {
      "file": "40-home-tab.png",
-     "caption": "Home tab: Band buttons layout editor (8 room buttons, Settings)."
+     "caption": "Home tab: Band buttons editor (Kitchen, Living room, Climbing wall, Porch, Pool, Office, Bedroom, All off, + to add), Read from band / Save to band, Settings."
     },
     {
      "file": "41-home-edit-button.png",
@@ -385,8 +419,9 @@ details.group>summary{cursor:pointer}
    "summary": "Offline route map with GPS position, driven by a map file the phone prepares from a GPX route or an area.",
    "features": [
     "Pan, zoom, rotate and recenter",
-    "Live GPS position with accuracy circle and permission prompts",
+    "Live GPS position with accuracy circle, or an offline estimate along the route without GPS",
     "Track playback and pace targets",
+    "Pop-ups and status messages dim the map behind them",
     "Phone: import GPX, choose layers and size budget, area selector, library, send to band"
    ],
    "firmware": [
@@ -396,7 +431,7 @@ details.group>summary{cursor:pointer}
    "band": [
     {
      "file": "01-overview.png",
-     "caption": "Map fitted to the whole file: grid of streets, orange route, blue water line, 1.2km top badge, zoom +/- buttons and a 200 m scale bar."
+     "caption": "Map fitted to the whole file: grid of streets, orange route, blue water line, settings, 1.2km and close buttons on top, zoom -/+ and play buttons below, 200 m scale bar."
     },
     {
      "file": "02-controls-menu.png",
@@ -408,7 +443,7 @@ details.group>summary{cursor:pointer}
     },
     {
      "file": "04-zoom-in.png",
-     "caption": "Map zoomed in close (50 m scale): thick street, orange route segment."
+     "caption": "Map zoomed in close (50 m scale): thick streets and an orange route segment."
     },
     {
      "file": "05-gps-fix.png",
@@ -416,11 +451,11 @@ details.group>summary{cursor:pointer}
     },
     {
      "file": "06-gps-accuracy.png",
-     "caption": "Approximate GPS fix: blue dot inside a large translucent blue accuracy circle."
+     "caption": "GPS fix with a heading cone, green progress line at the top."
     },
     {
      "file": "07-gps-prompt.png",
-     "caption": "\"Enable GPS?\" popup with Yes / No buttons over the Controls panel."
+     "caption": "\"Enable GPS?\" pop-up with a Yes / No column; the map and the Controls labels behind it are dimmed."
     },
     {
      "file": "08-gps-permission-denied.png",
@@ -442,7 +477,7 @@ details.group>summary{cursor:pointer}
    "companion": [
     {
      "file": "22-map-tab.png",
-     "caption": "Map tab, empty: My maps (0 of 20), Create a map (Import GPX / Google Maps link / Select an area), Your route."
+     "caption": "Map tab, empty: My maps (0 of 20 maps saved, Open library), Create a map (Import a GPX file / Use a Google Maps link / Select an area), Your route."
     },
     {
      "file": "24-map-import-route-ready.png",
@@ -471,7 +506,8 @@ details.group>summary{cursor:pointer}
    ],
    "docs": [],
    "group": "apps",
-   "showcase": "05-gps-fix.png"
+   "showcase": "05-gps-fix.png",
+   "captureNote": "08 to 10 are older captures: watch/capture_map_app.py stops before the permission, Track and Pace screens."
   },
   {
    "id": "todo",
@@ -583,11 +619,14 @@ details.group>summary{cursor:pointer}
   {
    "id": "sets-timer",
    "name": "Sets timer",
-   "summary": "Workout timer for series and rest periods.",
+   "summary": "Workout timer for sets, sides and rest periods, with a built-in climbing routine.",
    "features": [
-    "Setup of series, rest and optional work time",
+    "Setup of sets, rest and optional timed sides",
     "Working, rest countdown and ready warning",
-    "Timed work mode and the finish summary"
+    "Pause and Resume, by button or by punching twice towards the screen side",
+    "Punch twice forward for the main button, also with the screen off",
+    "Finish screen with Again to restart the workout",
+    "Climbing routine \"Emil's Sub-Max\": six finger-grip exercises with the next one shown during rest"
    ],
    "firmware": [
     "hub"
@@ -595,33 +634,49 @@ details.group>summary{cursor:pointer}
    "band": [
     {
      "file": "01-setup.png",
-     "caption": "Setup: Series 3, Rest between 2:00, Work time Off, Start button."
+     "caption": "Setup: Set 3, Set rest 2:00, Side 1 Off, Side rest 0:00, Side 2 0:00, Start button."
     },
     {
      "file": "02-working.png",
-     "caption": "Series 1 of 3 working, 0:42 count-up, Rest button."
+     "caption": "Set 1 of 3, working on side 1, 0:29, Next side and Pause."
     },
     {
      "file": "03-rest.png",
-     "caption": "Rest countdown 1:25 in yellow, \"Next: series 2\", Skip rest button."
+     "caption": "Resting between sides, 0:13 countdown, Skip rest and Pause."
     },
     {
      "file": "04-ready-warning.png",
-     "caption": "Series 2 of 3, 0:07 in red, \"Tap Working\" with red Working button (rest ending)."
+     "caption": "Ready for side 2, time since the rest ended in blue (0:03), Working and Pause."
     },
     {
-     "file": "05-timed-work.png",
-     "caption": "Timed work mode: \"Time left\" 0:20 countdown with Rest button."
+     "file": "05-working-side-2.png",
+     "caption": "Set 1 of 3, working on side 2, 0:14, Rest and Pause."
     },
     {
      "file": "06-done.png",
-     "caption": "Workout done: total 3:51, \"3 series done\", Again button."
+     "caption": "Workout complete, Again and Stop buttons."
+    },
+    {
+     "file": "07-climbing-routine.png",
+     "caption": "Climbing routine Emil's Sub-Max: set 1 of 6, exercise 1 of 6 \"Four-finger half crimp\", preparing countdown, Pause and Stop."
+    },
+    {
+     "file": "08-climbing-next.png",
+     "caption": "Routine rest: exercise 2 of 6 with the next exercise (\"3-finger drag\") shown during the rest."
+    },
+    {
+     "file": "09-paused.png",
+     "caption": "Paused during a set rest: the clock stands still at 1:59, Resume and Stop."
+    },
+    {
+     "file": "10-last-rest.png",
+     "caption": "Rest after the last set, 1:59 countdown to the done screen, Skip rest and Pause."
     }
    ],
    "companion": [
     {
      "file": "60-band-apps-detail-sets-timer-top.png",
-     "caption": "Sets timer app page: preview (Series, Rest between, Start). No phone-side configuration; set on the band."
+     "caption": "Sets timer app page: preview of the setup screen (Set, Set rest, Side 1, Side rest, Side 2, Start), versions, Read app data."
     }
    ],
    "docs": [],
@@ -679,7 +734,7 @@ details.group>summary{cursor:pointer}
    "features": [
     "Shutter and self-timer controls",
     "Picture-size selection, cached pictures and latest-photo request",
-    "Zoom, pan and browsing of received pictures",
+    "Tap the picture to hide the controls; double tap zooms; arrows step through kept pictures",
     "Messages when the phone or camera does not answer"
    ],
    "firmware": [
@@ -688,7 +743,7 @@ details.group>summary{cursor:pointer}
    "band": [
     {
      "file": "01-empty.png",
-     "caption": "Photo app before loading a picture, with timer, size, picture-menu, zoom and shutter controls."
+     "caption": "Photo app before loading a picture: timer, size and picture-menu buttons, shutter, \"Phone disconnected\" message; the zoom buttons stay hidden until there is a picture."
     },
     {
      "file": "02-opening-camera.png",
@@ -718,20 +773,117 @@ details.group>summary{cursor:pointer}
    "companion": [
     {
      "file": "14-settings-photo-card.png",
-     "caption": "Settings: Band photo card (access status, resolution selector, Allow access, Send latest) above the Band storage card."
+     "caption": "Settings > Band photo: photo and WhatsApp notification access, Allow notification access, resolution (Normal 256 x 402), JPEG quality 75%, Allow access / Send latest."
     }
    ],
    "docs": [],
    "group": "apps",
-   "showcase": "04-shown.png"
+   "showcase": "04-shown.png",
+   "captureNote": "Only 01 was re-captured: watch/capture_photo.py stops after the first screen; 02 to 07 are older captures."
+  },
+  {
+   "id": "keyboard",
+   "name": "Keyboard",
+   "summary": "Reply keyboard for notifications: types a short reply with swipe or taps and predicts words in Portuguese or English.",
+   "features": [
+    "QWERTY with swipe typing and word chips, or a T9 pad with predictions or multi-tap",
+    "Symbols page; accents come from the predicted words",
+    "Brazilian Portuguese or English, switched with the language chip",
+    "Opens from the notification \"Write reply\" row and sends the text as the reply",
+    "Phone: choose the reply keyboard and the dictionaries to install",
+    "Credits: based on the Ask AI for Galaxy Fit3 app by z4hida1i (keyboard screen and swipe recognizer) and built with fit3-toolkit by yksen (band UI headers, app builder, accent font)"
+   ],
+   "firmware": [
+    "hub",
+    "replykbd"
+   ],
+   "band": [
+    {
+     "file": "01-qwerty.png",
+     "caption": "QWERTY with \"nao\" typed and the chips nao / na / no above the keys; T9, space and Send on the bottom row."
+    },
+    {
+     "file": "02-sentence.png",
+     "caption": "T9 pad with \"Obrigado nao\" typed and predictions."
+    },
+    {
+     "file": "03-t9-multitap.png",
+     "caption": "T9 in multi-tap mode (\"Tap\" chip), shift active."
+    },
+    {
+     "file": "04-t9-predictive.png",
+     "caption": "T9 predictive: \"Não\" typed, chips Mão / Mandei."
+    },
+    {
+     "file": "05-symbols.png",
+     "caption": "Symbols page: digits and punctuation, abc to go back."
+    },
+    {
+     "file": "06-english.png",
+     "caption": "English dictionary: \"becuase\" corrected to the chip \"because\"."
+    },
+    {
+     "file": "07-no-dictionary.png",
+     "caption": "No dictionary installed: typing works without predictions; the PT chip still shows the language."
+    }
+   ],
+   "docs": [],
+   "group": "apps",
+   "showcase": "01-qwerty.png",
+   "companion": [
+    {
+     "file": "61-band-apps-detail-keyboard.png",
+     "caption": "Band apps > Keyboard page: QWERTY preview with the PT language chip, versions, Read band apps."
+    },
+    {
+     "file": "62-band-apps-keyboard-dictionaries.png",
+     "caption": "Keyboard dictionaries: pick Portuguese (pt-BR, 1135 KiB) and English (en-US, 926 KiB), Install 2 selected."
+    },
+    {
+     "file": "21-settings-reply-keyboard.png",
+     "caption": "Settings > Reply keyboard: which installed app opens for \"Write reply\" (None until read), Read installed apps, Check band."
+    }
+   ]
+  },
+  {
+   "id": "whatsapp-viewer",
+   "name": "WhatsApp viewer",
+   "summary": "Shows the pictures sent in WhatsApp notifications on the band.",
+   "features": [
+    "Lists the WhatsApp notifications that carry a picture",
+    "Opens a picture; a double tap zooms and arrows step through stacked pictures",
+    "History of earlier pictures",
+    "Arms the WhatsApp notification action after each reset"
+   ],
+   "firmware": [
+    "hub",
+    "waaction"
+   ],
+   "band": [
+    {
+     "file": "01-list.png",
+     "caption": "WhatsApp notices: the sample contacts Sam and Alex, Scan, Next and History buttons."
+    }
+   ],
+   "docs": [],
+   "group": "apps",
+   "showcase": "01-list.png",
+   "captureNote": "Only the list is captured: the emulator script saves no picture, zoom or History screens.",
+   "companion": [
+    {
+     "file": "63-band-apps-detail-whatsapp-viewer.png",
+     "caption": "Band apps > WhatsApp viewer page: preview of the notification list (sample senders Sam and Alex, Scan / Next / History), versions."
+    }
+   ]
   },
   {
    "id": "space-probe",
-   "name": "Space probe",
-   "summary": "Reports the band's storage use, which cannot be read any other way, and saves it for the companion.",
+   "name": "Storage manager",
+   "summary": "Lets the companion browse the band's folders, download, upload and delete files, and reports storage use.",
    "features": [
-    "Custom app and user/NAND storage figures",
-    "Phone: Band storage card"
+    "Custom app and user/NAND storage figures on the band",
+    "Phone: Storage tab with usage bars and a folder browser (Up, Refresh, Upload, New folder, sort)",
+    "Phone: Save a file to the phone or Delete it; uploads go under /user/uploads"
    ],
    "firmware": [
     "hub"
@@ -739,13 +891,13 @@ details.group>summary{cursor:pointer}
    "band": [
     {
      "file": "01-storage.png",
-     "caption": "Storage screen: custom apps 36.0 KB / 2 apps, User 52.3% used (58.5 of 123.0 MiB free), NAND 84.4% used, \"Saved for the companion\". Numbers are fake."
+     "caption": "Storage screen: custom apps 41.3 KB / 2 apps, User 52.3% used (58.5 of 123.0 MiB free), NAND 84.4% used, \"Ready for the companion\". Numbers are fake."
     }
    ],
    "companion": [
     {
-     "file": "15-settings-storage-card.png",
-     "caption": "Band storage card: user/system storage bars and the app-kept totals (Apps/Data/Diagnostic files)."
+     "file": "15-storage-tab.png",
+     "caption": "Storage tab before any reading: prompt to open the Storage app on the band, /user and /nand folder chips."
     }
    ],
    "docs": [],
@@ -780,6 +932,14 @@ details.group>summary{cursor:pointer}
   {
    "name": "Notice probe",
    "purpose": "Sends the safe PING quick reply to learn how long the band honours a notice id.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "Reserved seq probe",
+   "purpose": "Sends a short test text with a reserved reply id (0xFFFFFFFE or 0xFFFFFFFD) to see whether a phone app on the band's BLE link receives it.",
    "doc": {
     "href": "../README.md",
     "text": "Documentation index"
@@ -852,6 +1012,30 @@ details.group>summary{cursor:pointer}
   {
    "name": "Opus bench",
    "purpose": "Benchmarks the Opus decoder plugin on the band.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "Reply stub",
+   "purpose": "Reference reply keyboard: sends \"ok\" as the reply, to test the Write reply row.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "FS probe",
+   "purpose": "Calls the firmware's directory functions on the band and reports what they return.",
+   "doc": {
+    "href": "../README.md",
+    "text": "Documentation index"
+   }
+  },
+  {
+   "name": "BT Discovery",
+   "purpose": "Runs the band's Bluetooth discovery and lists the devices found.",
    "doc": {
     "href": "../README.md",
     "text": "Documentation index"

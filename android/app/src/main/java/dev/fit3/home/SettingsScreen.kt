@@ -11,15 +11,15 @@ import java.text.DateFormat
 import java.util.Date
 
 /**
- * Band settings: keeping transfers in the background, the band connection notification,
+ * Band settings, every section collapsed until tapped: permissions, keeping transfers in the background, the band link, the reply keyboard, photo, WhatsApp calls, data check, libraries, community,
  * and a collapsed Advanced section with the test tools (PC connection, safe ping, files probe, position test, route replay) and one status line.
  * [showMap] switches to the Map tab; [replay] starts the route replay there.
  */
 class SettingsScreen(private val act: Activity, private val ui: Ui, private val showMap: () -> Unit, private val replay: () -> Unit, private val onBack: () -> Unit) {
-    private val storage = StorageCard(act, ui)
     private val dataCheck = BandDataCheckCard(act, ui)
     private val libs = BandLibsCard(act, ui)
     private val firmware = FirmwareCard(act, ui)
+    private val replyKeyboard = ReplyKeyboardSection(act, ui)
     /** The firmware picker's answer, forwarded by MainActivity. */
     fun onFirmwarePicked(uri: android.net.Uri) = firmware.onPicked(uri)
     private lateinit var permCard: LinearLayout
@@ -30,6 +30,8 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
     private lateinit var notifButton: Button
     private lateinit var notifSettings: Button
     private lateinit var notifStatus: TextView
+    private lateinit var callLast: TextView
+    private lateinit var callSeen: TextView
     private lateinit var receipt: TextView
     private lateinit var pcLink: TextView
     private lateinit var pcTask: TextView
@@ -53,14 +55,14 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
         column = col; scrollView = scroll
         // Permissions: exists only while something the app needs is not granted; re-checked on every visit.
         permText = ui.body("")
-        permCard = ui.card(ui.heading(act.getString(R.string.perm_settings_title)), permText, ui.secondary(act.getString(R.string.perm_check)) { permDialog.show() })
+        permCard = section(R.string.perm_settings_title, permText, ui.secondary(act.getString(R.string.perm_check)) { permDialog.show() })
         col.addView(permCard)
         // Keep transfers in background.
         val keep = Switch(act).apply {
             text = act.getString(R.string.app_open_title); textSize = 15f; setTextColor(ui.color(R.color.text)); isChecked = AppOpenPolicy.dontOpenIfRunning(act)
             setOnCheckedChangeListener { _, on -> AppOpenPolicy.setDontOpenIfRunning(act, on) }
         }
-        col.addView(ui.card(keep, ui.muted(act.getString(R.string.app_open_hint)).apply { setPadding(0, ui.dp(12), 0, 0) }))
+        col.addView(section(R.string.app_open_section, keep, ui.muted(act.getString(R.string.app_open_hint)).apply { setPadding(0, ui.dp(12), 0, 0) }))
         // Band connection notification: the state and one button.
         notifState = ui.body(""); notifStatus = ui.status()
         notifButton = ui.secondary("") { toggleNotification() }
@@ -68,7 +70,9 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
             runCatching { act.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, act.packageName)) }
                 .onFailure { ui.setStatus(notifStatus, act.getString(R.string.band_notification_settings_manual), true) }
         }
-        col.addView(ui.card(ui.heading(act.getString(R.string.band_notif_title)), notifState, ui.row(notifButton), notifSettings, notifStatus))
+        col.addView(section(R.string.band_notif_title, BleListenCard(act, ui).build(), notifState, ui.row(notifButton), notifSettings, notifStatus))   // Band link: BLE commands (docs/ble-reserved-seq-probe.md) and the notification
+        // Reply keyboard: which installed app "Write reply" opens (docs/reply-keyboard.md).
+        col.addView(replyKeyboard.build())
         // Band photo: the media permission the Photo app's request needs, and a send without the band's button.
         val photoSize = ui.selector(act.getString(R.string.photo_size_title), listOf(act.getString(R.string.photo_size_small), act.getString(R.string.photo_size_normal), act.getString(R.string.photo_size_large)),
             { PhotoRequests.size(act) }) { PhotoRequests.setSize(act, it) }
@@ -106,12 +110,38 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
         photoAllow = ui.secondary(act.getString(R.string.photo_allow)) { act.requestPermissions(arrayOf(PhotoRequests.permission()), 4) }
         val photoSend = ui.secondary(act.getString(R.string.photo_send)) { PhotoRequests.handle(act); ui.setStatus(photoStatus, act.getString(R.string.photo_sending)) }
         val photoMore = ui.collapsible(act.getString(R.string.photo_more), ui.muted(act.getString(R.string.photo_size_hint)).apply { setPadding(0, ui.dp(6), 0, 0) })
-        col.addView(ui.card(ui.heading(act.getString(R.string.photo_title)), photoState, photoNotificationState, photoNotificationAllow, photoSize.apply { (layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = ui.dp(8) }, photoQuality, ui.row(photoAllow, photoSend), photoStatus, photoMore.view))
-        // Band storage: a read-only check of the files this project keeps on the band, run only on the button.
-        col.addView(storage.build())
+        col.addView(section(R.string.photo_title, photoState, photoNotificationState, photoNotificationAllow, photoSize.apply { (layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = ui.dp(8) }, photoQuality, ui.row(photoAllow, photoSend), photoStatus, photoMore.view))
+        // Caller name (WhatsApp and phone calls): the caller's name to the band's call screen, and a test notification with it (docs/android.md "Caller name").
+        fun callSwitch(label: Int, checked: Boolean, set: (Boolean) -> Unit) = Switch(act).apply {
+            text = act.getString(label); textSize = 15f; setTextColor(ui.color(R.color.text)); isChecked = checked
+            setOnCheckedChangeListener { _, on ->
+                set(on)
+                if (on && !WhatsAppPhotos.enabled(act)) PermissionPrompt.ask(act, AppPermissions.Need.NOTIFICATION_ACCESS, R.string.wa_call_need_access)
+                if (on && !PhoneCalls.allowed(act)) PermissionPrompt.ask(act, AppPermissions.Need.CALLS, R.string.wa_call_need_phone)
+            }
+        }
+        val callName = callSwitch(R.string.wa_call_switch, CallNameLink.enabled(act)) { CallNameLink.setEnabled(act, it) }
+        val callTest = callSwitch(R.string.wa_call_test_switch, CallNotice.enabled(act)) { CallNotice.setEnabled(act, it) }
+        callLast = ui.muted("")
+        callSeen = ui.muted("")
+        renderCallName()
+        col.addView(section(R.string.wa_call_section, callName, ui.muted(act.getString(R.string.wa_call_hint)).apply { setPadding(0, ui.dp(12), 0, 0) },
+            callSeen.apply { setPadding(0, ui.dp(6), 0, 0) }, callLast.apply { setPadding(0, ui.dp(6), 0, 0) }, callTest.apply { setPadding(0, ui.dp(12), 0, 0) },
+            ui.muted(act.getString(R.string.wa_call_test_hint)).apply { setPadding(0, ui.dp(6), 0, 0) }))
         // Check band data: a read-only resync of everything the app remembers about the band.
         col.addView(dataCheck.build())
         col.addView(libs.build())
+        // Community: other developers' repositories with more apps and features for the band.
+        val communityLinks = listOf(
+            R.string.community_toolkit to "https://github.com/yksen/fit3-toolkit",
+            R.string.community_z4hida1i to "https://github.com/z4hida1i",
+            R.string.community_musicalista to "https://github.com/Musicalista",
+            R.string.community_games to "https://github.com/Mihot7/fit3-toolkit-games",
+            R.string.community_fit3app to "https://github.com/yuriyurin/Fit3-App")
+        col.addView(section(R.string.community_title, ui.muted(act.getString(R.string.community_hint)),
+            *communityLinks.map { (label, url) -> ui.secondary(act.getString(label)) {
+                runCatching { act.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+            }.apply { layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = ui.dp(10) } } }.toTypedArray()))
         // Advanced: the test tools, one status line under them.
         note = ui.status()
         pcLink = ui.text("", 14f)
@@ -141,6 +171,9 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
         render(); renderPc(); renderPhoto(); renderPermissions()
         return scroll
     }
+
+    /** A settings section: its title row folds the content; collapsed until tapped. */
+    private fun section(title: Int, vararg views: View): LinearLayout = ui.sectionCard(ui.sectionCollapsible(act.getString(title), *views))
 
     private fun toggleNotification() {
         if (Notifications.active(act)) {
@@ -213,10 +246,32 @@ class SettingsScreen(private val act: Activity, private val ui: Ui, private val 
         if (need in AppPermissions.missing(act)) permDialog.show(need)
     }
     fun onPermissionsResult() { renderPermissions(); permDialog.refresh() }
-    fun start() { renderPermissions(); PosProbeJob.listeners.add(listener); BandLink.listeners.add(listener); firmware.start(); render() }
-    fun stop() { PosProbeJob.listeners.remove(listener); BandLink.listeners.remove(listener); firmware.stop() }
+    fun start() { renderPermissions(); PosProbeJob.listeners.add(listener); BandLink.listeners.add(listener); firmware.start(); replyKeyboard.start(); render() }
+    fun stop() { PosProbeJob.listeners.remove(listener); BandLink.listeners.remove(listener); firmware.stop(); replyKeyboard.stop() }
     /** Once a second while the app is resumed. */
-    fun tick() { if (::receipt.isInitialized) { receipt.text = BandProof.status(act); renderPc(); renderNotification(); renderPhoto(); renderPermissions(); if (permDialog.showing) permDialog.refresh(); firmware.tick() } }
+    fun tick() { if (::receipt.isInitialized) { receipt.text = BandProof.status(act); renderPc(); renderNotification(); renderPhoto(); renderCallName(); renderPermissions(); if (permDialog.showing) permDialog.refresh(); firmware.tick() } }
+
+    private fun renderCallName() {
+        val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT)
+        callSeen.visibility = if (CallNameLink.enabled(act) || CallNotice.enabled(act)) View.VISIBLE else View.GONE
+        val seen = CallCapture.shared.last
+        val at = seen?.let { "${time.format(java.util.Date(it.atMs))} (${if (it.phone) "phone" else "WhatsApp"})" }
+        callSeen.text = when {
+            seen == null -> act.getString(R.string.wa_call_seen_none)
+            !seen.incoming -> act.getString(R.string.wa_call_seen_other, at, seen.callType?.toString() ?: "-", seen.category ?: "-", if (seen.fullScreen) "yes" else "no")
+            seen.name == null -> act.getString(R.string.wa_call_seen_no_name, at)
+            else -> act.getString(R.string.wa_call_seen, at, seen.name, seen.source.name.lowercase())
+        }
+        val last = CallNameLink.last
+        callLast.visibility = if (last == null) View.GONE else View.VISIBLE
+        if (last == null) return
+        val result = act.getString(when (last.result) {
+            CallNameLink.Result.DELIVERED -> R.string.wa_call_delivered
+            CallNameLink.Result.BUSY -> R.string.wa_call_busy
+            CallNameLink.Result.NOT_CONNECTED -> R.string.wa_call_not_connected
+        })
+        callLast.text = act.getString(R.string.wa_call_last, time.format(java.util.Date(last.atMs)), result)
+    }
 
     private fun renderPhoto() {
         val ok = PhotoRequests.allowed(act)

@@ -41,8 +41,8 @@ class TodoSyncTest {
         TodoSync.run(files, src, mem, 1000)
         val state = SyncState(2000, listOf("d", "a"), listOf(false, false))
         val data = TodoFile.encode(2000, listOf(TodoList("New", listOf(false to "D", false to "A"))))
-        mem.prepare(PendingSync.forFile(state, data)); band.files["/user/todo.dat"] = data
-        band.files["/user/todo.sav"] = marks(2000, 2, setOf(0))
+        mem.prepare(PendingSync.forFile(state, data)); band.files[TodoFile.DAT_PATH] = data
+        band.files[TodoFile.SAV_PATH] = marks(2000, 2, setOf(0))
         TodoSync.run(files, src, mem, 3000)
         assertEquals(listOf("d"), src.marked)
         assertNull(mem.next)
@@ -52,8 +52,8 @@ class TodoSyncTest {
         val files = BandFiles(band.input, band.output) { }
         TodoSync.run(files, src, mem, 1000)
         mem.prepare(PendingSync.forFile(SyncState(2000, listOf("d")), byteArrayOf(1, 2, 3)))
-        band.files["/user/todo.dat"] = byteArrayOf(1, 2)
-        band.files["/user/todo.sav"] = marks(1000, 4, setOf(1))
+        band.files[TodoFile.DAT_PATH] = byteArrayOf(1, 2)
+        band.files[TodoFile.SAV_PATH] = marks(1000, 4, setOf(1))
         TodoSync.run(files, src, mem, 3000)
         assertEquals(listOf("b"), src.marked)
         assertNull(mem.next)
@@ -63,7 +63,7 @@ class TodoSyncTest {
         val r = TodoSync.run(BandFiles(band.input, band.output) { }, Source(lists), mem, 1000)
         assertEquals(4, r.items); assertEquals(2, r.lists); assertEquals(0, r.marksApplied)
         assertEquals(SyncState(1000, listOf("a", "b", "c", "d")), mem.state)
-        val dat = String(band.files["/user/todo.dat"]!!, Charsets.ISO_8859_1)
+        val dat = String(band.files[TodoFile.DAT_PATH]!!, Charsets.ISO_8859_1)
         assertTrue(dat.contains("Pao") && dat.contains("Joao") && !dat.contains("ã"))
     }
     @Test fun syncReportsMonotonicProgressBelowOneHundred() {
@@ -75,7 +75,7 @@ class TodoSyncTest {
     @Test fun bandMarksAreAppliedBeforeTheNewSnapshot() {
         val band = MockBand(); val mem = Mem(); val src = Source(lists)
         TodoSync.run(BandFiles(band.input, band.output) { }, src, mem, 1000)
-        band.files["/user/todo.sav"] = marks(1000, 4, setOf(1, 3))      // Pão and João ticked on the band
+        band.files[TodoFile.SAV_PATH] = marks(1000, 4, setOf(1, 3))      // Pão and João ticked on the band
         val r = TodoSync.run(BandFiles(band.input, band.output) { }, src, mem, 2000)
         assertEquals(listOf("b", "d"), src.marked); assertEquals(2, r.marksApplied)
         assertEquals(SyncState(2000, listOf("a", "b", "c", "d"), listOf(false, true, false, true)), mem.state)
@@ -84,19 +84,19 @@ class TodoSyncTest {
     @Test fun staleOrDamagedMarksAreIgnored() {
         val band = MockBand(); val mem = Mem(); val src = Source(lists)
         TodoSync.run(BandFiles(band.input, band.output) { }, src, mem, 1000)
-        band.files["/user/todo.sav"] = marks(999, 4, setOf(0))
+        band.files[TodoFile.SAV_PATH] = marks(999, 4, setOf(0))
         assertEquals(0, TodoSync.run(BandFiles(band.input, band.output) { }, src, mem, 2000).marksApplied)
-        band.files["/user/todo.sav"] = marks(2000, 4, setOf(0)).also { it[13] = (it[13].toInt() xor 1).toByte() }
+        band.files[TodoFile.SAV_PATH] = marks(2000, 4, setOf(0)).also { it[13] = (it[13].toInt() xor 1).toByte() }
         assertEquals(0, TodoSync.run(BandFiles(band.input, band.output) { }, src, mem, 3000).marksApplied)
         assertTrue(src.marked.isEmpty())
     }
     @Test fun aLockedPhoneAbortsBeforeTheBandFileChanges() {
         val band = MockBand(); val mem = Mem(); val src = Source(lists)
         TodoSync.run(BandFiles(band.input, band.output) { }, src, mem, 1000)
-        val before = band.files["/user/todo.dat"]!!.copyOf()
-        band.files["/user/todo.sav"] = marks(1000, 4, setOf(0)); src.failMark = true
+        val before = band.files[TodoFile.DAT_PATH]!!.copyOf()
+        band.files[TodoFile.SAV_PATH] = marks(1000, 4, setOf(0)); src.failMark = true
         assertThrows(SourceException::class.java) { TodoSync.run(BandFiles(band.input, band.output) { }, src, mem, 2000) }
-        assertArrayEquals(before, band.files["/user/todo.dat"]); assertEquals(1000L, mem.state!!.snapshot)
+        assertArrayEquals(before, band.files[TodoFile.DAT_PATH]); assertEquals(1000L, mem.state!!.snapshot)
     }
     @Test fun snapshotIdAlwaysChanges() {
         val band = MockBand(); val mem = Mem()
@@ -113,7 +113,7 @@ class TodoSyncTest {
             val n = when (index) { 0, 1, 2 -> 200; else -> 0 }
             TodoList(list.name, List(n) { false to "t" })
         }
-        assertArrayEquals(TodoFile.encode(1, expected), band.files["/user/todo.dat"])
+        assertArrayEquals(TodoFile.encode(1, expected), band.files[TodoFile.DAT_PATH])
     }
     @Test fun emptyListsKeepTheirPlaceAndMarksStillMapToTheRightItem() {
         val band = MockBand(); val mem = Mem()
@@ -131,24 +131,24 @@ class TodoSyncTest {
             TodoList("General", listOf(false to "First", false to "Second")),
             TodoList("Groceries", emptyList()),
             TodoList("Other", listOf(false to "Last"))
-        )), band.files["/user/todo.dat"])
+        )), band.files[TodoFile.DAT_PATH])
         assertEquals(listOf("g1", "g2", "o1"), mem.state!!.ids)
-        band.files["/user/todo.sav"] = marks(1000, 3, setOf(1, 2))
+        band.files[TodoFile.SAV_PATH] = marks(1000, 3, setOf(1, 2))
         val next = TodoSync.run(files, src, mem, 2000)
         assertEquals(listOf("g2", "o1"), src.marked)
         assertEquals(4, next.lists); assertEquals(listOf("g1", "g2", "o1"), mem.state!!.ids)
         assertArrayEquals(TodoFile.encode(2000, listOf(
             TodoList("Work", emptyList()), TodoList("General", listOf(false to "First", true to "Second")),
             TodoList("Groceries", emptyList()), TodoList("Other", listOf(true to "Last"))
-        )), band.files["/user/todo.dat"])
+        )), band.files[TodoFile.DAT_PATH])
     }
     @Test fun mixedBaselineSupportsReopeningAndCompletingInTheSameSync() {
         val band = MockBand(); val mem = Mem()
         val src = Source(listOf(SourceList("Work", listOf("a", "b", "c"), listOf("Open", "Done", "Untouched"), listOf(false, true, true))))
         val files = BandFiles(band.input, band.output) { }
         TodoSync.run(files, src, mem, 1000)
-        assertArrayEquals(TodoFile.encode(1000, listOf(TodoList("Work", listOf(false to "Open", true to "Done", true to "Untouched")))), band.files["/user/todo.dat"])
-        band.files["/user/todo.sav"] = marks(1000, 3, setOf(0, 2), setOf(1, 2))
+        assertArrayEquals(TodoFile.encode(1000, listOf(TodoList("Work", listOf(false to "Open", true to "Done", true to "Untouched")))), band.files[TodoFile.DAT_PATH])
+        band.files[TodoFile.SAV_PATH] = marks(1000, 3, setOf(0, 2), setOf(1, 2))
         val report = TodoSync.run(files, src, mem, 2000)
         assertEquals(listOf("a"), src.marked); assertEquals(listOf("b"), src.reopened)
         assertEquals(2, report.marksApplied)
@@ -160,7 +160,7 @@ class TodoSyncTest {
         val files = BandFiles(band.input, band.output) { }
         TodoSync.run(files, src, mem, 1000)
         src.lists = listOf(SourceList("Work", listOf("a"), listOf("Task"), listOf(false)))
-        band.files["/user/todo.sav"] = marks(1000, 1, setOf(0), setOf(0))
+        band.files[TodoFile.SAV_PATH] = marks(1000, 1, setOf(0), setOf(0))
         assertEquals(0, TodoSync.run(files, src, mem, 2000).marksApplied)
         assertTrue(src.marked.isEmpty()); assertTrue(src.reopened.isEmpty())
         assertEquals(listOf(false), mem.state!!.done)
@@ -171,6 +171,6 @@ class TodoSyncTest {
         TodoSync.run(BandFiles(band.input, band.output) { }, src, mem, 0x01020304)
         val golden = "54444f3204030201010002000000000004576f726b021e000400000141010142b03b747e"
         val bytes = ByteArray(golden.length / 2) { golden.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
-        assertArrayEquals(bytes, band.files["/user/todo.dat"])
+        assertArrayEquals(bytes, band.files[TodoFile.DAT_PATH])
     }
 }

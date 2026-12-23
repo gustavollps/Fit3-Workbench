@@ -1,0 +1,42 @@
+# Hand-written chat list for the English reply keyboard dictionary (watch/make_kbd_dict.py --lang en).
+# Written for this project from general knowledge of English chat usage; not copied from any corpus.
+# Lowercase a-z only (the format has no apostrophe), UTF-8.
+#
+# "= N" starts group N. Every word below it gets at least that group's floor frequency
+# (GROUP_FLOOR in make_kbd_dict.py); the AOSP frequency wins when it is higher.
+# A word missing from AOSP is added with the floor. Order inside a group does not matter.
+
+= 0
+# the most typed reply words
+yes no ok okay hi hey hello thanks thank you yeah yep nope sure
+good great fine cool nice love see soon later now today tonight tomorrow
+home here there what when where how why who
+am are is was will can do did have got going coming
+
+= 1
+# chat abbreviations and interjections
+lol lmao omg btw idk brb thx ty np pls plz ur u r k kk yup ya
+tbh imo fyi asap ttyl gn gm nvm jk ikr smh rn wyd hbu wbu
+haha hahaha hehe ah oh oops wow yay ugh hmm um uh aw aww
+bye cya xoxo xo hugs miss
+# the apostrophe contractions are dropped from AOSP; chat often types them without one
+im dont didnt doesnt isnt wasnt arent cant wont ive youre thats whats
+# chat verbs in first person past
+got saw did said told called sent left arrived forgot remembered woke
+ate finished started heard thought loved liked
+
+= 2
+# everyday words
+work school class meeting store doctor lunch dinner breakfast coffee
+mom dad son daughter brother sister grandma grandpa aunt uncle friend babe baby honey
+hour hours minute minutes week month year weekend
+leaving waiting sleeping working driving
+call text send talk meet pick
+sorry congrats congratulations happy birthday sad tired busy
+awesome amazing perfect beautiful
+
+= 3
+# softer boost: frequent but already mostly well ranked
+also still very really much more less better worse
+thing things people time place sure problem idea news message photo video
+phone car bus traffic

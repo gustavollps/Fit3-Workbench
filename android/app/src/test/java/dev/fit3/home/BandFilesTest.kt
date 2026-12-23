@@ -13,6 +13,8 @@ class MockBand(val files: MutableMap<String, ByteArray> = HashMap(), private val
     private var tail: ByteArray? = null; private var polls = 0
     /** A freshly reset band: no /user/hub folder, so a write into it gets the band's text "open error:-2, 331" instead of "330"; `01FI^MKDIR=/user/hub` creates it. */
     var hubMissing = false
+    /** Folders that do not exist (an app data folder its band app has not created yet): a write into one gets "open error:-2, 331", as for [hubMissing]. */
+    val missingDirs = HashSet<String>()
     private val replies = java.io.ByteArrayOutputStream()
     private var queue = ByteArray(0); private var pos = 0
     private var wPath = ""; private var wLen = 0; private var wBuf = java.io.ByteArrayOutputStream(); private var wOpen = false
@@ -43,6 +45,7 @@ class MockBand(val files: MutableMap<String, ByteArray> = HashMap(), private val
             s == "300" -> reply(if (refuseWrites) "AT^FI=ERR" else "300")
             s == "01FI^MKDIR=/user/hub\u0000" -> hubMissing = false
             s.startsWith("33bin,/user/hub/") && hubMissing -> reply("open error:-2, 331")
+            s.startsWith("33bin,") && missingDirs.any { s.startsWith("33bin,$it/") } -> reply("open error:-2, 331")
             s.startsWith("33bin,") -> { val p = s.split(","); wPath = p[1]; wLen = p[2].toInt(); wBuf = java.io.ByteArrayOutputStream(); wOpen = true; reply("330") }
             s == "32" -> reply("320")
             s == "34" -> { val w = wBuf.toByteArray(); val old = files[wPath]
@@ -113,8 +116,30 @@ class BandFilesTest {
     }
     @Test fun todoFilesRoundTripThroughTheBand() {
         val lists = TodoFile.forBand(listOf(TodoList("Compras", listOf(false to "Pão", true to "Café"))))
-        val b = MockBand(); client(b).write("/user/todo.dat", TodoFile.encode(5, lists))
-        assertNotNull(client(b).read("/user/todo.dat"))
+        val b = MockBand(); client(b).write(TodoFile.DAT_PATH, TodoFile.encode(5, lists))
+        assertNotNull(client(b).read(TodoFile.DAT_PATH))
+    }
+    @Test fun missingAppDataFolderIsReportedAndNothingIsSent() {
+        val b = MockBand().also { it.missingDirs += MusicTransfer.DIR }
+        val e = assertThrows(BandFiles.AppDataFolderMissing::class.java) { client(b).write(MusicTransfer.path(0), byteArrayOf(1, 2, 3)) }
+        assertEquals("/user/appdata/music", e.folder)
+        assertTrue(e is BandFiles.WriteNotStarted)
+        assertNull(b.files[MusicTransfer.path(0)])
+        assertTrue(b.log.none { it.startsWith("01FI^") })      // the companion never creates it: the band app does
+        // a missing /user/hub stays HubFolderMissing, and another failure is not mistaken for a missing app data folder
+        assertThrows(BandFiles.HubFolderMissing::class.java) { client(MockBand().also { it.hubMissing = true }).write("/user/hub/a00.f3x", byteArrayOf(1)) }
+        assertFalse(runCatching { client(MockBand(refuseWrites = true)).write(MusicTransfer.path(0), byteArrayOf(1)) }.exceptionOrNull() is BandFiles.AppDataFolderMissing)
+        // once the band app has created it, the same write lands
+        b.missingDirs.clear(); client(b).write(MusicTransfer.path(0), byteArrayOf(1, 2, 3))
+        assertArrayEquals(byteArrayOf(1, 2, 3), b.files[MusicTransfer.path(0)])
+    }
+    @Test fun appDataFolderOfAPath() {
+        assertEquals("/user/appdata/music", BandFiles.appDataFolder("/user/appdata/music/t000.f3sb"))
+        assertEquals("/user/appdata/music", BandFiles.appDataFolder("/user/appdata/music/a/b.bin"))
+        assertNull(BandFiles.appDataFolder("/user/appdata/x.bin"))
+        assertNull(BandFiles.appDataFolder("/user/appdata/"))
+        assertNull(BandFiles.appDataFolder("/user/appdatax/music/t000.f3sb"))
+        assertNull(BandFiles.appDataFolder("/user/hub/a00.f3x"))
     }
     @Test fun traceDoesNotExposeShortFileContentsOrPaths() {
         val b = MockBand(); val c = client(b); val trace = mutableListOf<String>()

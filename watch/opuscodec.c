@@ -1,5 +1,5 @@
 /* Opus codec plugin for the Music app's resident engine (docs/music-opus.md "Opus playback"): the libopus 1.6.1 CELT fixed-point decoder and the companion's libsbc
-   encoder behind the five calls of opuscodec_api.h, built by opuscodec_build.py into an F3LB file (/user/opuscodec.f3x, pushed with scripts/band-install push opuscodec).
+   encoder behind the five calls of opuscodec_api.h, built by opuscodec_build.py into an F3LB file (/user/appdata/music/opuscodec.f3x, pushed with scripts/band-install push opuscodec).
    Freestanding like every band image: no libc, no libgcc, no .data/.bss (the linker step refuses them), no thread of its own: the engine thread calls in (docs/music-opus.md "Where it runs").
    The decoder glue (cg_decode) is the study's (codec-study/opus_glue.h, included unmodified); the libc shims below are copied from codec-study/opus_plugin.c.
    Built with -DOC_HOST for the PC tests (watch/tests/opusengine_test.c includes this file): the shims are left out and oc_host_api() returns the anchor. */

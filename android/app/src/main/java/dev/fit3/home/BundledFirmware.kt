@@ -11,7 +11,7 @@ import java.security.MessageDigest
  * This checks exact bytes; [FirmwarePackage] still checks the complete container before use.
  */
 object BundledFirmware {
-    val FILES = setOf("stock-aza3.bin", "out-music-native-3.bin")
+    val FILES = setOf("stock-aza3.bin", "fit3-firmware-v1.3.bin")
 
     @Synchronized
     fun stage(entry: FirmwareCatalog.Entry, directory: File, openAsset: (String) -> InputStream?,

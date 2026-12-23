@@ -50,12 +50,12 @@ object BandLink {
      * [work] runs inside the holder's session instead of failing; only for short writes.
      */
     fun <T> use(context: Context, timeoutMs: Long = 90_000, lockWaitMs: Long = 20_000, who: String = "unknown", drains: Boolean = false,
-                viaHolder: Boolean = false, key: String? = null, idleMs: Long = 0, cancelled: () -> Boolean = { false }, work: (BandFiles) -> T): T =
+                viaHolder: Boolean = false, key: String? = null, idleMs: Long = 0, retryPauseMs: Long = RETRY_PAUSE_MS, cancelled: () -> Boolean = { false }, work: (BandFiles) -> T): T =
         run {
         BandLinkNotice.ensure(context.applicationContext)
         gate.run(who, lockWaitMs, drains, viaHolder, key, { w ->
             if (cancelled()) throw InterruptedException("Band session cancelled")
-            open(context, timeoutMs, who, idleMs, cancelled, w)
+            open(context, timeoutMs, who, idleMs, retryPauseMs, cancelled, w)
         }, work)
         }
 
@@ -91,7 +91,7 @@ object BandLink {
     @Volatile private var lastEndMs = 0L
 
     @SuppressLint("MissingPermission")
-    private fun <T> open(context: Context, timeoutMs: Long, who: String, idleMs: Long, cancelled: () -> Boolean, work: (BandFiles) -> T): T {
+    private fun <T> open(context: Context, timeoutMs: Long, who: String, idleMs: Long, retryPauseMs: Long, cancelled: () -> Boolean, work: (BandFiles) -> T): T {
         val adapter = context.getSystemService(BluetoothManager::class.java).adapter
         if (adapter == null || !adapter.isEnabled) throw LinkException(SyncError.BLUETOOTH_OFF, "Bluetooth is off.")
         val device = bands(context).firstOrNull() ?: throw LinkException(SyncError.BAND_UNREACHABLE, "No bonded \"Galaxy Fit3\" found.")
@@ -129,7 +129,7 @@ object BandLink {
                     if (timedOut.get()) throw LinkException(SyncError.TIMEOUT, "The band did not answer in time.")
                     if (attempt++ >= CONNECT_RETRIES)
                         throw LinkException(SyncError.BAND_UNREACHABLE, "Could not connect to the band after ${attempt} tries (is Galaxy Wearable connected?).")
-                    Thread.sleep(RETRY_PAUSE_MS)
+                    Thread.sleep(retryPauseMs)
                     if (aborted) throw LinkException(SyncError.TIMEOUT, "The band session was ended.")
                     socket = device.createRfcommSocketToServiceRecord(SERVICE); openSocket = socket
                 }

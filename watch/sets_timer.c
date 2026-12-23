@@ -19,15 +19,18 @@ typedef struct { u32 magic; u32 total; u32 rest_s; u32 work_s; u32 side_rest_s; 
 #include "rtos.h"
 #define SR_OS_NEW RT_OS_NEW
 #define SR_OS_DELAY RT_OS_DELAY
-/* AZA3 stock callers: 2c26a1b8 creates (1,0), 2c099b98 acquires
-   with a finite timeout, 2c099c70 releases. Guard the ROM veneers. */
-#define SR_SEM_NEW 0x2c2bd588u
-#define SR_SEM_TAKE 0x2c2bd648u
-#define SR_SEM_GIVE 0x2c2bd848u
+/* the binary semaphore veneers (rtos.h), guarded before use */
+#define SR_SEM_NEW RT_SEM_NEW
+#define SR_SEM_TAKE RT_SEM_TAKE
+#define SR_SEM_GIVE RT_SEM_GIVE
 #define SR_GUI_MS 50u
-static int sr_signal_supported(void) {
-    return rt_veneer(SR_SEM_NEW,0x002d41a9u) && rt_veneer(SR_SEM_TAKE,0x002d4235u) && rt_veneer(SR_SEM_GIVE,0x002d42c5u);
-}
+#define sensor_subscribe(id, cb)   F(0x2c0f036c, u32, (u32, void (*)(const u8 *), u32))(id, cb, 0)
+#define sensor_unsubscribe(id, cb) F(0x2c0f03f0, u32, (u32, void (*)(const u8 *), u32))(id, cb, 0)
+#define sensor_set_rate(id, v)     F(0x2c0f04a0, u32, (u32, u32, u32))(id, v, 0)
+#define SENSOR_MASK                (*(volatile u32 *)0x20109f08)
+#define SR_STOCK_RATE 100u             /* what the stock code asks for; put back afterwards */
+#define SR_PUNCH_MOTOR 81u             /* one 750 ms pulse, the longest single one in the firmware's table (docs/gestures.md "Set timer") */
+static int sr_signal_supported(void) { return rt_sem_supported(); }
 /* Publish first, then signal. A binary semaphore latches a signal sent
    before the worker waits; an already-full semaphore needs no extra token. */
 static int sr_post_checked(SetsResident *r,u32 op,u32 now,const SetsState *initial,u32 emil_key) {
@@ -72,6 +75,38 @@ static void *sr_load(u32 *diff, SetsResident *r) {
 #endif
     return 0;
 }
+/* Runs on the sensor-hub task, from the resident copy (the worker subscribes its own address). */
+static void sr_punch_cb(const u8 *s) {
+    SetsResident *r=(SetsResident *)*(volatile u32 *)SR_SLOT_ADDR; void *signal;
+    if (s[0]!=0 || !r || !r->listen) return;
+    if (!sr_hear(r,gs_centi(*(const u32 *)(s+8)),gs_centi(*(const u32 *)(s+12)),gs_centi(*(const u32 *)(s+16)),lv_tick_get())) return;
+    SR_BARRIER(); signal=r->signal;
+    if (signal) F(SR_SEM_GIVE,i32,(void *))(signal);
+}
+/* The firmware frees the list node without a lock, so do it between two batches of samples (one every 400 ms), never while the hub
+   task may be walking the list. Without samples there is nothing to wait for. */
+static void sr_punch_off(SetsResident *r) {
+    u32 i, age, heard;
+    r->listen=0; SR_BARRIER(); heard=r->heard;   /* one read: the callback no longer writes it */
+    for (i=0;i<300u;i++) {
+        age=lv_tick_get()-heard;
+        if (age>=30u && (age<=300u || age>=600u)) break;
+        F(SR_OS_DELAY,u32,(u32))(2);
+    }
+    sensor_unsubscribe(0,sr_punch_cb); r->subscribed=0;
+}
+/* Worker: listen while a workout runs, paused included. Any app that unsubscribes switches the sensor off for everyone, hence SR_DEAF_MS. */
+static void sr_punch_sync(SetsResident *r) {
+    u32 now=lv_tick_get(), mask=SENSOR_MASK; int want=sr_wants_punches(r,now);
+    if (r->subscribed && (!want || (int)(now-r->heard)>(int)SR_DEAF_MS)) {
+        sr_punch_off(r);
+        if (!want) sensor_set_rate(0,SR_STOCK_RATE);
+    }
+    if (!want || r->subscribed || !(mask&0x80000000u) || !(mask&1u)) return;
+    gs_punches_init(&r->punch,SR_PUNCH_HZ); r->heard=now; SR_BARRIER(); r->listen=1;
+    sensor_set_rate(0,SR_PUNCH_HZ);
+    if (sensor_subscribe(0,sr_punch_cb)==0) r->subscribed=1; else r->listen=0;
+}
 static void sr_thread(void *arg) {
     SetsResident *r=(SetsResident *)arg; u32 units=1u, sem_units=1u;
     if (!r->signal_initialized) {
@@ -82,24 +117,31 @@ static void sr_thread(void *arg) {
         u32 t0, elapsed, period; int alert=sr_step(r,lv_tick_get());
         /* One native pattern 4 request, not overlapping motor requests.
            Prefer interval expiry over a short cue if a late tick crossed both. */
-        if (alert & SR_EMIL_EX_END) motor_once(8,1); /* native 500 ms single pulse */
+        if (alert & SR_PUNCH) motor_once(SR_PUNCH_MOTOR,1);
+        else if (alert & SR_EMIL_EX_END) motor_once(8,1); /* native 500 ms single pulse */
         else if (alert & (SR_TIMED_ALERT|SR_REPEAT_ALERT|SR_EMIL_END|SR_EMIL_LOAD_END)) motor_once(4,1);
         else if (alert & SR_EMIL_SHORT) motor_once(1,1);
         if (alert & SR_TIMED_ALERT) sw_request(r);
         else if (alert & SR_EMIL_WAKE) sw_lcd_on();
+        sr_punch_sync(r);
         /* Sample Emil more frequently to avoid skipping second boundaries.
            Retain the normal one-second cadence when Emil is inactive. */
-        period=(r->emil.running && !r->emil.paused)?200u:1000u;
+        period=sr_period_ms(&r->model,&r->emil,lv_tick_get());   /* SR_PARK: nothing timed, wait for the next command without a timeout */
+        if (period==SR_PARK && r->subscribed) period=SR_DEAF_MS;   /* untimed work or paused: look after the sensor */
         /* If a command arrived during processing, don't wait at all. A
            concurrent post after this check is caught by the semaphore. */
         if (r->wr!=r->rd) continue;
         if (r->signal) {
             i32 status;
             t0=lv_tick_get();
-            status=F(SR_SEM_TAKE,i32,(void *,u32))(r->signal,period*sem_units);
+            status=F(SR_SEM_TAKE,i32,(void *,u32))(r->signal,period==SR_PARK ? SR_PARK : period*sem_units);   /* SR_PARK is osWaitForever, never scaled */
             elapsed=lv_tick_get()-t0;
             if (!status) continue; /* command, not a calibration sample */
-            if (status==-2) { /* CMSIS osErrorTimeout */
+            if (period==SR_PARK) {
+                if (status==-2 && elapsed>=1000u) continue; /* a real (very long) timeout: park again */
+                r->signal=0; SR_BARRIER(); /* an at-once failure of the forever wait: never spin on it, use the timed fallback */
+            }
+            else if (status==-2) { /* CMSIS osErrorTimeout */
                 if (elapsed<period*9u/10u && sem_units<4096u) {
                     u32 next=elapsed ? (period*sem_units+elapsed-1u)/elapsed : sem_units*2u;
                     sem_units=next>4096u ? 4096u : next;
@@ -107,7 +149,7 @@ static void sr_thread(void *arg) {
                 continue;
             }
             /* Unexpected status: do not spin on a failed RTOS primitive. */
-            r->signal=0; SR_BARRIER();
+            else { r->signal=0; SR_BARRIER(); }
         }
         /* Conservative fallback if the semaphore is unavailable. */
         period=SR_GUI_MS;
@@ -159,14 +201,14 @@ typedef struct {
     lv_obj_t *sr_minus, *sr_plus, *sw_minus, *sw_plus, *l_side_rest, *l_side_work;
     lv_obj_t *s_minus, *s_plus, *r_minus, *r_plus, *w_minus, *w_plus, *start, *l_series, *l_rest, *l_work;
     lv_obj_t *value_hit[5][2];
-    lv_obj_t *title, *big, *sub, *action, *action_hit, *l_action, *stop, *stop_hit, *setup_title;
+    lv_obj_t *title, *big, *sub, *action, *action_hit, *l_action, *l_stop, *stop, *stop_hit, *setup_title;
     lv_timer_t *timer;
     u8 big_small;                          /* 1 while the big time uses FT_POINT (done screen) */
     lv_obj_t *exercise_page, *exercise_set, *exercise_name, *exercise_count, *exercise_time, *exercise_action, *l_exercise_action, *exercise_stop, *ex_action_hit, *ex_stop_hit;
     lv_obj_t *exercise_label;
     u8 exercise, repetition, exercise_phase, exercise_running, exercise_paused, exercise_done;
     u32 exercise_started, exercise_left, rendered_second;
-    char t_side_rest[TXT_MAX], t_side_work[TXT_MAX], t_series[TXT_MAX], t_rest[TXT_MAX], t_work[TXT_MAX], t_title[TXT_MAX], t_big[TXT_MAX], t_sub[TXT_MAX], t_action[TXT_MAX];
+    char t_side_rest[TXT_MAX], t_side_work[TXT_MAX], t_series[TXT_MAX], t_rest[TXT_MAX], t_work[TXT_MAX], t_title[TXT_MAX], t_big[TXT_MAX], t_sub[TXT_MAX], t_action[TXT_MAX], t_stop[TXT_MAX];
     char t_ex_set[TXT_MAX], t_ex_name[TXT_MAX], t_ex_count[TXT_MAX], t_ex_time[TXT_MAX], t_ex_label[TXT_MAX], t_ex_action[TXT_MAX];
 } Sets;
 
@@ -298,6 +340,11 @@ static u32 sets_second(const SetsState *m,u32 now) {
     if (m->phase==ST_WORK && st_current_work(m)) return st_work_left(m,now);
     return st_elapsed(m,now);
 }
+/* The second button: Pause; once paused, Stop, or Finish (done screen) in the last work interval. */
+static u32 sets_stop_op(const SetsState *m) {
+    if (st_active(m) && !m->paused) return SR_PAUSE;
+    return m->phase==ST_WORK && st_last(m) ? SR_FINISH : SR_STOP;
+}
 static void sets_render(Sets *s) {
     char b[TXT_MAX], *p; u32 now=lv_tick_get(); u8 small;
     s->rendered_second=sets_second(&s->m,now);
@@ -335,6 +382,7 @@ static void sets_render(Sets *s) {
         s->big_small=small;
         set_text_font(s->big, s->big_small ? FT_POINT : FT_HUGE);
     }
+    set_txt(s->l_stop, s->t_stop, sets_stop_op(&s->m)==SR_PAUSE ? "Pause" : sets_stop_op(&s->m)==SR_FINISH ? "Finish" : "Stop");
     if (s->m.phase==ST_DONE) {
         set_txt(s->title, s->t_title, "Workout done");
         fmt_dur(b, st_elapsed(&s->m, now)); set_txt(s->big, s->t_big, b);
@@ -351,7 +399,7 @@ static void sets_render(Sets *s) {
         set_text_color(s->big, C_WHITE);
         if (s->m.side_work_s) set_txt(s->sub, s->t_sub, s->m.side ? "Working: side 2" : "Working: side 1");
         else set_txt(s->sub, s->t_sub, "Working");
-        set_txt(s->l_action, s->t_action, (!s->m.side && s->m.side_work_s) ? "Next side" : (s->m.series>=s->m.total ? "Finish" : "Rest"));
+        set_txt(s->l_action, s->t_action, (!s->m.side && s->m.side_work_s) ? "Next side" : "Rest");
         set_bg_color(s->action, SETS_CYAN);
     } else if (s->m.phase==ST_READY) {
         fmt_dur(b, st_overrun(&s->m, now)); set_txt(s->big, s->t_big, b);   /* time past the rest */
@@ -361,8 +409,13 @@ static void sets_render(Sets *s) {
     } else {
         fmt_dur(b, st_rest_left(&s->m, now)); set_txt(s->big, s->t_big, b);
         set_text_color(s->big, C_WHITE);
-        set_txt(s->sub, s->t_sub, (!s->m.side && s->m.side_work_s) ? "Resting between sides" : "Resting between sets");
+        set_txt(s->sub, s->t_sub, (!s->m.side && s->m.side_work_s) ? "Resting between sides" : st_last(&s->m) ? "Rest after last set" : "Resting between sets");
         set_txt(s->l_action, s->t_action, "Skip rest"); set_bg_color(s->action, SETS_CYAN);
+    }
+    if (s->m.paused) {
+        set_text_color(s->big, C_MUTED);
+        set_txt(s->sub, s->t_sub, "Paused");
+        set_txt(s->l_action, s->t_action, "Resume");
     }
 }
 /* GUI events from Hub and tile share the GUI thread, hence one queue producer.
@@ -376,9 +429,11 @@ static int sets_refresh(Sets *s) {
 static void sets_apply(Sets *s, lv_obj_t *t) {
     u32 now=lv_tick_get();
     SetsState shown=s->m;
+    int stop=t==s->stop || t==s->stop_hit;
+    u32 stop_op=sets_stop_op(&shown);
     if (s->resident && !sets_refresh(s)) return;
     /* The button's meaning belongs to the interval that was rendered. */
-    if ((t==s->action || t==s->action_hit || t==s->big) && !sr_same_interval(&shown,&s->m)) { sets_render(s); return; }
+    if (((stop && stop_op!=SR_PAUSE) || t==s->action || t==s->action_hit || t==s->big) && !sr_same_interval(&shown,&s->m)) { sets_render(s); return; }
     if (t==s->s_minus) st_series_add(&s->m, -1);
     else if (t==s->s_plus) st_series_add(&s->m, 1);
     else if (t==s->r_minus) st_rest_add(&s->m, -1);
@@ -394,8 +449,8 @@ static void sets_apply(Sets *s, lv_obj_t *t) {
         if (!s->resident || s->m.phase!=ST_SETUP || !sr_post(s->resident,SR_START,now,&s->m)) { sets_render(s); return; }
         f.magic=SETS_MAGIC; f.total=s->m.total; f.rest_s=s->m.rest_s; f.work_s=s->m.work_s; f.side_rest_s=s->m.side_rest_s; f.side_work_s=s->m.side_work_s;
         blob_save(SETS_PATH, &f, sizeof f);
-    } else if (t==s->stop || t==s->stop_hit) {
-        if (!s->resident || s->m.phase==ST_SETUP || !sr_post(s->resident,SR_STOP,now,0)) { sets_render(s); return; }
+    } else if (stop) {
+        if (!s->resident || s->m.phase==ST_SETUP || !sr_post(s->resident,stop_op,now,stop_op==SR_PAUSE ? 0 : &s->m)) { sets_render(s); return; }
     } else if (t==s->action || t==s->action_hit || t==s->big) {
         if (!s->resident || s->m.phase==ST_SETUP || !sr_post(s->resident,SR_ACTION,now,&s->m)) { sets_render(s); return; }
     }
@@ -474,7 +529,7 @@ static void *sets_create(lv_obj_t *root) {
     lv_obj_add_event_cb(s->big, sets_click, 0, s);
     s->sub=mk_text(card, 0, 216, 244, FT_SMALL, C_MUTED, ALIGN_CENTER, "");
     s->action=mk_pill(s->run, 6, py, 154, "", &s->l_action, sets_click, s);
-    s->stop=mk_pill(s->run, 166, py, 84, "Stop", 0, sets_click, s);
+    s->stop=mk_pill(s->run, 166, py, 84, "", &s->l_stop, sets_click, s);
     set_bg_color(s->stop, C_CARD);
     /* Transparent bottom hit zones reach both frame edges and its bottom edge. */
     s->action_hit=mk_box(s->run, 0, py, 164, h-py, 0, C_BLACK); set_bg_opa(s->action_hit, 0);

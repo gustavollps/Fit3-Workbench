@@ -1,4 +1,4 @@
-/* Opus codec plugin (study, built by plugin_build.py into /user/opuscodec.f3x for `scripts/band-install push opuscodec`): the libopus CELT fixed-point
+/* Opus codec plugin (study, built by plugin_build.py into /user/appdata/music/opuscodec.f3x for `scripts/band-install push opuscodec`): the libopus CELT fixed-point
    decoder plus the companion's libsbc encoder and the benchmark thread, as one relocatable blob with the F3LB header (docs/band-storage.md, "Libraries and services").
    Freestanding like every band image: no libc, no libgcc, no .data/.bss (the linker step refuses them), so all state lives in app_malloc blocks passed in BenchCtx.
    The same file builds for the host with -DCB_HOST (host/build_host_bench.sh): the clock is clock_gettime and the thread returns instead of parking. */

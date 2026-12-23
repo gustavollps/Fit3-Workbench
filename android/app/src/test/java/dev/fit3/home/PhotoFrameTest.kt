@@ -102,14 +102,14 @@ class PhotoFrameTest {
     @Test fun statusRecord() {
         assertArrayEquals(byteArrayOf('P'.code.toByte(), 'S'.code.toByte(), 'T'.code.toByte(), '1'.code.toByte(), 9, 2, 0, 0), PhotoFrame.status(9, PhotoFrame.Code.NO_PHOTO))
         assertArrayEquals(byteArrayOf('P'.code.toByte(), 'S'.code.toByte(), 'T'.code.toByte(), '1'.code.toByte(), 9, 0, 4, 6), PhotoFrame.status(9, PhotoFrame.Code.OK, 4, 6))
-        assertEquals("/user/photo0.bin", PhotoFrame.path(0)); assertEquals("/user/photo9.bin", PhotoFrame.path(9))
+        assertEquals("/user/appdata/photo/photo0.bin", PhotoFrame.path(0)); assertEquals("/user/appdata/photo/photo9.bin", PhotoFrame.path(9))
         assertEquals(8, PhotoFrame.status(9, PhotoFrame.Code.SAME)[5].toInt())     // watch/photofile.h PF_SAME
         assertEquals(7, PhotoFrame.status(9, PhotoFrame.Code.NOT_NEW)[5].toInt())     // watch/photofile.h PF_E_NOT_NEW
         assertEquals(1, PhotoFrame.nextSeq(255)); assertEquals(1, PhotoFrame.nextSeq(0))
         val messageTime = 1_797_135_662_000L
         val wa = PhotoFrame.whatsAppStatus(9, PhotoFrame.Code.NO_PHOTO, 4, 6, messageTime)
-        assertEquals("/user/waphotost.bin", PhotoFrame.WHATSAPP_STATUS_PATH)
-        assertEquals("/user/waphoto.bin", PhotoFrame.WHATSAPP_PHOTO_PATH)
+        assertEquals("/user/appdata/whatsapp/waphotost.bin", PhotoFrame.WHATSAPP_STATUS_PATH)
+        assertEquals("/user/appdata/whatsapp/waphoto.bin", PhotoFrame.WHATSAPP_PHOTO_PATH)
         assertEquals(16, wa.size)
         assertArrayEquals(PhotoFrame.status(9, PhotoFrame.Code.NO_PHOTO, 4, 6), wa.copyOfRange(0, 8))
         assertEquals(messageTime, ByteBuffer.wrap(wa).order(ByteOrder.LITTLE_ENDIAN).getLong(8))

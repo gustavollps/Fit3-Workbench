@@ -168,7 +168,7 @@ class MusicHashVerifyTest {
         val c = Clock(); val foreign = bandHashResult(byteArrayOf(9, 9, 9, 9, 1, 0, 0, 0), listOf(Triple(7, MusicHashVerify.Status.DONE, songA)))
         val out = MusicHashVerify.settle(b, { foreign }, c::now, c::sleep)
         assertEquals(MusicHashVerify.SlotOutcome.Missing(null), out[7])
-        assertTrue(c.t >= MusicHashVerify.Settle.ACK_MS && c.t < MusicHashVerify.Settle.ACK_MS + MusicHashVerify.Settle.POLL_MS)
+        assertTrue(c.t >= MusicHashVerify.Settle.FIRST_ANSWER_MS && c.t < MusicHashVerify.Settle.FIRST_ANSWER_MS + MusicHashVerify.Settle.POLL_MS)
         val c2 = Clock(); MusicHashVerify.settle(b, { null }, c2::now, c2::sleep); assertEquals(c.t, c2.t)
     }
 
@@ -194,8 +194,8 @@ class MusicHashVerifyTest {
     }
 
     @Test fun settleCountsTheAckWaitFromTheFirstRequest() {
-        val b = MusicHashVerify.Batch(id); val c = Clock(); c.sleep(100_000)
-        b.add(7, ex(songA), c.now() - 60_000) { songA.inputStream() }   // written a minute before the settle began
+        val b = MusicHashVerify.Batch(id); val c = Clock(); c.sleep(200_000)
+        b.add(7, ex(songA), c.now() - 100_000) { songA.inputStream() }   // written well before the settle began
         val t0 = c.now(); MusicHashVerify.settle(b, { null }, c::now, c::sleep)
         val waited = c.now() - t0
         assertTrue(waited >= MusicHashVerify.Settle.MIN_ACK_MS && waited < MusicHashVerify.Settle.MIN_ACK_MS + MusicHashVerify.Settle.POLL_MS)
@@ -205,6 +205,63 @@ class MusicHashVerifyTest {
         val b = MusicHashVerify.Batch(id); val c = Clock(); c.sleep(100_000)
         b.add(7, ex(songA), c.now()) { songA.inputStream() }
         val t0 = c.now(); MusicHashVerify.settle(b, { null }, c::now, c::sleep)
-        assertTrue(c.now() - t0 >= MusicHashVerify.Settle.ACK_MS)
+        assertTrue(c.now() - t0 >= MusicHashVerify.Settle.FIRST_ANSWER_MS)
+    }
+
+    @Test fun settleWaitsOutAParkedEngine() {   // Music closed: the band answers on its next heartbeat (20 s) plus one 10 s poll
+        val b = MusicHashVerify.Batch(id); val c = Clock(); c.sleep(100_000)
+        b.add(7, ex(songA), c.now()) { songA.inputStream() }
+        val t0 = c.now(); val done = bandHashResult(b.token(1), listOf(Triple(7, MusicHashVerify.Status.DONE, songA)))
+        val out = MusicHashVerify.settle(b, { if (c.now() - t0 >= 32_000L) done else null }, c::now, c::sleep)
+        assertEquals(MusicHashVerify.SlotOutcome.Verified, out[7])
+        assertTrue(MusicHashVerify.Settle.FIRST_ANSWER_MS > 20_000L + 10_000L)
+    }
+
+    @Test fun reissueKeepsTheSlotsUnderANewSequence() {
+        val b = MusicHashVerify.Batch(id); b.add(7, ex(songA)) { songA.inputStream() }; b.add(3, ex(songB)) { songB.inputStream() }
+        assertArrayEquals(MusicHashVerify.buildRequest(id + byteArrayOf(3, 0, 0, 0), listOf(7, 3)), b.reissue())
+        assertTrue(b.owns(b.token(3)) && b.owns(b.token(1)))
+        assertThrows(IllegalArgumentException::class.java) { MusicHashVerify.Batch(id).reissue() }
+    }
+
+    @Test fun settleResendsTheRequestWhileTheBandIsSilent() {
+        val b = MusicHashVerify.Batch(id); b.add(7, ex(songA), 0L) { songA.inputStream() }
+        val c = Clock(); val sent = ArrayList<ByteArray>()
+        MusicHashVerify.settle(b, { null }, c::now, c::sleep, reissue = { sent += it })
+        assertEquals((MusicHashVerify.Settle.FIRST_ANSWER_MS / MusicHashVerify.Settle.REISSUE_MS).toInt(), sent.size)
+        sent.forEachIndexed { i, r -> assertArrayEquals(MusicHashVerify.buildRequest(b.token(2 + i), listOf(7)), r) }
+    }
+
+    private class Popup(val readBackAt: Long = Long.MAX_VALUE, val now: () -> Long) : MusicHashVerify.NoAnswer {
+        var shown = 0; var closed = 0
+        override fun show() { shown++ }
+        override fun readBack() = now() >= readBackAt
+        override fun close() { closed++ }
+    }
+
+    @Test fun popupWaitsForAnEngineOpenedLaterAndClosesOnItsAnswer() {
+        val b = MusicHashVerify.Batch(id); b.add(7, ex(songA), 0L) { songA.inputStream() }
+        val c = Clock(); var latest = b.token(1); val popup = Popup(now = c::now)
+        // Music is opened at 100 s: the fresh engine notes the token it finds and answers only a later one.
+        var noted: ByteArray? = null
+        val read: () -> ByteArray? = {
+            if (c.now() >= 100_000L && noted == null) noted = latest
+            if (noted != null && !latest.contentEquals(noted)) bandHashResult(latest, listOf(Triple(7, MusicHashVerify.Status.DONE, songA))) else null
+        }
+        val out = MusicHashVerify.settle(b, read, c::now, c::sleep, reissue = { latest = it.copyOfRange(4, 12) }, noAnswer = popup)
+        assertEquals(MusicHashVerify.SlotOutcome.Verified, out[7])
+        assertEquals(1, popup.shown); assertEquals(1, popup.closed)
+        assertTrue(c.now() in 100_000L..100_000L + MusicHashVerify.Settle.REISSUE_MS + MusicHashVerify.Settle.POLL_MS)
+    }
+
+    @Test fun popupReadBackOrTheCapEndsTheWait() {
+        val b = MusicHashVerify.Batch(id); b.add(7, ex(songA), 0L) { songA.inputStream() }
+        val c = Clock(); val chosen = Popup(readBackAt = 50_000L, now = c::now)
+        assertEquals(MusicHashVerify.SlotOutcome.Missing(null), MusicHashVerify.settle(b, { null }, c::now, c::sleep, noAnswer = chosen)[7])
+        assertTrue(c.now() in 50_000L..50_000L + MusicHashVerify.Settle.POLL_MS); assertEquals(1, chosen.closed)
+        val c2 = Clock(); val ignored = Popup(now = c2::now)
+        MusicHashVerify.settle(b, { null }, c2::now, c2::sleep, noAnswer = ignored)
+        val cap = MusicHashVerify.Settle.FIRST_ANSWER_MS + MusicHashVerify.Settle.NO_ANSWER_MAX_MS
+        assertTrue(c2.now() in cap..cap + 2 * MusicHashVerify.Settle.POLL_MS); assertEquals(1, ignored.shown); assertEquals(1, ignored.closed)
     }
 }

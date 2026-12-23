@@ -24,3 +24,4 @@ __pycache__/
 /android/app/build-firmware/
 /android/app/build-public-info/
 /build/f3x-stage/
+/android/app/build-maker/

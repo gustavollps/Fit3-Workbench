@@ -1,5 +1,5 @@
 /* The contract between the Music app's engine (opusrt.h, music_app.c) and the Opus codec PLUGIN (opuscodec.c): an F3LB library file with id "opuscodec"
-   at /user/opuscodec.f3x (docs/music-opus.md "Opus playback", header contract in docs/band-storage.md "Libraries and services").
+   at /user/appdata/music/opuscodec.f3x (docs/music-opus.md "Opus playback", header contract in docs/band-storage.md "Libraries and services").
    ABI 1 is the study's benchmark plugin (codec-study/codec_api.h); this one is ABI 2, so each of the two programs refuses the other's file.
    Freestanding C99, 32-bit maths only. The plugin has no writable globals: every state block is allocated by the engine and passed in. */
 #ifndef OPUSCODEC_API_H

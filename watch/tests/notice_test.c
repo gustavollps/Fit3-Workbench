@@ -142,5 +142,47 @@ int main(void) {
     }
     hc_unavailable(&m); assert(m.status==HC_UNAVAILABLE && !hc_tick(&m, 99999));
     assert(hc_begin(&m, 4, HC_TRIGGER, 0, 0, frame)); hc_sent(&m); assert(!m.pending && m.status==HC_SENT && !hc_tick(&m, 99999) && !hc_receive(&m, out, 8));
+    { /* BLE reserved-seq frame "F3C1:<ii>:<dd>" (contract: notice.h NT_BLE_*). */
+        char b[24]; unsigned i, id, dev; hc_u8 n;
+        assert(NT_BLE_SEQ==0xFFFFFFFEu && NT_BLE_LEN==10u && !strcmp(NT_BLE_TAG, "F3C1"));
+        /* golden strings */
+        memset(b, 0x55, sizeof b); assert(nt_ble_format(b, 7, 3)==10 && !memcmp(b, "F3C1:07:03", 10));
+        assert(nt_ble_format(b, 0, 1)==10 && !memcmp(b, "F3C1:00:01", 10));
+        assert(nt_ble_format(b, 0xFF, 24)==10 && !memcmp(b, "F3C1:FF:24", 10));
+        assert(nt_ble_format(b, 0xA5, 9)==10 && !memcmp(b, "F3C1:A5:09", 10));
+        assert(nt_ble_format(b, 0x1E, 10)==10 && !memcmp(b, "F3C1:1E:10", 10));
+        /* every id and device: always 10 bytes, uppercase hex id, two decimal digits, nothing written past byte 10 */
+        for (id=0; id<256; ++id) for (dev=1; dev<=24; ++dev) {
+            char want[11]; static const char hex[]="0123456789ABCDEF";
+            memset(b, 0xAA, sizeof b);
+            assert(nt_ble_format(b+3, (hc_u8)id, (hc_u8)dev)==10);
+            for (i=0; i<3; ++i) assert((unsigned char)b[i]==0xAA);                 /* nothing before */
+            for (i=13; i<sizeof b; ++i) assert((unsigned char)b[i]==0xAA);         /* nothing after: no overflow, no terminator */
+            sprintf(want, "F3C1:%c%c:%02u", hex[id>>4], hex[id&15], dev);
+            assert(!memcmp(b+3, want, 10));
+        }
+        /* device bounds: 0 and 25..255 write nothing and return 0; a null buffer is refused */
+        for (dev=0; dev<256; ++dev) if (dev<1 || dev>24) {
+            memset(b, 0xAA, sizeof b); assert(nt_ble_format(b, 1, (hc_u8)dev)==0);
+            for (i=0; i<sizeof b; ++i) assert((unsigned char)b[i]==0xAA);
+        }
+        assert(nt_ble_format(0, 1, 1)==0);
+        /* the id is a u8 that wraps: 0xFF is followed by 00 */
+        n=0xFF; n=(hc_u8)(n+1); nt_ble_format(b, n, 5); assert(!memcmp(b, "F3C1:00:05", 10));
+    }
+    { /* BLE text frame "F3C2:<ii>:<text>" (notice.h nt_ble_text_format). */
+        char b[NT_BLE_TEXT_HEAD+NT_BLE_TEXT_MAX+8]; char t[NT_BLE_TEXT_MAX+4]; unsigned i;
+        assert(!strcmp(NT_BLE_TEXT_TAG, "F3C2") && NT_BLE_TEXT_HEAD==8u && NT_BLE_TEXT_MAX==64u);
+        memset(b, 0x55, sizeof b); assert(nt_ble_text_format(b, 0x0A, "GPS ON")==14 && !memcmp(b, "F3C2:0A:GPS ON", 14) && (unsigned char)b[14]==0x55);
+        assert(nt_ble_text_format(b, 0xFF, "PHOTO NEW 1")==19 && !memcmp(b, "F3C2:FF:PHOTO NEW 1", 19));
+        assert(nt_ble_text_format(b, 0, "WA PHOTO 1766300000000 0123abcd 89ef0123")==48 && !memcmp(b, "F3C2:00:WA PHOTO 1766300000000 0123abcd 89ef0123", 48));
+        for (i=0; i<NT_BLE_TEXT_MAX; ++i) t[i]='x';
+        t[NT_BLE_TEXT_MAX]=0;
+        assert(nt_ble_text_format(b, 1, t)==NT_BLE_TEXT_HEAD+NT_BLE_TEXT_MAX);
+        t[NT_BLE_TEXT_MAX]='x'; t[NT_BLE_TEXT_MAX+1]=0;
+        memset(b, 0xAA, sizeof b); assert(nt_ble_text_format(b, 1, t)==0 && (unsigned char)b[0]==0xAA);
+        assert(nt_ble_text_format(b, 1, "")==0 && nt_ble_text_format(b, 1, 0)==0 && nt_ble_text_format(0, 1, "A")==0);
+        assert(nt_ble_text_format(b, 1, "a\nb")==0 && nt_ble_text_format(b, 1, "a\x7f")==0 && nt_ble_text_format(b, 1, "\xc3\xa9")==0);
+    }
     puts("notice transport tests passed"); return 0;
 }

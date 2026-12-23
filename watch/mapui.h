@@ -465,7 +465,7 @@ MU_FN void mu_track_disabled(MdCanvas *c) {
     mu_transport(c, 97, MU_BOTTOM(h) + 38, 1, 0xad55u);
 }
 
-/* ---- the saved view (/user/mapview.bin, 20 bytes): zoom level, rotation, centre, and a key of the map it belongs to ---- */
+/* ---- the saved view (MAP_DIR "/mapview.bin", 20 bytes): zoom level, rotation, centre, and a key of the map it belongs to ---- */
 #define MU_VIEW_BYTES 20u
 MU_FN void mu_put32(md_u8 *p, md_u32 v) { p[0] = (md_u8)v; p[1] = (md_u8)(v >> 8); p[2] = (md_u8)(v >> 16); p[3] = (md_u8)(v >> 24); }
 MU_FN md_u32 mu_get32(const md_u8 *p) { return (md_u32)p[0] | ((md_u32)p[1] << 8) | ((md_u32)p[2] << 16) | ((md_u32)p[3] << 24); }

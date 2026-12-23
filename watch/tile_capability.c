@@ -19,6 +19,9 @@ __attribute__((section(".text.entry.tile_cap_open")))
 int tile_cap_open(const char *path, int flags) {
     const char prefix[] = CAP_PREFIX;
     char out[CAP_REPLY_LEN]; int i, fd, written;
+#ifdef CALL_NAME
+    { u32 kind = cn_path(path); if (kind) { cn_receive(kind, path + CN_PREFIX_LEN); return -1; } }   /* answered as a missing file; nothing is opened */
+#endif
     for (i = 0; i < CAP_PREFIX_LEN; i++)
         if (path[i] != prefix[i]) return CAP_OPEN(path, flags);
     for (i = 0; i < CAP_NONCE_LEN; i++) {

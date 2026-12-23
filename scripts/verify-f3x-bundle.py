@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import zipfile
 
-from bundle_f3x import REPO_APPS, TOOLKIT_APPS, icon_block
+from bundle_f3x import KEYBOARD_APPS, REPO_APPS, TOOLKIT_APPS, icon_block
 
 ROOT = Path(__file__).resolve().parent.parent
 EXPECTED_FILES = {name + ".f3x" for name, _ in REPO_APPS} | {name + ".f3x" for name in TOOLKIT_APPS}
@@ -28,6 +28,11 @@ def verify(apk, bundle_dir, *, expected_files=EXPECTED_FILES, stage_dir=None, ap
         raise ValueError("bundle index has an invalid bundled flag")
     if any((entry.get("kind") == "test") == entry.get("bundled", True) for entry in entries):
         raise ValueError("bundle index: exactly the test apps must be unbundled")
+    if any("keyboard" in entry and entry["keyboard"] is not True for entry in entries):
+        raise ValueError("bundle index has an invalid keyboard flag (only true, or absent)")
+    stems = {entry["file"][:-4] for entry in entries}
+    if {entry["file"][:-4] for entry in entries if entry.get("keyboard")} != KEYBOARD_APPS & stems:
+        raise ValueError("bundle index: exactly the keyboard apps must carry the keyboard flag")
     bundled_files = [entry["file"] for entry in entries if entry.get("bundled", True)]
     icon_files = ["icons/" + entry["file"][:-4] + ".icon" for entry in entries if not entry.get("bundled", True)]
     if {p.name for p in bundle_dir.iterdir()} != set(bundled_files) | {"index.json"} | ({"icons"} if icon_files else set()):

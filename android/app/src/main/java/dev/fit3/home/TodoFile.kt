@@ -10,7 +10,7 @@ data class TodoList(val name: String, val items: List<Pair<Boolean, String>>, va
 /** What the band changed since a snapshot: item indexes (across lists, file order) and their new done state. */
 data class TodoMarks(val snapshot: Long, val changes: Map<Int, Boolean>)
 
-/** Formats of `/user/todo.dat` (phone to band) and `/user/todo.sav` (band to phone); spec and golden bytes in docs/todo-sync.md. */
+/** Formats of `todo.dat` (phone to band) and `todo.sav` (band to phone), in [DIR]; spec and golden bytes in docs/todo-sync.md. */
 object TodoFile {
     const val MAX_LISTS = 8
     const val MAX_ITEMS = 600    // across all lists; 600 x 162 + 8 lists x 30 + 20 = 97,460 < MAX_FILE: every text can keep its full length
@@ -18,6 +18,10 @@ object TodoFile {
     const val NAME_MAX = 24
     const val TEXT_MAX = 160     // the band shows the first 40 bytes on the items screen and the rest on the item screen
     const val MAX_FILE = 102400
+    /** The To-do app's data folder (watch/tododir.h `TODO_DIR`), created by the band app when it first runs: the lists the phone writes and the marks the band saves. */
+    const val DIR = "${BandFiles.APPDATA_DIR}/todo"
+    const val DAT_PATH = "$DIR/todo.dat"
+    const val SAV_PATH = "$DIR/todo.sav"
 
     private fun crc(b: ByteArray, n: Int) = CRC32().apply { update(b, 0, n) }.value
 

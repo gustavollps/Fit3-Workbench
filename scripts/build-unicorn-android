@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Builds libunicorn.so (Unicorn 2.1.4, ARM target only) for the Maker edition into .cache/unicorn-android/{jni/<abi>/libunicorn.so,include}.
+# Run on the host (needs pkg-config, cmake, ninja and an NDK; the build container has no pkg-config): ANDROID_HOME=/path/to/Sdk [FIT3_NDK=/path/to/ndk] scripts/build-unicorn-android
+set -euo pipefail
+cd "$(dirname "$0")/.."
+VER=2.1.4; SHA=ea8863f095a0136388694e5a6063afd9bb7650e30243dd6251af59c5ce5601f4
+out=.cache/unicorn-android; src="$out/unicorn-$VER"; sdk="${ANDROID_HOME:-/opt/android-sdk}"
+ndk="${FIT3_NDK:-$sdk/ndk/27.2.12479018}"; cmake="$sdk/cmake/3.22.1/bin/cmake"
+mkdir -p "$out"
+if [[ ! -d "$src" ]]; then
+  curl -fsSL "https://github.com/unicorn-engine/unicorn/archive/refs/tags/$VER.tar.gz" -o "$out/unicorn.tgz"
+  echo "$SHA  $out/unicorn.tgz" | sha256sum -c -
+  tar xzf "$out/unicorn.tgz" -C "$out"
+fi
+for abi in arm64-v8a x86_64; do
+  "$cmake" -S "$src" -B "$out/b-$abi" -G Ninja -DCMAKE_MAKE_PROGRAM="$sdk/cmake/3.22.1/bin/ninja" -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI=$abi -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release -DUNICORN_ARCH=arm -DUNICORN_BUILD_TESTS=OFF -DUNICORN_FUZZ=OFF -DUNICORN_LOGGING=OFF >/dev/null
+  "$cmake" --build "$out/b-$abi" >/dev/null
+  mkdir -p "$out/jni/$abi"; cp "$out/b-$abi/libunicorn.so" "$out/jni/$abi/"
+done
+rm -rf "$out/include"; cp -r "$src/include" "$out/include"
+ls -l "$out"/jni/*/libunicorn.so

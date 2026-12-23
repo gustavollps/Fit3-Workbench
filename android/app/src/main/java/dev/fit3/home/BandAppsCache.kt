@@ -20,6 +20,7 @@ object BandAppsCache {
                 val o = JSONObject().put("size", s.size)
                 s.name?.let { o.put("name", it) }
                 s.sha256?.let { o.put("sha256", it) }
+                s.version?.let { o.put("version", it) }
                 slots.put(o)
             }
         }
@@ -37,7 +38,8 @@ object BandAppsCache {
                 val name = if (o.has("name")) o.getString("name").also { require(it.isNotEmpty()) } else null
                 val size = o.getInt("size").also { require(it in 0..BandInstall.READ_LIMIT) }
                 val sha = if (o.has("sha256")) o.getString("sha256").also { require(hash.matches(it)) } else null
-                BandInstall.Slot(name, size, sha)
+                val version = if (o.has("version")) o.getString("version").also { require(it.isNotEmpty()) } else null
+                BandInstall.Slot(name, size, sha, version)
             }
         }
         Snapshot(table, at)

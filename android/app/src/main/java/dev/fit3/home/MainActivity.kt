@@ -14,11 +14,11 @@ import java.text.DateFormat
 import java.util.Date
 
 /**
- * Five tabs behind a bottom bar: Band (the start screen: tiles, shortcuts, band apps and the band settings),
- * Map (route, band map file, live position), To-do (sync with the band) Home (Tuya scenes) and Music (library and band transfer). Strings are in res/values/strings.xml.
+ * Six tabs behind a bottom bar: Band (the start screen: tiles, shortcuts, band apps and the band settings),
+ * Map (route, band map file, live position), To-do (sync with the band) Home (Tuya scenes) Music (library and band transfer) and Storage (free space and the band folder view). Strings are in res/values/strings.xml.
  */
 class MainActivity : Activity() {
-    private companion object { const val TAB_BAND = 0; const val TAB_MAP = 1; const val TAB_TODO = 2; const val TAB_HOME = 3; const val TAB_MUSIC = 4; const val SETTINGS_SCREEN = 5; const val NAV_ON = 0xFFFFFFFF.toInt(); const val NAV_OFF = 0xFF858585.toInt() }
+    private companion object { const val TAB_BAND = 0; const val TAB_MAP = 1; const val TAB_TODO = 2; const val TAB_HOME = 3; const val TAB_MUSIC = 4; const val SETTINGS_SCREEN = 5; const val TAB_STORAGE = 6; const val TAB_EDITION = 7; const val NAV_ON = 0xFFFFFFFF.toInt(); const val NAV_OFF = 0xFF858585.toInt() }
     private lateinit var linkOverlay: TextView
     private lateinit var linkProgress: UsageBar
     private val linkJobListener = object : BandUiJobs.Listener {
@@ -28,6 +28,7 @@ class MainActivity : Activity() {
     private lateinit var ui: Ui
     private lateinit var todoLists: TodoLists
     private var resumed = false
+    private lateinit var storageTab: StorageTab
     private lateinit var mapTab: MapTab
     private lateinit var musicTab: MusicTab
     private lateinit var settings: SettingsScreen
@@ -67,20 +68,24 @@ class MainActivity : Activity() {
             openAppPermissions = { openSetupAppSettings() },
             requestBatteryExemption = { requestSetupBattery() },
             openApps = { select(TAB_BAND); bandHub.open(3) },
-            enableNotification = { enableSetupNotification() },
             postPing = { postSetupPing() })
         bandHub = BandHubScreen(this, ui, { showBandSettings() }, { setupGuide.show() }); val band = bandHub.build()
         bandHub.restorePage(savedInstanceState?.getInt("bandPage", 0) ?: 0)
-        listOf(band, map, todo, home, music, set).forEach { screens += it; content.addView(it) }
+        storageTab = StorageTab(this, ui)
+        val storage = storageTab.build()
+        BandMigration.openMigrate = { app, action -> runOnUiThread { if (!isFinishing && !isDestroyed) { select(TAB_STORAGE); storageTab.migrate(app, action) } } }
+        listOf(band, map, todo, home, music, set, storage).forEach { screens += it; content.addView(it) }
+        // The Maker edition's tab (EditionTab in src/maker; none in the standard build): screen 7, last item of the bottom bar.
+        EditionTab.build(this, ui)?.let { screens += it; content.addView(it) }
         val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundResource(R.drawable.bg_nav) }
-        listOf(R.string.tab_band to R.drawable.ic_nav_band, R.string.tab_map to R.drawable.ic_nav_map, R.string.tab_todo to R.drawable.ic_nav_sync, R.string.tab_home to R.drawable.ic_nav_home, R.string.tab_music to R.drawable.ic_nav_music).forEachIndexed { i, (label, icon) ->
+        listOf(R.string.tab_band to R.drawable.ic_nav_band, R.string.tab_map to R.drawable.ic_nav_map, R.string.tab_todo to R.drawable.ic_nav_sync, R.string.tab_home to R.drawable.ic_nav_home, R.string.tab_music to R.drawable.ic_nav_music, R.string.tab_storage to R.drawable.ic_nav_storage).let { if (screens.size > TAB_EDITION) it + (EditionTab.LABEL to EditionTab.ICON) else it }.forEachIndexed { i, (label, icon) ->
             val image = ImageView(this).apply { setImageResource(icon) }
             val caption = ui.text(getString(label), 11f, NAV_OFF)
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, ui.dp(12), 0, ui.dp(12))
                 setBackgroundResource(R.drawable.bg_row)
                 addView(image, LinearLayout.LayoutParams(ui.dp(21), ui.dp(21))); addView(caption, LinearLayout.LayoutParams(-2, -2).apply { topMargin = ui.dp(4) })
-                setOnClickListener { openTabHome(i) }
+                setOnClickListener { openTabHome(navScreen(i)) }
             }
             navItems += Triple(item, image, caption); nav.addView(item, LinearLayout.LayoutParams(0, -2, 1f))
         }
@@ -165,17 +170,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun enableSetupNotification(): String {
-        val manager = getSystemService(android.app.NotificationManager::class.java)
-        if (!manager.areNotificationsEnabled()) { PermissionPrompt.ask(this, AppPermissions.Need.NOTIFICATIONS, R.string.perm_why_notifications); return "Notifications are blocked. Allow them in app settings, then try again." }
-        return runCatching {
-            Notifications.show(this)
-            NoticeRecovery.reconcile(this)
-            if (NoticeRecovery.health(this) == NoticeRecovery.Health.BLOCKED) "The notification channel is blocked. Allow it in app notification settings."
-            else "Fit 3 Link is enabled on this phone. Check Galaxy Wearable forwards it to the band."
-        }.getOrElse { "Could not post the notification: ${it.message ?: "try again"}." }
-    }
-
     private fun postSetupPing(): String {
         val manager = getSystemService(android.app.NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) { PermissionPrompt.ask(this, AppPermissions.Need.NOTIFICATIONS, R.string.perm_why_notifications); return "Notifications are blocked. Allow them in app settings, then try again." }
@@ -250,6 +244,12 @@ class MainActivity : Activity() {
             select(TAB_MAP); if (start) mapTab.startFeed(false)
         }
         else if (intent.getStringExtra("tab") == "band") { BandInstallService.touch(this); showBandSettings(); settings.showDebug() }
+        else if (intent.action == android.content.Intent.ACTION_VIEW && intent.data != null || intent.action == android.content.Intent.ACTION_SEND && intent.type != "text/plain" && sharedStream(intent) != null) {
+            // A .f3x opened or shared from a file manager, browser or chat: the Band apps "Add custom app" dialog, with the same checks as its file picker.
+            val uri = (if (intent.action == android.content.Intent.ACTION_VIEW) intent.data else sharedStream(intent))!!
+            intent.action = null; intent.data = null
+            select(TAB_BAND); bandHub.open(3); bandHub.onCustomAppPicked(uri)
+        }
         else if (intent.action == android.content.Intent.ACTION_SEND) {
             val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT)
             intent.action = null
@@ -257,7 +257,10 @@ class MainActivity : Activity() {
         }
     }
 
-    override fun onDestroy() { todoLists.destroy(); AppOpenPolicy.activityAlive = false; super.onDestroy() }
+    @Suppress("DEPRECATION")
+    private fun sharedStream(intent: android.content.Intent): android.net.Uri? = intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM) as? android.net.Uri
+
+    override fun onDestroy() { todoLists.destroy(); AppOpenPolicy.activityAlive = false; BandMigration.openMigrate = null; super.onDestroy() }
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); outState.putInt("tab", tab); outState.putBoolean("settingsVisible", settingsVisible); outState.putInt("bandPage", bandHub.savePage()); mapTab.saveState(outState); todoLists.save(outState) }
 
     private fun showBandSettings() { select(TAB_BAND); settingsVisible = true; screens[TAB_BAND].visibility = View.GONE; screens[SETTINGS_SCREEN].visibility = View.VISIBLE }
@@ -277,6 +280,9 @@ class MainActivity : Activity() {
         if (settingsVisible) select(TAB_BAND) else if (tab == TAB_BAND && bandHub.back()) return else if (tab != TAB_BAND) select(TAB_BAND) else super.onBackPressed()
     }
 
+    /** Bottom-bar item to screen: the Settings screen (5) has no item, so Storage and the Maker tab sit one screen further on. */
+    private fun navScreen(item: Int) = when (item) { 5 -> TAB_STORAGE; 6 -> TAB_EDITION; else -> item }
+
     private fun select(i: Int) {
         if (labelsOpen && !closeHomeSettings()) return
         settingsVisible = false
@@ -284,14 +290,21 @@ class MainActivity : Activity() {
         val enteringTodo = tab != TAB_TODO && i == TAB_TODO
         tab = i
         if (resumed && enteringTodo) todoLists.show()
+        if (i == TAB_STORAGE) storageTab.onShown()
+        if (i == TAB_MUSIC) musicTab.onShown()
+        if (i == TAB_MAP) mapTab.onShown()
+        if (i == TAB_TODO) todoShown()
         if (i == TAB_BAND && ::bandHub.isInitialized) bandHub.render()
         screens.forEachIndexed { n, v -> v.visibility = if (n == i) View.VISIBLE else View.GONE }
         navItems.forEachIndexed { n, (_, image, caption) ->
-            val c = if (n == i) NAV_ON else NAV_OFF
+            val c = if (navScreen(n) == i) NAV_ON else NAV_OFF
             image.setColorFilter(c); caption.setTextColor(c)
         }
     }
 
+    /** Each time the To-do tab is shown: the one-time pending-migration pop-up for the To-do app ([BandMigration.showPromptIfPending]); the local lists screen has no
+     *  Ui.screen title for the dot and banner, which the Band apps card and the Storage tab still show. */
+    private val todoShown: () -> Unit = { BandMigration.showPromptIfPending(this, BandMigration.TODO.app) }
 
     // ---- Home control ----
     private fun buildHome(provisioning: Result<Boolean>): View {
@@ -342,6 +355,8 @@ class MainActivity : Activity() {
         if (requestCode == MusicTab.PICK && resultCode == RESULT_OK) data?.let { d -> musicTab.onPicked(d.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(d.data)) }
         if (requestCode == MusicTab.PICK_FOLDER && resultCode == RESULT_OK) data?.data?.let { musicTab.onFolderPicked(it) }
         if (requestCode == FirmwareCard.PICK && resultCode == RESULT_OK) data?.data?.let { settings.onFirmwarePicked(it) }
+        if (requestCode == StorageManagerCard.PICK && resultCode == RESULT_OK) data?.data?.let { storageTab.onUploadPicked(it) }
+        if (requestCode == StorageManagerCard.PICK_SAVE && resultCode == RESULT_OK) data?.data?.let { storageTab.onSavePicked(it) }
         if (requestCode == BandAppsCard.PICK_CUSTOM && resultCode == RESULT_OK) data?.data?.let { bandHub.onCustomAppPicked(it) }
     }
     override fun onResume() {
@@ -350,6 +365,10 @@ class MainActivity : Activity() {
         if (tab == TAB_TODO) todoLists.show()
         receiptHandler.removeCallbacks(receiptRefresh)
         receiptHandler.post(receiptRefresh)
+        storageTab.onResume(tab == TAB_STORAGE)
+        if (tab == TAB_MUSIC) musicTab.onShown()
+        if (tab == TAB_MAP) mapTab.onShown()
+        if (tab == TAB_TODO) todoShown()
         // A feature that finds a permission missing while the app is on screen opens the pop-up over the current tab (PermissionPrompt).
         PermissionPrompt.foreground = { need -> if (!isFinishing && !isDestroyed) settings.promptPermission(need) }
     }

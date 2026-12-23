@@ -4,7 +4,8 @@ import org.json.JSONObject
 
 /**
  * The band apps bundled into the APK (assets/f3x, written by scripts/bundle-f3x) and what the band holds, as pure logic.
- * index.json: {"apps": [{"file", "name", "size", "sha256", "kind": "app" | "test", "bundled"?: false}]}; "bundled": false (absent = true) lists an app whose .f3x is not in the APK (the optional test apps: installed from the PC, docs/install.md). Installing goes through [BandInstall.install] (same-name slot, else first free).
+ * index.json: {"apps": [{"file", "name", "size", "sha256", "kind": "app" | "test", "bundled"?: false, "keyboard"?: true}]}; "bundled": false (absent = true) lists an app whose .f3x is not in the APK (the optional test apps: installed from the PC, docs/install.md);
+ * "keyboard": true (absent = false) marks an app that implements the reply keyboard ABI ([ReplyKeyboard], scripts/bundle_f3x.py KEYBOARD_APPS). Installing goes through [BandInstall.install] (same-name slot, else first free).
  */
 object BandApps {
     const val ASSET_DIR = "f3x"
@@ -16,7 +17,9 @@ object BandApps {
                       /** false: the catalog lists the app but its bytes are not in the APK assets; only a private update ([BandAppUpdates]) can supply them. */
                       val bundled: Boolean = true,
                       /** A discovered app has no installable catalog bytes; its identity is its band slot. */
-                      val discoveredSlot: Int? = null, val customLabel: String? = null) {
+                      val discoveredSlot: Int? = null, val customLabel: String? = null,
+                      /** The app is a reply keyboard: the "Reply keyboard" choice lists it first ([ReplyKeyboard.choices]). */
+                      val keyboard: Boolean = false) {
         val displayName: String get() = customLabel ?: name
     }
     enum class Problem { MISSING, MALFORMED }
@@ -24,6 +27,8 @@ object BandApps {
     data class Index(val entries: List<Entry>, val problem: Problem? = null, val history: Map<String, Map<String, String>> = emptyMap()) {
         /** The version of the build with [sha256] of the app called [name] (any build the bundle ever held), null when this companion does not know those bytes. */
         fun versionOf(name: String, sha256: String?): String? = sha256?.let { history[name]?.get(it) }
+        /** The version of what [slot] holds: the history of its bytes first, else the version stamped in its header (an app built elsewhere), else null. */
+        fun versionOf(name: String, slot: BandInstall.Slot?): String? = versionOf(name, slot?.sha256) ?: slot?.version
     }
 
     private val FILE = Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,59}\\.f3x")
@@ -38,7 +43,8 @@ object BandApps {
                 val o = a.getJSONObject(i)
                 val kind = when (o.getString("kind")) { "app" -> Kind.APP; "test" -> Kind.TEST; else -> error("kind") }
                 Entry(o.getString("file").also { require(FILE.matches(it)) }, o.getString("name").also { require(it.isNotEmpty()) },
-                    o.getInt("size").also { require(it > 0) }, o.getString("sha256").lowercase().also { require(SHA.matches(it)) }, kind, o.optString("version", ""), o.optBoolean("bundled", true))
+                    o.getInt("size").also { require(it > 0) }, o.getString("sha256").lowercase().also { require(SHA.matches(it)) }, kind, o.optString("version", ""), o.optBoolean("bundled", true),
+                    keyboard = o.optBoolean("keyboard", false))
             }
             if (entries.isEmpty() || entries.map { it.file }.toSet().size != entries.size || entries.map { it.name }.toSet().size != entries.size) Index(emptyList(), Problem.MALFORMED)
             else Index(entries, null, parseHistory(JSONObject(text).optJSONObject("history")))
@@ -100,19 +106,48 @@ object BandApps {
         return (named + table.indices.filter { table[it]?.name != null && it !in named }).distinct().take(BandInstall.HUB_ORDER_MAX)
     }
 
-    /** NOT_READ: the band was not read yet. CURRENT: a slot holds these exact bytes. DIFFERENT: a slot holds an app of this name with other bytes (an install updates it). */
+    /**
+     * The last build of each app that sent its commands through the old Fit 3 Link notification reply; later builds send BLE
+     * reserved-seq frames ([BleListenService]). These are the builds of the public v0.3 release, the last one before the BLE transport landed.
+     */
+    val LEGACY_LINK_MAX = mapOf("Home controls" to "1.6", "Map" to "1.47", "Photo" to "1.10", "WhatsApp viewer" to "1.14")
+
+    /** Numeric dotted comparison ("1.10" > "1.9"); null when either side is not a dotted number. */
+    fun compareVersions(a: String, b: String): Int? {
+        val x = a.split('.').map { it.toIntOrNull() ?: return null }
+        val y = b.split('.').map { it.toIntOrNull() ?: return null }
+        for (i in 0 until maxOf(x.size, y.size)) { val c = (x.getOrElse(i) { 0 }).compareTo(y.getOrElse(i) { 0 }); if (c != 0) return c }
+        return 0
+    }
+
+    /** True when the installed build of [name] is a known build at or below [LEGACY_LINK_MAX]: it needs the Fit 3 Link notification. Unknown builds are not flagged. */
+    fun needsLinkUpdate(name: String, installedVersion: String?): Boolean {
+        val max = LEGACY_LINK_MAX[name] ?: return false
+        return (compareVersions(installedVersion ?: return false, max) ?: return false) <= 0
+    }
+
+    /**
+     * NOT_READ: the band was not read yet. CURRENT: a slot holds this build: these exact bytes, or the same build without (or with another copy of)
+     * the header version stamp. DIFFERENT: a slot holds an app of this name and another build (an install updates it).
+     */
     enum class State { NOT_READ, NOT_INSTALLED, CURRENT, DIFFERENT }
     data class Status(val state: State, val slot: Int? = null)
 
-    /** [table] is the last read of the 16 slots, or null before the first read. The first slot with the app's name decides. */
-    fun status(e: Entry, table: List<BandInstall.Slot?>?): Status {
+    /**
+     * [table] is the last read of the 16 slots, or null before the first read. The first slot with the app's name decides. [history] is the index
+     * history of [e]'s name (hash to version): the registry gives each content one version, so a slot whose hash the history maps to [e]'s version
+     * is the same build, e.g. installed before the version was stamped into the header.
+     */
+    fun status(e: Entry, table: List<BandInstall.Slot?>?, history: Map<String, String> = emptyMap()): Status {
         if (table == null) return Status(State.NOT_READ)
         e.discoveredSlot?.let { slot ->
             return if (table.getOrNull(slot)?.name == e.name) Status(State.CURRENT, slot) else Status(State.NOT_INSTALLED)
         }
         val slot = table.indexOfFirst { it?.name == e.name }
         if (slot < 0) return Status(State.NOT_INSTALLED)
-        return Status(if (table[slot]!!.sha256 == e.sha256) State.CURRENT else State.DIFFERENT, slot)
+        val sha = table[slot]!!.sha256
+        val same = sha == e.sha256 || (e.customLabel == null && e.version.isNotEmpty() && sha != null && history[sha] == e.version)
+        return Status(if (same) State.CURRENT else State.DIFFERENT, slot)
     }
 
     /** The file's bytes, checked against the index (size, hash) and the .f3x rules, and that the header carries the indexed name. */

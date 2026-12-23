@@ -54,6 +54,8 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     private lateinit var bandList: LinearLayout
     private lateinit var playlistList: LinearLayout
     private lateinit var pageContainer: LinearLayout
+    private var migrateBanner: View? = null
+    private var migrateDot: View? = null
     private lateinit var nav: LinearLayout
     private lateinit var libraryActions: LinearLayout
     private lateinit var bandActions: LinearLayout
@@ -74,7 +76,13 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     }
 
     private fun saveBand() { bandSlots?.let { MusicBandCache.save(act.applicationContext, MusicBandCache.Snapshot(it, bandAt, bandStale)) } }
-    private fun setBand(list: List<MusicBand.Slot>) { bandSlots = list; bandAt = System.currentTimeMillis(); bandStale = false; autoTried = false; saveBand() }
+    private fun snapshot() = bandSlots?.let { MusicBandCache.Snapshot(it, bandAt, bandStale) }
+    private fun take(s: MusicBandCache.Snapshot) { bandSlots = s.slots; bandAt = s.at; bandStale = s.stale }
+    /** After a read of the band. A list kept in doubt ([MusicBandCache.adopt]) counts as tried, so page switches do not read the band again. */
+    private fun setBand(list: List<MusicBand.Slot>) {
+        val s = MusicBandCache.adopt(snapshot(), list, System.currentTimeMillis(), BandMigration.notice(act.applicationContext, BandMigration.MUSIC.app))
+        take(s); autoTried = s.stale; saveBand()
+    }
     /** The quiet refresh on opening "On the band" was tried since the last read ([MusicBandCache.refreshOnOpen]). */
     @Volatile private var autoTried = false
     private val selectedTracks = linkedSetOf<String>()
@@ -95,7 +103,11 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         val root = ui.column()
         val header = ui.column().apply { setPadding(ui.dp(22), ui.dp(18), ui.dp(22), 0) }
         header.addView(ui.eyebrow("FIT3 COMPANION"))
-        header.addView(ui.text("Music", 27f, bold = true).apply { setPadding(0, ui.dp(8), 0, ui.dp(2)) })
+        migrateDot = BandMigration.dot(act, ui).apply { visibility = View.GONE; (layoutParams as LinearLayout.LayoutParams).marginStart = ui.dp(10) }
+        header.addView(LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(ui.text("Music", 27f, bold = true).apply { setPadding(0, ui.dp(8), 0, ui.dp(2)) }); addView(migrateDot)
+        })
         header.addView(ui.muted("Keep music on your phone and send tracks to your band."))
         nav = ui.column()
         root.addView(header)
@@ -106,6 +118,9 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         root.addView(libraryActions); root.addView(bandActions)
         status = ui.status()
         pageContainer.addView(status)
+        val banner = BandMigration.banner(act, ui, BandMigration.MUSIC.app)
+        migrateBanner = banner
+        Banner.insert(ui, pageContainer, banner)
         add = ui.primary("Add MP3") { addClicked() }
         search = ui.input("Search songs or artists").apply {
             addTextChangedListener(object : TextWatcher {
@@ -163,6 +178,10 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         playlistCard = ui.card(ui.heading("Playlists"), ui.muted("Manage playlists and their songs. Cached on this phone; refresh to check the band."), DesyncChip(act, ui, setOf(BandSection.PLAYLISTS)).view, playlistList, playlistSearch, playlistSongs)
         pageContainer.addView(playlistCard)
 
+        root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { BandDataCheckJob.listeners.add(checkListener) }
+            override fun onViewDetachedFromWindow(v: View) { BandDataCheckJob.listeners.remove(checkListener) }
+        })
         header.addView(nav)
         renderBand(); renderPlaylists(); render(); selectPage(0)
         return root
@@ -264,15 +283,17 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         }
     }
 
-    private fun songRow(title: String, subtitle: String, selected: Boolean, previewTrack: MusicTrack? = null, onBand: Boolean = false, toggle: () -> Boolean): View {
+    private fun songRow(title: String, subtitle: String, selected: Boolean, previewTrack: MusicTrack? = null, onBand: MusicBandCache.Mark = MusicBandCache.Mark.NONE, toggle: () -> Boolean): View {
         val mark = SelectionMark(selected)
+        val bandText = when (onBand) { MusicBandCache.Mark.ON_BAND -> ", on the band"; MusicBandCache.Mark.LAST_KNOWN -> ", on the band at the last read"; MusicBandCache.Mark.NONE -> "" }
         val row = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; minimumHeight = ui.dp(55)
             addView(mark, LinearLayout.LayoutParams(ui.dp(38), ui.dp(44)))
             addView(ui.column().apply {
                 addView(ScrollingLine(ui.text(title, 15f, bold = true).apply {
-                    if (onBand) {
-                        val icon = act.getDrawable(R.drawable.ic_music_on_band)!!
+                    if (onBand != MusicBandCache.Mark.NONE) {
+                        val icon = act.getDrawable(R.drawable.ic_music_on_band)!!.mutate()
+                        icon.alpha = if (onBand == MusicBandCache.Mark.LAST_KNOWN) 90 else 255
                         icon.setBounds(0, 0, ui.dp(18), ui.dp(24))
                         text = android.text.SpannableString("$title  \uFFFC").apply {
                             setSpan(android.text.style.ImageSpan(icon, android.text.style.ImageSpan.ALIGN_BOTTOM), length - 1, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -292,9 +313,9 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                     }
                 }, LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)))
             }
-            contentDescription = "$title, $subtitle${if (onBand) ", on the band" else ""}, ${if (selected) "selected" else "not selected"}"
+            contentDescription = "$title, $subtitle$bandText, ${if (selected) "selected" else "not selected"}"
             setOnClickListener {
-                if (!working) { val value = toggle(); mark.checked = value; mark.invalidate(); contentDescription = "$title, $subtitle${if (onBand) ", on the band" else ""}, ${if (value) "selected" else "not selected"}" }
+                if (!working) { val value = toggle(); mark.checked = value; mark.invalidate(); contentDescription = "$title, $subtitle$bandText, ${if (value) "selected" else "not selected"}" }
             }
         }
         return row
@@ -914,13 +935,16 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
         if (chosenArtist != null && tracks.none { it.artist.ifBlank { "Unknown artist" } == chosenArtist }) {
             results.addView(ui.muted("No matching songs for this artist."))
         }
+        val known = snapshot(); val desynced = DesyncStore.isFlagged(act.applicationContext, BandSection.MUSIC)
+        if (!working && known != null && !MusicBandCache.confirmed(known, desynced) && known.slots.any { it.state == MusicBand.State.TRACK })
+            results.addView(ui.muted("Dimmed marks: on the band at the last read, not confirmed since. Refresh from band is under On the band."))
         tracks.filter { chosenArtist == null || it.artist.ifBlank { "Unknown artist" } == chosenArtist }.groupBy { it.artist.ifBlank { "Unknown artist" } }.forEach { (artist, songs) ->
             if (chosenArtist == null) results.addView(artistHeading(artist))
             songs.forEach { track ->
-                // The same rule as the send's duplicate check (MusicDuplicates), against the last listing while it is not in doubt.
-                val onBand = !bandStale && !DesyncStore.isFlagged(act.applicationContext, BandSection.MUSIC) && runCatching {
-                    bandSlots?.let { MusicDuplicates.slotOf(it, MusicDuplicates.key(filePrefix(track.file), track.file.length())) } != null
-                }.getOrDefault(false)
+                // The same rule as the send's duplicate check (MusicDuplicates), against the last listing; dimmed while that one is in doubt.
+                val onBand = runCatching {
+                    known?.let { MusicBandCache.mark(it, desynced, MusicDuplicates.key(filePrefix(track.file), track.file.length())) }
+                }.getOrNull() ?: MusicBandCache.Mark.NONE
                 results.addView(songRow(track.title, "$artist · ${if (track.durationMs > 0) MusicBand.clock(track.durationMs) + " · " else ""}${track.codec.label} · ${BandSpace.size(track.bytes)}", track.id in selectedTracks, track, onBand) {
                     if (!selectedTracks.add(track.id)) selectedTracks.remove(track.id)
                     updateActions(); track.id in selectedTracks
@@ -948,6 +972,31 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
     }
 
     /** Ends the preview; also called from the Activity's onStop. */
+    /** Each time the Music screen is shown: the pending-migration banner and dot ([BandMigration]) while unsettled, and the one-time update pop-up. */
+    fun onShown() {
+        BandMigration.refresh(act, migrateBanner, BandMigration.MUSIC.app)
+        migrateDot?.visibility = if (BandMigration.notice(act, BandMigration.MUSIC.app)) View.VISIBLE else View.GONE
+        syncShown()
+        BandMigration.showPromptIfPending(act, BandMigration.MUSIC.app)
+    }
+
+    /**
+     * Takes a listing another screen changed (a migration marks it stale, the automatic check replaces it) and asks for the automatic check of a stale
+     * one ([MusicBandCache.checkOnShown]). Main thread; never while a command of this screen runs, which owns the listing and redraws at its end.
+     */
+    private fun syncShown() {
+        if (working || !::results.isInitialized || act.isDestroyed || act.isFinishing) return
+        val ctx = act.applicationContext
+        val stored = MusicBandCache.load(ctx)
+        val changed = stored != null && (stored.at != bandAt || stored.stale != bandStale)
+        if (changed) { take(stored!!); autoTried = false }
+        if (MusicBandCache.checkOnShown(stored, DesyncStore.isFlagged(ctx, BandSection.MUSIC), BandMigration.notice(ctx, BandMigration.MUSIC.app)))
+            DesyncStore.flag(ctx, BandSection.MUSIC, "the list was marked as changed")
+        if (changed) { renderBand(); render() }
+    }
+    /** The automatic check ended: show its listing and marks. */
+    private val checkListener: () -> Unit = { if (!BandDataCheckJob.running) act.runOnUiThread { syncShown() } }
+
     fun stop() { preview.stop(); if (::results.isInitialized) render() }
 
     private fun confirmQueue(tracks: List<MusicTrack>) {
@@ -968,11 +1017,27 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                     val verified = HashSet<String>()         // track ids the band confirmed
                     var planned = emptyList<MusicTrack>()   // the last pass's songs to send (duplicates already left out and counted)
                     /** The band's free bytes from its own storage reading (it can be a few minutes old). */
-                    fun freeBytes(): Long = BandLink.use(ctx, timeoutMs = 60_000L, who = "Music space") { files ->
-                        val space = BandSpace.parse(files.read(BandSpace.PATH, BandSpace.MAX))
-                        if (space != null) BandStorageStore.saveSpace(ctx, space, System.currentTimeMillis())
-                        when (space?.part) { 0 -> space.nand?.free; 1 -> space.user?.free; else -> null }
-                    } ?: run { log("send: no valid storage reading on the band"); throw MusicMessages.UserError(MusicMessages.NO_STORAGE_READING) }
+                    fun freeBytes(): Long {
+                        // The band answers the file open with its generic error (AT^FILE_EXPORT_FAIL) for a while after the position feed's long session
+                        // (measured in the 2026-12-19 test-phone log: four sends in a row failed that way within 35 s of the feed closing, the next read worked). Each retry is a
+                        // fresh session. Only a file that was read but is not a valid measurement means "open Music on the band".
+                        for (tryNo in 1..MusicMessages.SPACE_TRIES) {
+                            if (stopQueue.get()) throw java.util.concurrent.CancellationException()
+                            val raw = BandLink.use(ctx, timeoutMs = 60_000L, who = "Music space") { files -> files.read(BandSpace.PATH, BandSpace.MAX) }
+                            if (raw == null) {
+                                log("send: the band refused the storage file (try $tryNo of ${MusicMessages.SPACE_TRIES})")
+                                if (tryNo < MusicMessages.SPACE_TRIES) Thread.sleep(MusicMessages.SPACE_RETRY_MS)
+                                continue
+                            }
+                            val space = BandSpace.parse(raw)
+                            if (space != null) BandStorageStore.saveSpace(ctx, space, System.currentTimeMillis())
+                            val free = when (space?.part) { 0 -> space.nand?.free; 1 -> space.user?.free; else -> null }
+                            if (free != null) return free
+                            log("send: no valid storage reading on the band"); throw MusicMessages.UserError(MusicMessages.NO_STORAGE_READING)
+                        }
+                        log("send: the band refused the storage file ${MusicMessages.SPACE_TRIES} times")
+                        throw MusicMessages.UserError(MusicMessages.STORAGE_FILE_REFUSED)
+                    }
                     /** One planning and transfer pass over [pending] against [listed] (slot i at index i); [fresh]: [listed] is the band's own scan for this command. */
                     fun attempt(listed: List<MusicBand.Slot>, pending: List<MusicTrack>, fresh: Boolean): String {
                         var band = listed
@@ -1044,12 +1109,34 @@ class MusicTab(private val act: Activity, private val ui: Ui) {
                         MusicTransfer.timing.reset()
                         BandLink.use(ctx, timeoutMs = 60 * 60_000L, idleMs = 90_000L, who = "Music transfer") { files ->
                             var batch = MusicHashVerify.Batch.create()
-                            var slowHinted = false
+                            /** The "Band not answering" popup (MusicHashVerify.NoAnswer): shown from this worker thread, closed by it when the band answers. */
+                            val noAnswer = object : MusicHashVerify.NoAnswer {
+                                private val readBack = java.util.concurrent.atomic.AtomicBoolean(false)
+                                @Volatile private var dialog: AppDialog? = null
+                                override fun show() {
+                                    readBack.set(false)
+                                    act.runOnUiThread {
+                                        if (act.isDestroyed || act.isFinishing) return@runOnUiThread
+                                        dialog = AppDialog.Builder(act).setTitle(MusicMessages.NO_ANSWER_TITLE).setMessage(MusicMessages.NO_ANSWER).setTone(AppDialog.Tone.ERROR)
+                                            .setPositiveButton(MusicMessages.NO_ANSWER_WAIT, null)
+                                            .setNegativeButton(MusicMessages.NO_ANSWER_READ_BACK) { _, _ -> readBack.set(true) }
+                                            .show()
+                                        ui.setStatus(status, "Waiting for the band to check the sent songs…")
+                                    }
+                                }
+                                override fun readBack(): Boolean = readBack.get() || stopQueue.get()
+                                override fun close() {
+                                    act.runOnUiThread {
+                                        dialog?.let { if (it.isShowing && !act.isDestroyed) it.dismiss() }; dialog = null
+                                        if (!act.isDestroyed && !act.isFinishing) ui.setStatus(status, "Checking the sent songs on the band…")
+                                    }
+                                }
+                            }
                             val unchecked = LinkedHashMap<Int, MusicTrack>()
                             fun settle() {
                                 if (batch.isEmpty) return
                                 act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing) ui.setStatus(status, "Checking the sent songs on the band…") }
-                                val r = MusicTransfer.settleBatch(files, batch, BandLink::activity, onNoAnswer = { if (!slowHinted) { slowHinted = true; act.runOnUiThread { if (!act.isDestroyed && !act.isFinishing) ui.toast(MusicMessages.SLOW_CHECK) } } })
+                                val r = MusicTransfer.settleBatch(files, batch, BandLink::activity, noAnswer = noAnswer)
                                 for (slot in r.verified) unchecked[slot]?.let { t -> done++; verified += t.id; act.runOnUiThread { selectedTracks.remove(t.id) } }
                                 unchecked.clear(); batch = MusicHashVerify.Batch.create()
                                 r.failure()?.let { throw it }

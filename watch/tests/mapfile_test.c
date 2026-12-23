@@ -408,7 +408,7 @@ int main(int argc, char **argv) {
     assert(mu_hit(1, 402, 25, 30) == MU_CLOSE && mu_hit(1, 402, 128, 30) == MU_CLOSE && mu_hit(1, 402, 255, 0) == MU_SETTINGS && mu_hit(1, 402, 255, 61) == MU_SETTINGS);
     assert(mu_hit(4,402,128,100)==MU_SET_TIMEOUT && mu_hit(4,402,128,220)==MU_SET_MUSIC);
     assert(mu_hit(5,402,128,80)==MU_SET_ROW0 && mu_hit(5,402,128,390)==MU_SET_MORE && mu_hit(5,402,128,30)==MU_CLOSE);
-    assert(mu_hit(1, 402, 35, 149) == MU_TAB_VIEW && mu_hit(2, 402, 120, 149) == MU_TAB_TRACK && mu_hit(1, 402, 35, 150) == MU_NONE && mu_hit(3, 402, 210, 109) == MU_TAB_PACE && mu_hit(3, 402, 128, 110) == MU_MODE);
+    assert(mu_hit(1, 402, 35, 149) == MU_TAB_VIEW && mu_hit(2, 402, 120, 149) == MU_TAB_TRACK && mu_hit(1, 402, 35, 150) == MU_NONE && mu_hit(3, 402, 210, MU_PACE_MODE(402) - 1) == MU_TAB_PACE && mu_hit(3, 402, 128, MU_PACE_MODE(402)) == MU_MODE);   /* the Pace tabs end where the Mode row starts */
     assert(mu_hit(1, 402, 35, 82) == MU_TAB_VIEW && mu_hit(1, 402, 120, 82) == MU_TAB_TRACK && mu_hit(1, 402, 210, 82) == MU_TAB_PACE);
     assert(mu_hit(1, 402, 35, 358) == MU_ROTL && mu_hit(1, 402, 97, 358) == MU_FIT && mu_hit(1, 402, 159, 358) == MU_NORTH && mu_hit(1, 402, 221, 358) == MU_ROTR);
     assert(mu_hit_offline(2, 1, 402, 35, 358) == MU_REVERSE && mu_hit_offline(2, 1, 402, 97, 358) == MU_PLAY && mu_hit_offline(2, 1, 402, 159, 358) == MU_STOP && mu_hit_offline(2, 1, 402, 221, 358) == MU_FORWARD);

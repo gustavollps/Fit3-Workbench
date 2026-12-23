@@ -33,7 +33,7 @@ static void test_status(void) {
 }
 static void test_slots(void) {
     char p[PF_PATH_LEN];
-    pf_path(p, 0); assert(!strcmp(p, "/user/photo0.bin")); pf_path(p, 9); assert(!strcmp(p, "/user/photo9.bin")); assert(strlen(p) + 1u == PF_PATH_LEN);
+    pf_path(p, 0); assert(!strcmp(p, "/user/appdata/photo/photo0.bin")); pf_path(p, 9); assert(!strcmp(p, "/user/appdata/photo/photo9.bin")); assert(strlen(p) + 1u == PF_PATH_LEN);
     assert(pf_slot_at(3, 0) == 3 && pf_slot_at(3, 1) == 2 && pf_slot_at(3, 4) == 9 && pf_slot_at(0, 1) == 9 && pf_slot_at(0, 9) == 1);
 }
 static void test_parse(void) {

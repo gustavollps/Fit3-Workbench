@@ -1,15 +1,16 @@
 #ifndef MUSICLOG_H
 #define MUSICLOG_H
 /* Music engine diagnostic log: two small RAM rings of events (one writer thread each) rendered as ONE text file, rewritten whole at a fixed path
-   (docs/band-storage.md, footprint table). No append, no growth: the file is at most MLG_FILE_MAX bytes. Read it with `scripts/band-install read /user/musiclog.txt`. */
+   (docs/band-storage.md, footprint table). No append, no growth: the file is at most MLG_FILE_MAX bytes. Read it with `scripts/band-install read /user/appdata/music/log.txt`. */
 #include <stdint.h>
 #include <stddef.h>
 
-#define MLG_PATH "/user/musiclog.txt"
+#include "musicdir.h"
+#define MLG_PATH MUSIC_DIR "/log.txt"
 #define MLG_FILE_MAX 2048u
 #define MLG_BT_N 32u                       /* events of the BT thread (power of two) */
 #define MLG_EN_N 16u                       /* events of the engine thread (power of two) */
-enum { LK_GAP = 1, LK_UND, LK_LOST, LK_STATE, LK_STALL, LK_CLOSE, LK_ESTEP };
+enum { LK_GAP = 1, LK_UND, LK_LOST, LK_STATE, LK_STALL, LK_CLOSE, LK_ESTEP, LK_PARK };   /* LK_PARK: the engine was parked a seconds with b heartbeats; x 0 = woken by a Music screen, 1 = the semaphore failed (timed sleeps from then on) */
 typedef struct { uint32_t t; uint16_t pos, a, b, c, d; uint8_t kind, x; } MlEv;   /* t: tick ms; pos: playback second; a, b, c, x by kind */
 typedef struct { MlEv e[MLG_BT_N]; volatile uint32_t n; } MlBtRing;
 typedef struct { MlEv e[MLG_EN_N]; volatile uint32_t n; } MlEnRing;
@@ -37,6 +38,7 @@ static inline char *mlg_ev(char *o, const char *end, const MlEv *e, uint32_t t0)
     case LK_UND:   o = mlg_s(o, end, "UND fill "); o = mlg_n(o, end, e->c); o = mlg_s(o, end, " n "); o = mlg_n(o, end, e->a); break;
     case LK_LOST:  o = mlg_s(o, end, "LOST stall "); o = mlg_n(o, end, e->a); o = mlg_s(o, end, "ms pend "); o = mlg_n(o, end, e->b); break;
     case LK_STATE: o = mlg_s(o, end, "ST pl "); o = mlg_n(o, end, e->x); o = mlg_s(o, end, " av "); o = mlg_n(o, end, e->a); o = mlg_s(o, end, " e "); o = mlg_n(o, end, e->b); o = mlg_s(o, end, " rc "); o = mlg_n(o, end, e->c); break;
+    case LK_PARK:  o = mlg_s(o, end, "PARK "); o = mlg_n(o, end, e->a); o = mlg_s(o, end, "s beats "); o = mlg_n(o, end, e->b); o = mlg_s(o, end, e->x ? " semfail" : " woke"); break;
     case LK_STALL: o = mlg_s(o, end, "STALL1s pend "); o = mlg_n(o, end, e->b); o = mlg_s(o, end, " fill "); o = mlg_n(o, end, e->c); break;   /* no TX_DONE for 1 s with the window full */
     default:       o = mlg_s(o, end, "?"); break;
     }

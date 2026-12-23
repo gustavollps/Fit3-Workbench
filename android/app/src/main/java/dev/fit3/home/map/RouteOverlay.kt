@@ -31,7 +31,7 @@ class MapUnits(val origin: LatLon, val scaleM: Int = 1) {
 }
 
 object RouteOverlay {
-    const val PATH = "/user/maproute.bin"
+    const val PATH = "${dev.fit3.home.MapSlots.DIR}/maproute.bin"
     const val HEADER = 20
     const val MAX_POINTS = 400
     const val MAX_BYTES = HEADER + 4 * MAX_POINTS
@@ -81,7 +81,7 @@ object RouteOverlay {
 
 /** The 8-byte status file [PATH] ("RRS1", u8 sequence 1..255, u8 code, u16 zero): the phone's answer to a request (watch/maproute.h). */
 object RouteStatus {
-    const val PATH = "/user/maproutest.bin"
+    const val PATH = "${dev.fit3.home.MapSlots.DIR}/maproutest.bin"
     const val SIZE = 8
     fun nextSeq(current: Int): Int = current % 255 + 1
     fun encode(seq: Int, outcome: RouteOutcome): ByteArray {

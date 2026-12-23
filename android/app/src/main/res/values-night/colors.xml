@@ -9,6 +9,7 @@
     <color name="text_secondary">#AAAAAA</color>
     <color name="danger">#FFB9B9</color>
     <color name="success">#A8D9B3</color>
+    <color name="legacy_link">#FF9F43</color>
     <color name="ripple">#33FFFFFF</color>
     <color name="nav_pill">#171717</color>
 </resources>

@@ -1,4 +1,4 @@
-/* The position file the companion rewrites about once a second: /user/mappos.bin, "POS3", MP_BYTES (28) bytes little
+/* The position file the companion rewrites about once a second: MAP_DIR "/mappos.bin" (watch/mapdir.h), "POS3", MP_BYTES (28) bytes little
    endian. Byte layout: docs/map-formats.md, "Position". The older 24-byte "POS2" (no map CRC) is accepted only in a
    single-map setup.
    A rewrite briefly leaves the file empty or short (seen on the band: "0 B" read in the probe's log): any short or

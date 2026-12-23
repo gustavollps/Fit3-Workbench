@@ -43,6 +43,8 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     private lateinit var lastText: TextView
     private lateinit var start: Button
     private lateinit var sendUpdate: Button
+    private lateinit var hashCheck: Button
+    private lateinit var hashHint: TextView
     private lateinit var verifiedText: TextView
     private lateinit var stop: Button
     private lateinit var stockButton: Button
@@ -103,11 +105,13 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         lastText = ui.muted("").apply { setPadding(0, ui.dp(8), 0, 0) }
         start = ui.primary(act.getString(R.string.fw_start)) { startFlash() }
         sendUpdate = ui.primary(act.getString(R.string.fw_send_update)) { sendUpdateCommand() }.apply { background = ui.rounded(ui.color(R.color.danger_strong), 22); setTextColor(0xFFFFFFFF.toInt()) }
+        hashCheck = ui.secondary(act.getString(R.string.fw_hash_check)) { hashCheckNow() }
+        hashHint = ui.muted(act.getString(R.string.fw_hash_hint))
         verifiedText = ui.body("").apply { setPadding(0, ui.dp(8), 0, 0) }
         stop = ui.secondary(act.getString(R.string.fw_stop)) { FirmwareFlashService.stop(act) }
         val modeUpdate = RadioButton(act).apply { id = View.generateViewId(); text = act.getString(R.string.fw_mode_update); textSize = 14f; setTextColor(ui.color(R.color.text)) }
         modeStock = RadioButton(act).apply { id = View.generateViewId(); text = act.getString(R.string.fw_mode_stock); textSize = 14f; setTextColor(ui.color(R.color.text)) }
-        // The safe default is the update path: it always needs the Space probe reading. First installation is chosen deliberately.
+        // The safe default is the update path: it always needs the Storage manager reading. First installation is chosen deliberately.
         modeGroup = RadioGroup(act).apply {
             addView(modeUpdate); addView(modeStock); this.check(modeUpdate.id)
             setOnCheckedChangeListener { _, _ -> if (!modeStock.isChecked) cFirstInstall.isChecked = false; render() }
@@ -133,7 +137,7 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
             addView(chooseButton); addView(fileStatus)
             confirmHeading = ui.text("Confirm before upload", 15f, bold = true).apply { setPadding(0, ui.dp(12), 0, 0) }; addView(confirmHeading)
             addView(cSpace); addView(cPhone); addView(cVersion); addView(cCharger); addView(cRisk); addView(typed)
-            addView(needed); addView(progress); addView(progressText); addView(ui.row(start, stop)); addView(verifiedText); addView(sendUpdate); addView(lastText)
+            addView(needed); addView(progress); addView(progressText); addView(ui.row(start, stop)); addView(hashCheck); addView(hashHint); addView(verifiedText); addView(sendUpdate); addView(lastText)
             addView(ui.collapsible(act.getString(R.string.fw_details), fileDetails, ui.muted(act.getString(R.string.fw_pc_hint)).apply { setPadding(0, ui.dp(6), 0, 0) }).view)
         }
         // A staged copy left from an earlier run is checked again, so the screen shows what the service will use.
@@ -297,7 +301,17 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
     private fun uploadMissing(): List<String> = FirmwareRequirements.uploadMissing(inputs()) +
         (if (cFirstInstall.isChecked && !FirmwareRequirements.isSoleBand(setupTestedAddress, listOfNotNull(singleBandAddress()))) listOf(act.getString(R.string.fw_first_install_test_required)) else emptyList()) +
         (if (cSpace.isChecked) emptyList() else listOf(act.getString(if (cFirstInstall.isChecked) R.string.fw_first_install_confirm_missing else R.string.fw_storage_confirm_missing))) +
-        (if (cPhone.isChecked) emptyList() else listOf("Confirm the phone battery and charger."))
+        (if (cPhone.isChecked) emptyList() else listOf("Confirm the phone battery."))
+
+    /** Checks the package already on the band with the Storage manager's HASH op (no upload, no read-back); on a match the package counts as verified. */
+    private fun hashCheckNow() {
+        val info = staged?.info
+        if (info == null || FirmwareJob.running.get() || probingSetup) { render(); return }
+        val task = "fw-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        try { FirmwareFlashService.startHashVerify(act, task, info.sha256, info.size, info.known?.file ?: "unlisted package") }
+        catch (e: Exception) { lastText.text = act.getString(R.string.fw_file_bad, e.message ?: e.javaClass.simpleName); return }
+        render()
+    }
 
     /** Step two: only the update command, for the package verified on the band. Needs every confirmation and FLASH, afresh each time. */
     private fun sendUpdateCommand() {
@@ -342,9 +356,9 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         val ver = FirmwareFlashService.verified(act)
         val installMode = ver != null && FirmwareRequirements.matchesVerifiedSelection(info?.sha256, ver.sha256)
         confirmHeading.text = if (installMode) "Confirm before installation" else "Confirm before upload"
-        val phoneOk = inp.phoneCharging && inp.phoneBatteryPercent >= FirmwareRequirements.MIN_PHONE_BATTERY
+        val phoneOk = inp.phoneBatteryPercent >= FirmwareRequirements.MIN_PHONE_BATTERY
         val spaceOk = inp.firstInstall || (inp.bandFreeBytes != null && inp.bandFreeBytes >= FirmwareRequirements.MIN_BAND_FREE)
-        cPhone.text = "Phone battery: ${inp.phoneBatteryPercent}%${if (inp.phoneCharging) " (charging)" else " (not charging)"}. I confirm at least 30% and charging."
+        cPhone.text = "Phone battery: ${inp.phoneBatteryPercent}%. I confirm at least ${FirmwareRequirements.MIN_PHONE_BATTERY}%."
         cSpace.text = if (inp.firstInstall) act.getString(R.string.fw_first_install_space_confirm) else
             act.getString(R.string.fw_storage_confirm, inp.bandFreeBytes?.let { BandSpace.size(it) } ?: act.getString(R.string.fw_storage_not_read))
         cPhone.setTextColor(ui.color(if (phoneOk) R.color.text else R.color.danger))
@@ -369,6 +383,8 @@ class FirmwareCard(private val act: Activity, private val ui: Ui) {
         ui.enable(start, !running && !checking && !probingSetup && missing.isEmpty())
         verifiedText.visibility = if (ver != null && !running) View.VISIBLE else View.GONE
         if (ver != null) verifiedText.text = act.getString(R.string.fw_verified, ver.label.ifEmpty { "package" }, ver.sha256.take(12), SimpleDateFormat("d MMM HH:mm", Locale.US).format(Date(ver.at)))
+        hashCheck.visibility = if (info != null && !running) View.VISIBLE else View.GONE
+        hashHint.visibility = hashCheck.visibility
         sendUpdate.visibility = if (ver != null && !running) View.VISIBLE else View.GONE
         ui.enable(sendUpdate, ver != null && !running && !probingSetup && missingUpdate.isEmpty())
         chooseButton.text = s?.sourceName ?: act.getString(R.string.fw_choose_file)

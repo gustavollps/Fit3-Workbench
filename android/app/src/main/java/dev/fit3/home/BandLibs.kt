@@ -9,13 +9,14 @@ import org.json.JSONObject
  * `scripts/band-install push NAME FILE`: a name maps to one fixed path and size cap; no path ever comes from the request.
  */
 object BandLibs {
-    /** [testData]: a file used only by a benchmark, not a library other apps load. */
-    class Lib(val id: String, val label: String, val purpose: String, val path: String, val maxBytes: Int, val testData: Boolean = false)
+    /** [lang]: a Keyboard dictionary, named by its language (one row per language; the
+     *  Keyboard app's `KB_LANGS` lists the same paths and offers only the ones on the band). */
+    class Lib(val id: String, val label: String, val purpose: String, val path: String, val maxBytes: Int, val lang: String? = null)
 
     const val KIB = 1024
     const val BUNDLE_DIR = "libs"
     const val BUNDLE_INDEX = "$BUNDLE_DIR/index.json"
-    private val BUNDLE_FILE = Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,59}\\.f3lb")
+    private val BUNDLE_FILE = Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,59}\\.(f3lb|dic)")
     private val BUNDLE_SHA = Regex("[0-9a-f]{64}")
 
     data class Bundled(val id: String, val file: String, val size: Int, val sha256: String)
@@ -57,12 +58,23 @@ object BandLibs {
     }
 
     val CATALOG: List<Lib> = listOf(
-        Lib("opuscodec", "Opus codec plugin", "Opus decoder and SBC encoder for the Music app (benchmark build)", "/user/opuscodec.f3x", 256 * KIB),
-        Lib("opusclip", "Opus test clip", "Packed Opus clip the codec benchmark decodes", "/user/opusclip.f3oc", 256 * KIB, testData = true),
-        Lib("musictest", "Music test track (slot 1)", "A hand-packed .f3sb for the first Music slot, to test the Opus engine before the companion can encode Opus; replaces whatever track sits in slot 1", "/user/music000.f3sb", 2 * 1024 * KIB, testData = true),
+        Lib("opuscodec", "Opus codec plugin", "Opus decoder and SBC encoder for the Music app (benchmark build)", "${MusicTransfer.DIR}/opuscodec.f3x", 256 * KIB),
+        Lib("kbddict", "Keyboard dictionary (pt-BR)", "Word list the Keyboard app predicts from (watch/kbd_dict.h); the app checks its CRC on open and runs without predictions if it is missing or damaged", "/user/appdata/kbd/ptbr.dic", 1536 * KIB, lang = "Português (pt-BR)"),
+        Lib("kbddict_en", "Keyboard dictionary (English)", "English word list the Keyboard app predicts from (watch/kbd_dict.h KD_PATH_EN); same format and checks as the pt-BR file", "/user/appdata/kbd/en.dic", 1536 * KIB, lang = "English (en-US)"),
     )
 
     fun find(id: String?): Lib? = CATALOG.firstOrNull { it.id == id }
+
+    /** The Keyboard dictionaries, one per language, in catalog order. */
+    val DICTIONARIES: List<Lib> get() = CATALOG.filter { it.lang != null }
+
+    /** Whether a language starts ticked in the installer: when it is not installed from this phone or this APK has a newer file. */
+    fun pickedByDefault(state: BundleState) = state != BundleState.INSTALLED
+
+    /** Pushes several libs in one band session, in order, each with [push] (written, read back, recorded through [onVerified] as soon as it is verified, so a later
+     *  failure keeps the earlier records). [progress] gets (index of the lib, its percent). Returns the task texts; throws on the first failure. */
+    fun pushEach(files: BandFiles, items: List<Pair<String, ByteArray>>, progress: (Int, Int) -> Unit = { _, _ -> }, onVerified: (Record) -> Unit = {}, now: () -> Long = System::currentTimeMillis): List<String> =
+        items.mapIndexed { i, (id, data) -> push(files, id, data, { p -> progress(i, p) }, onVerified, now) }
 
     /** The checks that need no band: a known id, a non-empty payload within the cap. Returns the lib. */
     fun check(id: String?, data: ByteArray?): Lib {
@@ -76,6 +88,7 @@ object BandLibs {
     fun push(files: BandFiles, id: String, data: ByteArray, progress: (Int) -> Unit = {}, onVerified: (Record) -> Unit = {}, now: () -> Long = System::currentTimeMillis): String {
         val lib = check(id, data)
         try { files.write(lib.path, data) { sent, total -> progress(if (total > 0) (sent.toLong() * 50 / total).toInt() else 0) } }
+        catch (e: BandFiles.AppDataFolderMissing) { throw e }   // its message says what to do, and BandStorageManager.withAppFolder can create the folder
         catch (e: BandFiles.WriteNotStarted) { throw BandInstall.InstallException("the band did not accept the write (${e.message}); nothing was sent and ${lib.path} is untouched. Run the same command again.") }
         catch (e: java.io.IOException) { throw BandInstall.InstallException("transfer failed (${e.message}). " + BandInstall.afterFailedWrite(lib.path)) }
         val back = try { files.read(lib.path, lib.maxBytes) { done, total -> progress(50 + if (total > 0) (done.toLong() * 49 / total).toInt() else 0) } }

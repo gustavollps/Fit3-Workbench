@@ -10,6 +10,8 @@ class MusicMessagesTest {
         assertEquals(MusicMessages.CHANGED, MusicMessages.failure(MusicBand.ListingChanged("Slot 7 no longer contains the exact cleared marker")))
         assertEquals(MusicMessages.INDEX_TIMEOUT, MusicMessages.failure(MusicMessages.UserError(MusicMessages.INDEX_TIMEOUT)))
         assertEquals(MusicMessages.NO_SPACE, MusicMessages.failure(BandFiles.WriteNotStarted("Not enough space: 1 MB free; need 3 MB including reserve.")))
+        assertEquals(MusicMessages.FOLDER_MISSING, MusicMessages.failure(BandFiles.AppDataFolderMissing(MusicTransfer.DIR)))
+        assertTrue(MusicMessages.sendResult(0, 2, 0, false, BandFiles.AppDataFolderMissing(MusicTransfer.DIR)).contains("Open Music on the band once"))
         assertEquals(MusicMessages.GENERIC, MusicMessages.failure(BandFiles.BandException("unexpected file read response 0x33 at slot 12")))
         assertEquals(MusicMessages.GENERIC, MusicMessages.failure(IllegalStateException("hashed 10 of 20 bytes")))
         assertEquals("Stopped.", MusicMessages.failure(java.util.concurrent.CancellationException()))

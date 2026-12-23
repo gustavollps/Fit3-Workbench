@@ -50,6 +50,10 @@ MUSIC_LINKED, MUSIC_LINKED_SITES = 0x2c0e6ef4, (   # `bl 0x2c0e6ef4` (phone link
 MUSIC_SLOT_FLASH, HOOK_ID = 0x2c3af904, 0x4e54414e    # watch/musicsvc.h MSV_SLOT_FLASH (must stay zero: the reset copy clears the player's slot word from it), MSV_HOOK_ID
 
 
+# --call-name (watch/call_name.c): the one patched call and the reset-zeroed mailbox (sizeof(CnBox), watch/callname.h)
+CALL_SITE, CALL_STOCK, CALL_BOX_SIZE = 0x2c152d12, 0x2c152b54, 68
+
+
 def read_musicsvc():
     """MSV_ABI, MSV_SHARED_SIZE, MSV_HOOK_ID and MSV_SLOT_FLASH from watch/musicsvc.h, the single source (the C build asserts sizeof(MsvShared) == MSV_SHARED_SIZE)"""
     text = (HERE / "musicsvc.h").read_text()
@@ -112,10 +116,12 @@ def main():
     ap.add_argument("stock", type=Path); ap.add_argument("out", type=Path)
     ap.add_argument("--toolkit", type=Path, default=Path("/opt/fit3-toolkit"))
     ap.add_argument("--no-bluetooth-patches", action="store_true")
-    ap.add_argument("--original-tiles", action="store_true", help="EXPERIMENTAL: compile with TILE_ORIGINAL_SUPPORTED=1 (0xfe = the stock tile; the capability answer advertises it). The lifecycle latch is not verified on a band (docs/tiles.md#original-tiles); never flashed")
+    ap.add_argument("--original-tiles", action="store_true", help="compile with TILE_ORIGINAL_SUPPORTED=1 (0xfe = the stock tile; the capability answer advertises it; docs/tiles.md#original-tiles)")
+    ap.add_argument("--reply-keyboard-hook", action="store_true", help="also add the \"Write reply\" row on the stock Reply page that opens the keyboard app chosen in /user/kbd.cfg (watch/reply_host.c, docs/reply-keyboard.md): 2 patched page builders")
     ap.add_argument("--music-native", action="store_true", help="also let the stock Music controller drive the band's resident Music player (watch/music_native.c, docs/music-app.md): 12 guarded stock patches")
     ap.add_argument("--gps-pin", action="store_true", help="also add the GPS pin of the watch face (watch/gps_pin/, docs/gps-pin-patch.md): one hook in the face window + code and pixels in the free flash")
     ap.add_argument("--whatsapp-notification", action="store_true", help="EXPERIMENTAL WhatsApp notification action; emulator only")
+    ap.add_argument("--call-name", action="store_true", help="EXPERIMENTAL: the name the phone sends with a /user/cn/ or /user/cp/ read replaces \"Unknown\" or the number on the ringing page (watch/call_name.c); 1 patched call; emulator only")
     a = ap.parse_args(); tk = a.toolkit.resolve()
     rev = subprocess.check_output(["git", "-C", str(tk), "rev-parse", "HEAD"], text=True).strip()
     if rev != PIN: sys.exit("Unsupported toolkit revision %s; expected %s" % (rev, PIN))
@@ -131,7 +137,7 @@ def main():
     Path(work, "project_hub.c").write_text(hub.replace(old_limit, "#define MAX_IMAGE 0x20000u"))
     # the same configuration as `build_firmware.py stock out.bin` (Hub, no built-in apps, installable apps, native transitions) with our source; the slots come from tile_config.h through #include
     gdir = gen.generate([], True, os.path.join(work, "gen"), True, True)
-    syms = build_loader.build(str(HERE / "tile_loader.c"), loader, quiet=True, defines=["WINDOW_ID=0x2b"] + (["TILE_ORIGINAL_SUPPORTED=1"] if a.original_tiles else []) + (["MUSIC_NATIVE=1"] if a.music_native else []) + (["WA_NATIVE=1"] if a.whatsapp_notification else []), include_dirs=[gdir, work, str(HERE)])
+    syms = build_loader.build(str(HERE / "tile_loader.c"), loader, quiet=True, defines=["WINDOW_ID=0x2b"] + (["TILE_ORIGINAL_SUPPORTED=1"] if a.original_tiles else []) + (["REPLY_HOOK=1"] if a.reply_keyboard_hook else []) + (["MUSIC_NATIVE=1"] if a.music_native else []) + (["WA_NATIVE=1"] if a.whatsapp_notification else []) + (["CALL_NAME=1"] if a.call_name else []), include_dirs=[gdir, work, str(HERE)])
     glues = {}
     for _n, _t, _i, sym, _s, _f in TILES:
         assert sym in syms, "%s was dropped from the loader" % sym
@@ -142,6 +148,12 @@ def main():
         glues[sym] = syms[sym] & ~1
     assert "tile_cap_open" in syms, "tile_cap_open was dropped from the loader"
     glues["tile_cap_open"] = syms["tile_cap_open"] & ~1
+    reply_syms = ("reply_page", "reply_refresh")                  # the "Write reply" row (reply_host.c): toolkit build_package.py reply_hook patches the two page builders
+    if a.reply_keyboard_hook:
+        for sym in reply_syms:
+            assert sym in syms, "%s was dropped from the loader" % sym
+            glues[sym] = syms[sym] & ~1
+    else: assert not any(sym in syms for sym in reply_syms), "Reply hook compiled without --reply-keyboard-hook"
     music_syms = ("music_tx_hook", "music_rx_filter", "music_linked")
     if a.music_native:
         for sym in music_syms:
@@ -152,9 +164,14 @@ def main():
         assert "wa_native_hook" in syms
         glues["wa_native_hook"] = syms["wa_native_hook"] & ~1
         assert 0x2c3a052c <= glues["wa_native_hook"] < 0x2c3af900 and glues["wa_native_hook"] % 4 == 0, "WhatsApp hook outside viewer capability bounds"
+    if a.call_name:
+        assert "call_label" in syms, "call_label was dropped from the loader"
+        glues["call_label"] = syms["call_label"] & ~1
+    else: assert "call_label" not in syms, "Caller name compiled without --call-name"
     icon = mkicon.encode(*mkicon.draw("hub"))
     bp.build(str(a.stock), tmp, open(loader, "rb").read(), label="Application Hub", icon=icon, slot=0x2b, languages="en", validate=False, quiet=True,
-             bluetooth_patches=not a.no_bluetooth_patches, takeover={"create": syms["world_create"] | 1, "event": syms["world_event"] | 1})
+             bluetooth_patches=not a.no_bluetooth_patches, takeover={"create": syms["world_create"] | 1, "event": syms["world_event"] | 1},
+             reply_hook={"main": syms["reply_page"] | 1, "refresh": syms["reply_refresh"] | 1} if a.reply_keyboard_hook else None)
     size = os.path.getsize(loader); used = size + 16 + len(icon) + 15; free = bp.FREE_END - bp.FREE_START
     # --- the descriptor patches
     stock = fwd.Package.load(str(a.stock)); orig = stock.raw(fwd.MAIN)
@@ -175,6 +192,11 @@ def main():
     patches.append((cap_site, cap_old, bp.encode_bl(cap_site, glues["tile_cap_open"]), "061 export open -> tile capability dispatcher"))
     if a.whatsapp_notification:
         patches.append((0x2c1d17f2, bytes.fromhex("334b0026"), bp.encode_bl(0x2c1d17f2, glues["wa_native_hook"]), "notification menu -> WhatsApp action"))
+    if a.call_name:
+        # ringing page builder 0x2c152bd8: `add r3, sp, #0x118` (r3 = the call record) then `bl 0x2c152b54` (the name label)
+        assert orig[CALL_SITE - 2 - BASE:CALL_SITE - BASE] == bytes.fromhex("46ab"), "caller-name guard at %#x: another version?" % (CALL_SITE - 2)
+        assert bp.encode_bl(CALL_SITE, CALL_STOCK) == bytes.fromhex("fff71fff"), "unexpected caller-name call target"
+        patches.append((CALL_SITE, bytes.fromhex("fff71fff"), bp.encode_bl(CALL_SITE, glues["call_label"]), "ringing page: bl 0x2c152b54 -> bl call_label"))
     if a.music_native:
         assert bp.encode_bl(MUSIC_LINKED_SITES[0][0], MUSIC_LINKED) == bytes.fromhex("0df703ff"), "encode_bl does not reproduce the stock call at 0x2c1d90ea"
         patches += music_native_patches(glues, open(loader, "rb").read(), bp.encode_b, bp.encode_bl)
@@ -205,10 +227,17 @@ def main():
     # Reserve the zero initializer; this assertion itself adds no firmware bytes.
     probe_slot = int(re.search(r"^#define BP_SLOT_FLASH (0x[0-9a-fA-F]+)u$", (HERE / "btprobe.h").read_text(), re.M).group(1), 16)
     assert raw[probe_slot - BASE:probe_slot - BASE + 4] == bytes(4), "BT probe slot initializer overlaps firmware data"
+    # The Battery sampler's slot word (watch/battresident.h): its reset copy must be zero.
+    batt_slot = int(re.search(r"^#define BR_SLOT_FLASH (0x[0-9a-fA-F]+)u", (HERE / "battresident.h").read_text(), re.M).group(1), 16)
+    assert raw[batt_slot - BASE:batt_slot - BASE + 4] == bytes(4), "Battery slot initializer overlaps firmware data"
     # Reset-zeroed native WhatsApp handoff mailbox (watch/wa_handoff.h).
     assert raw[0x2c3af910 - BASE:0x2c3af920 - BASE] == bytes(16), "WhatsApp handoff initializer overlaps firmware data"
     if a.whatsapp_notification:
         assert raw[0x2c3af8fc - BASE:0x2c3af900 - BASE] == bytes(4), "WhatsApp arm initializer overlaps firmware data"
+    if a.call_name:
+        text = (HERE / "callname.h").read_text()
+        box = int(re.search(r"^#define CN_FLASH (0x[0-9a-fA-F]+)u", text, re.M).group(1), 16)
+        assert raw[box - BASE:box - BASE + CALL_BOX_SIZE] == bytes(CALL_BOX_SIZE), "caller-name mailbox initializer overlaps firmware data"
     pkg.set_raw(fwd.MAIN, fwd.fix_main_crc(bytes(raw))); pkg.save(str(a.out))
     r = subprocess.run([sys.executable, "-I", str(tk / "src/firmware/validate_fwd.py"), str(a.out)], capture_output=True, text=True)
     print(r.stdout.rstrip())

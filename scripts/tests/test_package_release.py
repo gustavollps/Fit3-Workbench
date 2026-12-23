@@ -38,9 +38,9 @@ class ReleasePackagingTests(unittest.TestCase):
         self.custom.write_bytes(b"custom fixture")
         with zipfile.ZipFile(self.apk, "a") as archive:
             archive.writestr("assets/firmware/stock-aza3.bin", self.stock.read_bytes())
-            archive.writestr("assets/firmware/out-music-native-3.bin", self.custom.read_bytes())
+            archive.writestr("assets/firmware/fit3-firmware-v1.3.bin", self.custom.read_bytes())
         pins = {"stock-aza3.bin": hashlib.sha256(self.stock.read_bytes()).hexdigest(),
-                "out-music-native-3.bin": hashlib.sha256(self.custom.read_bytes()).hexdigest()}
+                "fit3-firmware-v1.3.bin": hashlib.sha256(self.custom.read_bytes()).hexdigest()}
         patcher = mock.patch.object(release, "FIRMWARE", pins)
         patcher.start(); self.addCleanup(patcher.stop)
         catalog = self.root / "android/app/src/main/java/dev/fit3/home/FirmwarePackage.kt"
@@ -73,7 +73,7 @@ class ReleasePackagingTests(unittest.TestCase):
         self.verifier.assert_called_once_with(self.apk, self.bundle, self.root / "build/f3x-stage")
         with zipfile.ZipFile(self.output / (release.STEM + ".zip")) as archive:
             expected = {release.STEM + ".apk", "START-HERE.md", "RELEASE-NOTES.md", "LICENSE", "NOTICE", "THIRD-PARTY-LICENSES.txt", "manifest.json", "SHA256SUMS",
-                        "firmware/stock-aza3.bin", "firmware/out-music-native-3.bin", "band-apps/index.json", "band-apps/apk-index.json"}
+                        "firmware/stock-aza3.bin", "firmware/fit3-firmware-v1.3.bin", "band-apps/index.json", "band-apps/apk-index.json"}
             expected.update(f"band-apps/app{i}.f3x" for i in range(13))
             self.assertEqual(expected, set(archive.namelist()))
             self.assertIsNone(archive.testzip())
@@ -141,7 +141,7 @@ class ReleasePackagingTests(unittest.TestCase):
     def test_tampered_embedded_firmware_rejected(self):
         with zipfile.ZipFile(self.apk, "w") as archive:
             archive.writestr("assets/firmware/stock-aza3.bin", self.stock.read_bytes())
-            archive.writestr("assets/firmware/out-music-native-3.bin", b"tampered")
+            archive.writestr("assets/firmware/fit3-firmware-v1.3.bin", b"tampered")
         with self.assertRaisesRegex(ValueError, "embedded firmware differs"):
             self.package()
         self.assertFalse(self.output.exists())

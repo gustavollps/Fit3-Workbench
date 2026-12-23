@@ -12,7 +12,18 @@ import android.widget.*
  * session labelled "Band apps" and ends by re-reading the 16 slots. With no free slot the user picks which installed app to replace.
  */
 class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.Listener {
-    companion object { const val PICK_CUSTOM = 46 }
+    companion object {
+        const val PICK_CUSTOM = 46
+        /** Band app file -> the bundled libraries its detail page offers (BandLibs.CATALOG ids; assets/libs/index.json from scripts/bundle_f3x.py). */
+        private const val KBD_WARNING = "About a minute per language. Keep the Keyboard closed on the band until it finishes: it checks the file when it opens and shows \"Dictionary damaged\" if it is half written."
+        private val LIB_SECTIONS = mapOf(
+            "music_app.f3x" to listOf(LibSection("opuscodec", "Opus codec", "Opus decoder", null, 150_000, "Restart the band if Music is running.")),
+        )
+        /** The band app whose detail page lists the Keyboard dictionaries ([BandLibs.DICTIONARIES]), one tick box per language. */
+        private const val DICT_APP = "kbd_app.f3x"
+        /** About 1 MiB each: write plus full read-back takes about a minute (inference from the measured lib transfer rates, docs/kbd-dictionary.md#band-path). */
+        private const val DICT_TIMEOUT_MS = 300_000L
+    }
     private var catalog = BandAppUpdates.load(act)
     private val index get() = catalog.index
     private var table: List<BandInstall.Slot?>? = null
@@ -39,9 +50,12 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         tableAt = cache?.takeIf { it.table == table }?.at
         progressBar.visibility = if (BandUiJobs.running && BandUiJobs.owner == "Band apps" && BandUiJobs.progress >= 0) View.VISIBLE else View.GONE
         if (progressBar.visibility == View.VISIBLE) progressBar.set(BandUiJobs.progress / 100.0, ui.color(R.color.band_ok))
-        render()
+        // A progress tick changes only the status line and the bar. Rebuilding the views then would cancel a tap in progress and close an open confirmation.
+        val shape = listOf(working, BandUiJobs.owner, BandUiJobs.revision, BandUiJobs.queueStep, BandUiJobs.queueTotal, table)
+        if (!working || shape != renderedShape) { renderedShape = shape; render() }
         if (BandUiJobs.owner == "Band apps") showResult()
         showRestartWhenVisible()
+        showMigrationWhenVisible()
         if (!BandUiJobs.running && BandUiJobs.replacement != null) status.post {
             if (status.isAttachedToWindow && !act.isDestroyed && !act.isFinishing) BandUiJobs.replacement?.let { (entry, slots) ->
                 BandUiJobs.replacement = null; chooseReplacement(entry, slots)
@@ -65,22 +79,34 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         }
     }
 
+    /** The one-time data-migration pop-up ([BandMigration]) once the screen is visible; it stays queued until then. */
+    private fun showMigrationWhenVisible() {
+        if (BandMigration.pendingPrompt(act) == null) return
+        status.post { if (status.isShown && !act.isDestroyed && !act.isFinishing) BandMigration.showPromptIfPending(act) }
+    }
+
+    /** The detail page whose migration banner was dismissed in the current viewing; opening a detail page again shows it again. */
+    private var migrateDismissed: String? = null
+    private var shownDetail: String? = null
+
+    private var renderedShape: List<Any?>? = null
     private var seenRevision = BandUiJobs.revision
     private var actionKey: String? = null
     private var mainButton: Button? = null
-    private var opusCodecButton: Button? = null
+    private val libButtons = HashMap<String, Button>()
     private var uninstallButton: Button? = null
     private var uninstallSlot = -1
     private val rowButtons = HashMap<Int, Button>()
 
     /** The button that started the last install / update / reinstall / remove, if it is on screen now. */
     private fun actionButton(): Button? = when (val k = actionKey) {
-        "main" -> mainButton
-        "opuscodec" -> opusCodecButton
+        "opuscodec" -> libButtons[k]
+        "dicts" -> dictButton
         "order" -> if (::saveOrder.isInitialized) saveOrder else null
         "mkdir" -> null
         null -> null
-        else -> { val n = k.removePrefix("rm").toInt(); rowButtons[n] ?: uninstallButton.takeIf { uninstallSlot == n } }
+        else -> if (k.startsWith("rm")) { val n = k.removePrefix("rm").toInt(); rowButtons[n] ?: uninstallButton.takeIf { uninstallSlot == n } }
+                else mainButton.takeIf { selected?.let(::installKey) == k }   // another app's page may be open by now
     }
 
     /** The job's line; a finished install / remove glows the button that started it green or red once (status colour only if it is gone). */
@@ -95,6 +121,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     var onDetail: (String?) -> Unit = {}
 
     fun build(): View {
+        renderedShape = null
         seenRevision = BandUiJobs.revision
         BandUiJobs.observe(this)
         if (BandUiJobs.appTable == null) BandAppsCache.load(act)?.let { BandUiJobs.appTable = it.table; tableAt = it.at }
@@ -120,15 +147,16 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         if (!::read.isInitialized) return
         // Progress ticks of a running band job call render() often; re-parsing and re-hashing the update files each time blocked the UI thread.
         // The catalog only changes through the UI (which sets it) or between jobs, so reload only while idle.
-        if (!BandUiJobs.running) catalog = BandAppUpdates.load(act)
+        if (!BandUiJobs.running) { catalog = BandAppUpdates.load(act); BandMigration.arm(act, index, table) }
         val entries = BandApps.visibleEntries(index, table)
         selected = selected?.let { old -> entries.firstOrNull { if (old.discoveredSlot != null) it.discoveredSlot == old.discoveredSlot && it.name == old.name else it.discoveredSlot == null && it.file == old.file } }
         if (index.problem != null) return
         val dataExpanded = selected?.name == dataSectionApp && dataSection?.expanded == true
         dataSection = null; dataSectionApp = null
-        buttons.clear(); rowButtons.clear(); mainButton = null; opusCodecButton = null; uninstallButton = null; uninstallSlot = -1; content.removeAllViews(); (read.parent as? android.view.ViewGroup)?.removeView(read)
+        buttons.clear(); rowButtons.clear(); mainButton = null; libButtons.clear(); uninstallButton = null; uninstallSlot = -1; content.removeAllViews(); (read.parent as? android.view.ViewGroup)?.removeView(read)
         val e = selected
         onDetail(e?.displayName)
+        if (e?.name != shownDetail) { shownDetail = e?.name; migrateDismissed = null }
         if (e == null) {
             val shown = BandApps.ordered(entries, order)
             content.addView(section(shown.filter { it.kind == BandApps.Kind.APP }, true))
@@ -145,7 +173,9 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
                 content.addView(ui.collapsible(act.getString(R.string.bandapps_installed), box).view)
             }
         } else {
-            val st = BandApps.status(e, table)
+            if (e.discoveredSlot == null && BandMigration.notice(act, e.name) && migrateDismissed != e.name)
+                Banner.insert(ui, content, BandMigration.banner(act, ui, e.name) { migrateDismissed = e.name }.apply { visibility = View.VISIBLE })
+            val st = appStatus(e)
             val icon = ImageView(act).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = e.name }
             val head = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
             if (showIcon(icon, e)) head.addView(icon, LinearLayout.LayoutParams(ui.dp(64), ui.dp(64)))
@@ -156,6 +186,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
             else content.addView(ui.card(ui.muted("No screen preview included for this app.")).apply { (layoutParams as LinearLayout.LayoutParams).bottomMargin = ui.dp(14) })
             content.addView(ui.body(if (e.discoveredSlot != null) "This installed copy is managed by its band slot; no installable copy is available here." else act.getString(R.string.bandapps_detail_body)))
             content.addView(facts(e, st))
+            if (legacyLink(e, st)) content.addView(ui.text(act.getString(R.string.bandapps_link_outdated_detail), 13f, ui.color(R.color.legacy_link)).apply { setPadding(0, ui.dp(8), 0, ui.dp(4)) })
             if (BandStorage.appDataPaths(e.name).isNotEmpty()) {
                 content.addView(ui.secondary(act.getString(R.string.bandapps_measure_storage)) { measureStorage(e) }.also { buttons += it })
                 val section = ui.sectionCollapsible(act.getString(R.string.bandapps_data_section), appData(e.name))
@@ -177,10 +208,19 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
             val buttonsRow = listOfNotNull(main, uninstall)
             if (buttonsRow.isNotEmpty()) content.addView(ui.row(*buttonsRow.toTypedArray()))
             confirm?.let { content.addView(it) }
-            if (e.discoveredSlot == null && e.file == "music_app.f3x") addOpusCodecSection()
+            if (e.discoveredSlot == null) LIB_SECTIONS[e.file]?.forEach { addLibSection(it) }
+            if (e.discoveredSlot == null && e.file == DICT_APP) addDictSection()
         }
         if (e == null) { read.setBackgroundResource(R.drawable.bg_button_secondary); read.setTextColor(ui.color(R.color.text)) }
-        (buttons + read).forEach { ui.enable(it, !working || it === mainButton || it === uninstallButton) }
+        (buttons + read).forEach { ui.enable(it, !working) }
+        // While one of this card's actions runs, installs and removals stay available and queue behind it.
+        if (working && ownJob) {
+            fun queueable(b: Button, key: String) { val p = pendingLabel(key); if (p != null) b.text = p; ui.enable(b, p == null) }
+            if (e != null) mainButton?.let { queueable(it, installKey(e)) }
+            uninstallButton?.let { queueable(it, "rm$uninstallSlot") }
+            rowButtons.forEach { (slot, b) -> queueable(b, "rm$slot") }
+        }
+        dictBoxes.forEach { it.isEnabled = !working }
         if (e == null) ui.enable(saveOrder, !working && orderDirty)
     }
 
@@ -202,7 +242,9 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         BandApps.State.DIFFERENT -> act.getString(R.string.bandapps_state_different)
     }
 
-    private fun isInstalled(e: BandApps.Entry) = BandApps.status(e, table).state.let { it == BandApps.State.CURRENT || it == BandApps.State.DIFFERENT }
+    /** [BandApps.status] with the index history, so a build installed before its version was stamped is current. */
+    private fun appStatus(e: BandApps.Entry) = BandApps.status(e, table, index.history[e.name].orEmpty())
+    private fun isInstalled(e: BandApps.Entry) = appStatus(e).state.let { it == BandApps.State.CURRENT || it == BandApps.State.DIFFERENT }
 
     /** [shown] is in the user's order. Before the band is read: one group. After: the installed apps (draggable, the band's order) and, 3x further down, the others in catalog order. */
     private fun section(shown: List<BandApps.Entry>, addCustom: Boolean = false): View {
@@ -226,13 +268,17 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
             repeat(3 - group.size) { line.addView(View(act), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = ui.dp(10) }) }
             grid.addView(line)
         }
-        if (reorder) ReorderGroup(views, { !working }, { true }, { i -> selected = entries[i]; render() }, { perm ->
+        if (reorder) ReorderGroup(views, { true }, { !working }, { i -> selected = entries[i]; render() }, { perm ->
             val names = entries.map { it.name }
             order = BandApps.reorderGroup(BandApps.ordered(BandApps.visibleEntries(index, table), order).map { it.name }, names, perm.map { names[it] }); orderDirty = true
             prefs.edit().putString("order", org.json.JSONArray(order).toString()).putBoolean("orderDirty", true).apply()
             render()
         }, ui::dp).install()
-        else views.forEachIndexed { i, v -> v.setOnClickListener { if (!working) { selected = entries[i]; render() } } }
+        else views.forEachIndexed { i, v ->
+            v.setOnClickListener { selected = entries[i]; render() }
+            val e = entries[i]
+            if (e.customLabel != null && e.discoveredSlot == null) v.setOnLongClickListener { if (!working) confirmRemoveCustom(e); true }
+        }
         return grid
     }
 
@@ -241,11 +287,29 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         val icon = ImageView(act).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = e.name }
         if (showIcon(icon, e)) item.addView(icon, LinearLayout.LayoutParams(ui.dp(49), ui.dp(49)).apply { bottomMargin = ui.dp(8) }) else if (e.discoveredSlot == null) item.addView(ui.text(e.name.take(1), 30f, bold = true))
         item.addView(ui.text(e.displayName, 12f).apply { gravity = android.view.Gravity.CENTER; maxLines = 2 })
-        val st = BandApps.status(e, table)
-        item.addView(ui.text(if (e.discoveredSlot != null) "Installed · slot ${e.discoveredSlot}" else statusLabel(st), 11f, ui.color(R.color.text_secondary)).apply { gravity = android.view.Gravity.CENTER; maxLines = 2; setPadding(0, ui.dp(4), 0, 0) })
+        val st = appStatus(e)
+        item.addView(ui.text((if (e.discoveredSlot != null) "Installed · slot ${e.discoveredSlot}" else statusLabel(st)).let { idle -> pendingLabel(installKey(e)) ?: st.slot?.let { pendingLabel("rm$it") } ?: idle }, 11f, ui.color(R.color.text_secondary)).apply { gravity = android.view.Gravity.CENTER; maxLines = 2; setPadding(0, ui.dp(4), 0, 0) })
         versionLine(e, st)?.let { v -> item.addView(ui.text(v, 10f, ui.color(R.color.text_secondary)).apply { gravity = android.view.Gravity.CENTER; maxLines = 1; setPadding(0, ui.dp(2), 0, 0) }) }
-        item.isEnabled = !working; item.alpha = if (working) .5f else 1f
+        if (legacyLink(e, st)) {
+            item.background = legacyGlow()
+            item.addView(ui.text(act.getString(R.string.bandapps_link_outdated), 10f, ui.color(R.color.legacy_link), bold = true).apply { gravity = android.view.Gravity.CENTER; maxLines = 2; setPadding(0, ui.dp(3), 0, 0) })
+        }
+        if (e.discoveredSlot == null && BandMigration.notice(act, e.name))
+            item.addView(BandMigration.dot(act, ui).apply { (layoutParams as LinearLayout.LayoutParams).topMargin = ui.dp(5) })
         return item
+    }
+
+    /** The installed copy is a known build made for the old notification link ([BandApps.needsLinkUpdate]). */
+    private fun legacyLink(e: BandApps.Entry, st: BandApps.Status): Boolean =
+        e.discoveredSlot == null && st.state == BandApps.State.DIFFERENT && BandApps.needsLinkUpdate(e.name, index.versionOf(e.name, table?.getOrNull(st.slot ?: -1)))
+
+    /** The app tile with an orange glow: a soft wide halo and a solid orange edge around the usual surface. */
+    private fun legacyGlow(): android.graphics.drawable.Drawable {
+        val orange = ui.color(R.color.legacy_link); val r = ui.dp(19).toFloat()
+        val halo = android.graphics.drawable.GradientDrawable().apply { cornerRadius = r + ui.dp(3); setColor(android.graphics.Color.TRANSPARENT); setStroke(ui.dp(4), (orange and 0xFFFFFF) or 0x59000000) }
+        val tile = android.graphics.drawable.GradientDrawable().apply { cornerRadius = r; setColor(ui.color(R.color.surface)); setStroke(ui.dp(2), orange) }
+        val layers = android.graphics.drawable.LayerDrawable(arrayOf(halo, tile)).apply { setLayerInset(1, ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3)) }
+        return android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(ui.color(R.color.ripple)), layers, null)
     }
 
     private fun addCustomCard(): View = ui.column().apply {
@@ -263,6 +327,17 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         }
     }
 
+    /** Long press on a custom app that is not on the band: drop its saved copy from the companion (the band is untouched). */
+    private fun confirmRemoveCustom(e: BandApps.Entry) {
+        AppDialog.Builder(act).setTitle("Remove ${e.displayName}?")
+            .setMessage("Deletes the saved copy from the companion. Add the .f3x again to reinstall it.")
+            .setPositiveButton("Remove") { _, _ ->
+                runCatching { BandAppUpdates.serialized { CustomBandApps.remove(java.io.File(act.filesDir, CustomBandApps.DIR), e.name) } }
+                    .onSuccess { if (selected?.name == e.name) selected = null; catalog = BandAppUpdates.load(act); render() }
+                    .onFailure { setStatus("Could not remove: ${it.message}", true) }
+            }.setNegativeButton(R.string.cancel, null).show()
+    }
+
     fun onCustomAppPicked(uri: android.net.Uri) {
         if (working) return
         val result = runCatching {
@@ -275,10 +350,13 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
             require(data.size in 1..BandAppUpdates.MAX_APP) { "App must be at most 64 KiB" }
             data to F3x.parse(data)
         }
+        val fileName = runCatching {
+            act.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment
         val (data, app) = result.getOrElse { setStatus("Could not import app: ${it.message}", true); return }
         val fields = ui.column().apply { setPadding(ui.dp(24), 0, ui.dp(24), 0) }
         val label = EditText(act).apply { hint = "Name"; setText(app.name); setSingleLine() }
-        val version = EditText(act).apply { hint = "Version"; setSingleLine() }
+        val version = EditText(act).apply { hint = "Version"; setSingleLine(); setText(CustomBandApps.suggestedVersion(app, fileName)) }
         fields.addView(label); fields.addView(version)
         fields.addView(ui.muted("Band app identity: ${app.name}"))
         val dialog = AppDialog.Builder(act).setTitle("Add custom app").setView(fields)
@@ -315,8 +393,8 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
 
     /** The packaged illustration of a known app, else the icon inside the bundled .f3x (every app has one, so test apps get theirs too). */
     private fun showIcon(icon: ImageView, e: BandApps.Entry): Boolean {
-        if (e.discoveredSlot != null || e.customLabel != null) return false
-        if (BandVisuals.appIcon(icon, e.name)) return true
+        if (e.discoveredSlot != null) return false
+        if (e.customLabel == null && BandVisuals.appIcon(icon, e.name)) return true
         val bmp = BandIcons.bitmap(act, e, catalog) ?: return false
         icon.setImageBitmap(bmp); return true
     }
@@ -325,7 +403,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     private fun versionLine(e: BandApps.Entry, st: BandApps.Status): String? {
         if (e.version.isEmpty()) return null
         if (st.state != BandApps.State.DIFFERENT) return "v${e.version}"
-        val on = index.versionOf(e.name, table?.getOrNull(st.slot ?: -1)?.sha256)
+        val on = index.versionOf(e.name, table?.getOrNull(st.slot ?: -1))
         return "${on?.let { "v$it" } ?: act.getString(R.string.bandapps_other_build)} → v${e.version}"
     }
 
@@ -336,7 +414,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         val onBand = when (st.state) {
             BandApps.State.NOT_READ -> act.getString(R.string.bandapps_state_unknown)
             BandApps.State.NOT_INSTALLED -> act.getString(R.string.bandapps_state_none)
-            else -> index.versionOf(e.name, installed?.sha256)?.let { "v$it" } ?: if (e.discoveredSlot != null) act.getString(R.string.bandapps_state_unknown) else act.getString(R.string.bandapps_other_build)
+            else -> index.versionOf(e.name, installed)?.let { "v$it" } ?: if (e.discoveredSlot != null) act.getString(R.string.bandapps_state_unknown) else act.getString(R.string.bandapps_other_build)
         }
         val saved = listOfNotNull(BandStorageStore.load(act), BandStorageStore.loadApp(act, e.name)).maxByOrNull { it.second }
         val data = saved?.first?.appDataBytes(e.name)
@@ -393,7 +471,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     private fun installedRow(slot: Int, s: BandInstall.Slot): View {
         val b = ui.secondary(act.getString(R.string.bandapps_remove)) { confirmRemove(slot, s.name!!) }.apply { (layoutParams as LinearLayout.LayoutParams).topMargin = 0 }
         buttons += b; rowButtons[slot] = b
-        val v = index.versionOf(s.name!!, s.sha256)?.let { " · v$it" } ?: ""
+        val v = index.versionOf(s.name!!, s)?.let { " · v$it" } ?: ""
         return ui.titleRow(ui.text(act.getString(R.string.bandapps_slot_line, slot, s.name, formatSize(s.size)) + v, 14f), null, b).apply { setPadding(0, ui.dp(10), 0, 0) }
     }
 
@@ -467,6 +545,16 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
     private var ownJob = false          // the running band job is one of this card's actions: only then does a queue behind it drain
     private var ownKey: String? = null
 
+    private fun installKey(e: BandApps.Entry) = "in${e.file}"
+
+    /** What the card and its button say while the action [key] runs or waits in the queue; null when it does neither. */
+    private fun pendingLabel(key: String): String? = when {
+        !working || !ownJob -> null
+        key == ownKey -> act.getString(if (key.startsWith("rm")) R.string.bandapps_pending_removing else R.string.bandapps_pending_installing)
+        queue.any { it.first == key } -> act.getString(R.string.bandapps_pending_queued)
+        else -> null
+    }
+
     private fun enqueue(key: String, label: String, run: () -> Unit) {
         if (working && !ownJob) { setStatus(BandLink.busyText(act.getString(R.string.map_send_busy)), true); return }
         if (!working && queue.isEmpty()) { batchDone = 0; ownJob = true; ownKey = key; BandUiJobs.setQueue(1, 1); run(); return }
@@ -502,11 +590,11 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         } else installNow(e, slot, force)
     }
 
-    private fun installNow(e: BandApps.Entry, slot: Int?, force: Boolean) = enqueue("in${e.file}", "install ${e.name}") { installNowRun(e, slot, force) }
+    private fun installNow(e: BandApps.Entry, slot: Int?, force: Boolean) = enqueue(installKey(e), "install ${e.name}") { installNowRun(e, slot, force) }
 
     private fun installNowRun(e: BandApps.Entry, slot: Int?, force: Boolean) {
         val hint = knownTable()
-        start(act.getString(R.string.bandapps_installing, e.name, formatSize(e.size)), null, e, "main") { files ->
+        start(act.getString(R.string.bandapps_installing, e.name, formatSize(e.size)), null, e, installKey(e)) { files ->
             // The lock covers only choosing and verifying the bytes. The band session below takes seconds to minutes, and its progress callbacks reach
             // BandAppsCard.render() on the main thread, which calls BandAppUpdates.load() and needs the same lock: holding it here froze the UI (ANR).
             val data = BandAppUpdates.serialized { BandAppUpdates.load(act).bytes(e, act.assets) }
@@ -526,49 +614,136 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         }
     }
 
-    /** One band session on the worker; [done] is the success text (null: built from the install result). */
-    private fun addOpusCodecSection() {
-        val entry = BandLibs.loadBundled(act.assets)["opuscodec"]
+    /** A library the companion bundles for one band app: shown on that app's detail page with its own Install / Update / Reinstall button and a warning. */
+    private class LibSection(val id: String, val title: String, val note: String, val warning: String?, val timeoutMs: Long, val done: String)
+
+    private fun addLibSection(sec: LibSection) {
+        val entry = BandLibs.loadBundled(act.assets)[sec.id]
         val box = ui.column()
-        box.addView(ui.heading("Opus codec"))
+        box.addView(ui.heading(sec.title))
         if (entry == null) {
-            box.addView(ui.muted("Opus codec is not bundled in this APK."))
+            box.addView(ui.muted("${sec.title} is not bundled in this APK."))
             content.addView(ui.card(box))
             return
         }
-        val record = BandLibs.store(act.applicationContext).all()["opuscodec"]
-        val state = BandLibs.bundleState(record, entry)
-        val (note, label, primary) = when (state) {
-            BandLibs.BundleState.MISSING -> Triple("Opus decoder: not installed from this phone (${entry.size / 1024} KiB).", "Install Opus codec", true)
-            BandLibs.BundleState.UPDATE -> Triple("Opus decoder: update available in this APK (${entry.size / 1024} KiB).", "Update Opus codec", true)
-            BandLibs.BundleState.INSTALLED -> Triple("Opus decoder: installed (${record!!.size / 1024} KiB).", "Reinstall Opus codec", false)
+        val record = BandLibs.store(act.applicationContext).all()[sec.id]
+        val (note, verb, primary) = when (BandLibs.bundleState(record, entry)) {
+            BandLibs.BundleState.MISSING -> Triple("${sec.note}: not installed from this phone (${entry.size / 1024} KiB).", "Install", true)
+            BandLibs.BundleState.UPDATE -> Triple("${sec.note}: update available in this APK (${entry.size / 1024} KiB).", "Update", true)
+            BandLibs.BundleState.INSTALLED -> Triple("${sec.note}: installed (${record!!.size / 1024} KiB).", "Reinstall", false)
         }
         box.addView(ui.muted(note))
-        val btn = if (primary) ui.primary(label) { installOpusCodec(entry) } else ui.secondary(label) { installOpusCodec(entry) }
+        sec.warning?.let { box.addView(ui.muted(it)) }
+        val label = "$verb ${sec.title}"
+        val btn = if (primary) ui.primary(label) { installLib(sec, entry) } else ui.secondary(label) { installLib(sec, entry) }
         buttons += btn
-        opusCodecButton = btn
+        libButtons[sec.id] = btn
         box.addView(btn, LinearLayout.LayoutParams(-1, ui.dp(44)).apply { topMargin = ui.dp(8) })
         content.addView(ui.card(box))
     }
 
-    private fun installOpusCodec(entry: BandLibs.Bundled) {
+    private var dictButton: Button? = null
+    private val dictBoxes = ArrayList<CheckBox>()
+    /** The languages ticked on this screen (lib id -> ticked); a language not in it starts as [BandLibs.pickedByDefault]. */
+    private val dictPicked = HashMap<String, Boolean>()
+
+    /** "Keyboard dictionaries": one tick box per bundled language with its state and size; one button installs the ticked ones in one band session. */
+    private fun addDictSection() {
+        dictBoxes.clear(); dictButton = null
+        val bundled = BandLibs.loadBundled(act.assets)
+        val records = BandLibs.store(act.applicationContext).all()
+        val box = ui.column()
+        box.addView(ui.heading("Keyboard dictionaries"))
+        box.addView(ui.muted("Word predictions come from these. Install one language or several; the Keyboard's language chip switches between the ones on the band."))
+        val langs = BandLibs.DICTIONARIES.mapNotNull { lib -> bundled[lib.id]?.let { lib to it } }
+        if (langs.isEmpty()) {
+            box.addView(ui.muted("No dictionary is bundled in this APK."))
+            content.addView(ui.card(box)); return
+        }
+        val button = ui.primary("") { installDicts(langs.filter { (lib, _) -> dictPicked[lib.id] == true }) }
+        fun label() {
+            val n = langs.count { (lib, _) -> dictPicked[lib.id] == true }
+            button.text = if (n == 0) "Tick a language to install" else "Install $n selected"
+            ui.enable(button, !working && n > 0)
+        }
+        for ((lib, entry) in langs) {
+            val state = BandLibs.bundleState(records[lib.id], entry)
+            val note = when (state) {
+                BandLibs.BundleState.MISSING -> "not installed from this phone"
+                BandLibs.BundleState.UPDATE -> "update available"
+                BandLibs.BundleState.INSTALLED -> "installed"
+            }
+            val ticked = dictPicked.getOrPut(lib.id) { BandLibs.pickedByDefault(state) }
+            val cb = CheckBox(act).apply {
+                text = "${lib.lang} · ${entry.size / 1024} KiB · $note"
+                setTextColor(ui.color(R.color.text)); textSize = 15f; isChecked = ticked
+                setOnCheckedChangeListener { _, on -> dictPicked[lib.id] = on; label() }
+            }
+            dictBoxes += cb
+            box.addView(cb, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(4) })
+        }
+        box.addView(ui.muted(KBD_WARNING))
+        dictButton = button
+        box.addView(button, LinearLayout.LayoutParams(-1, ui.dp(44)).apply { topMargin = ui.dp(8) })
+        label()
+        content.addView(ui.card(box))
+    }
+
+    private fun installDicts(picked: List<Pair<BandLibs.Lib, BandLibs.Bundled>>) {
+        if (working || picked.isEmpty()) return
+        if (android.os.Build.VERSION.SDK_INT >= 31 && act.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            act.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2); setStatus(act.getString(R.string.tiles_allow_nearby), false); return
+        }
+        if (busyElsewhere()) { setStatus(BandLink.busyText(act.getString(R.string.map_send_busy)), true); return }
+        val names = picked.joinToString { it.first.lang!! }
+        if (!BandUiJobs.begin("Band apps", "Installing $names…")) return
+        actionKey = "dicts"
+        val ctx = act.applicationContext
+        try {
+            Execution.worker.execute {
+                val result = runCatching {
+                    val items = picked.map { (lib, entry) -> lib.id to BandLibs.readBundledBytes(act.assets, entry) }
+                    BandLink.use(ctx, timeoutMs = DICT_TIMEOUT_MS * items.size, who = "Band apps") { files ->
+                        // A band whose Keyboard never ran has no folder yet: the first write fails with nothing sent, so running the whole list again repeats nothing.
+                        BandStorageManager.withAppFolder({ p, n -> files.read(p, n) }, { p, d -> files.write(p, d) }, { Thread.sleep(it) }, "Keyboard") {
+                            BandLibs.pushEach(files, items, progress = { i, p ->
+                                val pct = (i * 100 + p) / items.size
+                                act.runOnUiThread { BandUiJobs.reportProgress(pct, "Installing ${picked[i].first.lang} (${i + 1}/${items.size}) $p%") }
+                            }, onVerified = { r -> BandLibs.store(ctx).put(r); act.runOnUiThread { dictPicked[r.id] = false } })
+                        }
+                    }
+                }
+                act.runOnUiThread {
+                    result.onSuccess { BandUiJobs.finish("Installed $names. Reopen the Keyboard to use it.", false, true) }
+                        .onFailure { e -> BandUiJobs.finish(errorText(e), true, true) }
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) { BandUiJobs.finish(act.getString(R.string.busy), true) }
+    }
+
+    private fun installLib(sec: LibSection, entry: BandLibs.Bundled) {
         if (working) return
         if (android.os.Build.VERSION.SDK_INT >= 31 && act.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             act.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2); setStatus(act.getString(R.string.tiles_allow_nearby), false); return
         }
         if (busyElsewhere()) { setStatus(BandLink.busyText(act.getString(R.string.map_send_busy)), true); return }
-        if (!BandUiJobs.begin("Band apps", "Installing Opus codec…")) return
-        actionKey = "opuscodec"
+        // Music before the codec moved into its folder looks for it in /user: a copy sent now would not be found.
+        if (sec.id == "opuscodec" && BandMigration.installedVersion(BandMigration.MUSIC, index, table)?.let { !BandMigration.versionAtLeast(it, BandMigration.MUSIC.since) } == true) {
+            setStatus(act.getString(R.string.codec_update_music_first), true); return
+        }
+        val busy = "Installing ${sec.title}…"
+        if (!BandUiJobs.begin("Band apps", busy)) return
+        actionKey = sec.id
         try {
             Execution.worker.execute {
                 val result = runCatching {
                     val data = BandLibs.readBundledBytes(act.assets, entry)
-                    BandLink.use(act.applicationContext, timeoutMs = 150_000, who = "Band apps") { files ->
+                    BandLink.use(act.applicationContext, timeoutMs = sec.timeoutMs, who = "Band apps") { files ->
                         BandLibs.push(
                             files,
-                            "opuscodec",
+                            sec.id,
                             data,
-                            progress = { p -> act.runOnUiThread { BandUiJobs.reportProgress(p, "Installing Opus codec… $p%") } },
+                            progress = { p -> act.runOnUiThread { BandUiJobs.reportProgress(p, "$busy $p%") } },
                             onVerified = { BandLibs.store(act.applicationContext).put(it) }
                         )
                     }
@@ -576,7 +751,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
                 }
                 act.runOnUiThread {
                     result.onSuccess { size ->
-                        BandUiJobs.finish("Opus codec installed ($size bytes). Restart the band if Music is running.", false, true)
+                        BandUiJobs.finish("${sec.title} installed ($size bytes). ${sec.done}", false, true)
                     }.onFailure { e ->
                         BandUiJobs.finish(errorText(e), true, true)
                     }
@@ -585,14 +760,16 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         } catch (_: java.util.concurrent.RejectedExecutionException) { BandUiJobs.finish(act.getString(R.string.busy), true) }
     }
 
+    /** One band session on the worker; [done] is the success text (null: built from the install result). */
     private fun start(busyText: String, done: String?, entry: BandApps.Entry? = null, key: String? = null, refreshTable: Boolean = true, work: (BandFiles) -> BandApps.Outcome) {
         if (working) return
         if (android.os.Build.VERSION.SDK_INT >= 31 && act.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             act.requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2); setStatus(act.getString(R.string.tiles_allow_nearby), false); queueNext(false); return
         }
-        if (busyElsewhere()) { setStatus(BandLink.busyText(act.getString(R.string.map_send_busy)), true); queueNext(false); return }
+        // A queued action does not give up on a short job that took the link in between: BandLink.use waits for it.
+        if (batchDone == 0 && busyElsewhere()) { setStatus(BandLink.busyText(act.getString(R.string.map_send_busy)), true); queueNext(false); return }
+        actionKey = key                              // before begin(), which redraws with it
         if (!BandUiJobs.begin("Band apps", busyText)) return
-        actionKey = key
         try {
             Execution.worker.execute {
                 val outcome = runCatching { BandLink.use(act.applicationContext, timeoutMs = 150_000, who = "Band apps") { work(it) } }

@@ -24,7 +24,7 @@ class BandStorageTest {
         val app = f3xFile("Home")
         val b = MockBand(mutableMapOf(
             "/user/hub/a00.f3x" to app, "/user/hub/a01.f3x" to BandInstall.TOMBSTONE,
-            "/user/tiles.cfg" to tilesCfgFile(0, 6, 0xFF, 0xFF, 0xFF), "/user/todo.dat" to ByteArray(100) { 1 }, "/user/probe.txt" to "hello".toByteArray()))
+            "/user/tiles.cfg" to tilesCfgFile(0, 6, 0xFF, 0xFF, 0xFF), TodoFile.DAT_PATH to ByteArray(100) { 1 }, "/user/probe.txt" to "hello".toByteArray()))
         val r = BandStorage.check(client(b), noPause)
         assertEquals((app.size + BandInstall.TOMBSTONE.size).toLong(), r.subtotal(BandStorage.Group.SLOTS))
         assertEquals(13L + 100, r.subtotal(BandStorage.Group.DATA))
@@ -33,7 +33,7 @@ class BandStorageTest {
         val text = r.render()
         assertTrue(text, text.contains("/user/hub/a00.f3x  ${app.size} bytes  (max 65536)  (Home)"))
         assertTrue(text, text.contains("/user/hub/a01.f3x  8 bytes  (max 65536)  (not an app)"))
-        assertTrue(text, text.contains("/user/todo.dat  100 bytes  (max ${TodoFile.MAX_FILE})"))
+        assertTrue(text, text.contains("${TodoFile.DAT_PATH}  100 bytes  (max ${TodoFile.MAX_FILE})"))
         assertTrue(text, text.contains("Total read: ${r.total} bytes"))
         assertTrue(text, text.contains("Free space: not measured yet"))
         assertTrue(text, text.contains("R390_WEB_FOTA.bin"))
@@ -46,7 +46,7 @@ class BandStorageTest {
         files[MapSlots.PATH] = ByteArray(MapSlots.SIZE)
         files[MapSlots.ACTIVE_PATH] = ByteArray(12)
         files[MapSlots.GUARD_PATH] = ByteArray(4)
-        files["/user/mapstep.bin"] = ByteArray(36)
+        files["${MapSlots.DIR}/mapstep.bin"] = ByteArray(36)
         val report = BandStorage.check(client(MockBand(files)), noPause)
         assertEquals(files.values.sumOf { it.size.toLong() }, report.subtotal(BandStorage.Group.DATA))
         files.forEach { (path, data) ->
@@ -59,14 +59,14 @@ class BandStorageTest {
 
     @Test fun appDataIncludesPersistentFilesEvenWithoutInstalledAppAndRejectsIncompleteReadings() {
         val report = BandStorage.check(client(MockBand(mutableMapOf(
-            "/user/todo.dat" to ByteArray(100), "/user/todo.sav" to ByteArray(16),
+            TodoFile.DAT_PATH to ByteArray(100), TodoFile.SAV_PATH to ByteArray(16),
             "/user/level.sav" to ByteArray(24), "/user/tilecap.bin" to ByteArray(40)))), noPause)
         assertEquals(116L, report.appDataBytes("To-do"))
         assertEquals(24L, report.appDataBytes("Level"))
         assertEquals(40, report.entries.single { it.known.path == "/user/tilecap.bin" }.size)
-        val partial = BandStorage.Report(report.entries.filterNot { it.known.path == "/user/todo.sav" })
+        val partial = BandStorage.Report(report.entries.filterNot { it.known.path == TodoFile.SAV_PATH })
         assertNull(partial.appDataBytes("To-do"))
-        val over = BandStorage.check({ path, _ -> if (path == "/user/todo.dat") throw BandFiles.BandException("over the limit") else null }, noPause)
+        val over = BandStorage.check({ path, _ -> if (path == TodoFile.DAT_PATH) throw BandFiles.BandException("over the limit") else null }, noPause)
         assertNull(over.appDataBytes("To-do"))
     }
 
@@ -77,8 +77,8 @@ class BandStorageTest {
         val report = BandStorage.check({ path, _ ->
             visited += path
             when (path) {
-                "/user/map.bin" -> ByteArray(4096)
-                "/user/map2.bin" -> throw BandFiles.BandException("over the limit")
+                MapSlots.maps[0] -> ByteArray(4096)
+                MapSlots.maps[1] -> throw BandFiles.BandException("over the limit")
                 else -> null
             }
         }, noPause, { done, total -> progress += done to total }, paths)
@@ -90,7 +90,7 @@ class BandStorageTest {
     }
 
     @Test fun appDataRegistryUsesOnlyKnownFiles() {
-        val apps = listOf("Map", "To-do", "Home controls", "Level", "Sets timer", "Shortcuts", "Space probe", "Map probe", "Notice probe", "Notice dump", "Sensor probe", "ListProbe", "Flag probe", "Flag arm test", "GPS pin test", "GPS pin check", "Tick test", "Tick fault")
+        val apps = listOf("Map", "To-do", "Home controls", "Level", "Sets timer", "Shortcuts", "Storage manager", "Map probe", "Notice probe", "Notice dump", "Sensor probe", "ListProbe", "Flag probe", "Flag arm test", "GPS pin test", "GPS pin check", "Tick test", "Tick fault")
         val known = BandStorage.FILES.map { it.path }.toSet()
         apps.forEach { name ->
             val paths = BandStorage.appDataPaths(name)
@@ -110,7 +110,7 @@ class BandStorageTest {
     }
 
     @Test fun appDataPreviewsAreBoundedForLargeFiles() {
-        val paths = setOf("/user/map.bin", "/user/mapapp.txt")
+        val paths = setOf(MapSlots.maps[0], "/user/mapapp.txt")
         val r = BandStorage.check({ path, _ ->
             if (path.endsWith(".txt")) ByteArray(4000) { 'a'.code.toByte() } else ByteArray(9000) { it.toByte() }
         }, noPause, paths = paths)
@@ -128,13 +128,13 @@ class BandStorageTest {
     }
 
     @Test fun anOverLimitFileIsReportedNotFatal() {
-        val b = MockBand(mutableMapOf("/user/map.bin" to ByteArray(BandStorage.MAP_MAX + 1), "/user/hub.ord" to ByteArray(32)))
+        val b = MockBand(mutableMapOf(MapSlots.maps[0] to ByteArray(BandStorage.MAP_MAX + 1), "/user/hub.ord" to ByteArray(32)))
         val r = BandStorage.check(client(b), noPause)
-        assertEquals(BandStorage.State.OVER_LIMIT, r.entries.first { it.known.path == "/user/map.bin" }.state)
+        assertEquals(BandStorage.State.OVER_LIMIT, r.entries.first { it.known.path == MapSlots.maps[0] }.state)
         assertEquals(BandStorage.State.PRESENT, r.entries.first { it.known.path == "/user/hub.ord" }.state)
         assertEquals(32L, r.total)
-        assertTrue(r.render().contains("/user/map.bin  over limit  (max ${BandStorage.MAP_MAX})"))
-        assertTrue(r.render().contains("Over limit (not counted): /user/map.bin"))
+        assertTrue(r.render().contains("${MapSlots.maps[0]}  over limit  (max ${BandStorage.MAP_MAX})"))
+        assertTrue(r.render().contains("Over limit (not counted): ${MapSlots.maps[0]}"))
     }
 
     @Test fun otherFailuresStopTheCheck() {
@@ -175,7 +175,7 @@ class BandStorageTest {
     }
 
     @Test fun reportSurvivesJson() {
-        val b = MockBand(mutableMapOf("/user/hub/a00.f3x" to f3xFile("Home"), "/user/todo.dat" to ByteArray(7), BandSpace.PATH to "SP1 0\nuser -1 -1\nnand 5 10\n".toByteArray()))
+        val b = MockBand(mutableMapOf("/user/hub/a00.f3x" to f3xFile("Home"), TodoFile.DAT_PATH to ByteArray(7), BandSpace.PATH to "SP1 0\nuser -1 -1\nnand 5 10\n".toByteArray()))
         val r = BandStorage.check(client(b), noPause)
         val back = BandStorage.fromJson(BandStorage.toJson(r))!!
         assertEquals(r.total, back.total); assertEquals(r.space, back.space); assertEquals(BandSpace.Measure(0, null, BandSpace.Device(5, 10)), back.space)

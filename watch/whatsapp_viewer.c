@@ -13,6 +13,7 @@
 #define lv_obj_invalidate(o) F(0x2c2782a8, void, (lv_obj_t *))(o)
 #define lv_indev_get_point(i, p) F(0x2c279310, void, (lv_indev_t *, void *))(i, p)
 #define keep_screen_on() F(0x2c224f2c, void, (void))()
+#define lv_label_set_long_mode(o, m) F(0x2c28eb48, void, (lv_obj_t *, u32))(o, m)
 #define EV_PRESSING 2
 #define EV_RELEASED 8
 #define FL_GESTURE_BUBBLE (1u << 15)
@@ -148,7 +149,7 @@ static void adopt(Viewer *v, int slot) {
 }
 /* Copy exactly the picture's bytes (v->got_size) from the received file into the cache slot for the selected notification, then publish the index. */
 static void cache_store(Viewer *v, const char *from) {
-    char to[16]; u8 *buf=(u8 *)app_malloc(2048u); u32 left=v->got_size; unsigned slot; int ok=0; i32 in, out;
+    char to[WC_PATH_LEN]; u8 *buf=(u8 *)app_malloc(2048u); u32 left=v->got_size; unsigned slot; int ok=0; i32 in, out;
     if (!buf) return;
     slot=wc_target(&v->idx,v->selected_lo,v->selected_hi,v->sel_th); wc_path(to,slot);
     in=f_open(from,"r");
@@ -198,7 +199,7 @@ static int picture_open(Viewer *v) {
 }
 /* Show the cached picture of a slot (no phone request), for History. */
 static void show_slot(Viewer *v, int slot) {
-    char cp[16];
+    char cp[WC_PATH_LEN];
     v->pending=0; adopt(v,slot); wc_path(cp,(unsigned)slot);
     if (load_photo(v,0,cp)) lv_obj_add_flag(v->status,FL_HIDDEN);
     else {
@@ -216,13 +217,12 @@ static void send_request(Viewer *v, const char *cmd) {
         v->pending=1; v->start=v->last_poll=lv_tick_get();
         set_txt(v->status,v->status_text,"Requesting photo...");
     } else if (v->tr.nt.why==NT_NO_PHONE) set_txt(v->status,v->status_text,"Phone disconnected");
-    else if (v->tr.nt.why==NT_NO_NOTICE) set_txt(v->status,v->status_text,"Restore phone link");
     else set_txt(v->status,v->status_text,"Photo request failed");
 }
 /* Show the selected message's picture: the band's copy when cached (and its stack goes to the top of the history), else ask the phone. */
 static void fetch_selected(Viewer *v) {
     char cmd[50]; int c=wc_find(&v->idx,v->selected_lo,v->selected_hi,v->sel_th);
-    if (c>=0) { char cp[16]; wc_path(cp,(unsigned)c);
+    if (c>=0) { char cp[WC_PATH_LEN]; wc_path(cp,(unsigned)c);
         if (load_photo(v,0,cp)) { adopt(v,c); if (wc_promote(&v->idx,(unsigned)c)) cache_write_index(v); nav_dim(v); lv_obj_add_flag(v->status,FL_HIDDEN); return; } }
     v->cur=-1; nav_dim(v);
     if (!wa_command(cmd,v->selected_hi,v->selected_lo,v->sel_th,v->sel_xh)) { lv_obj_clear_flag(v->status,FL_HIDDEN); set_txt(v->status,v->status_text,"No message timestamp"); return; }
@@ -392,12 +392,15 @@ static void *create(lv_obj_t *root) {
     Viewer *v=(Viewer *)app_malloc(sizeof(Viewer)); unsigned i;
     if (!v) return 0;
     fill8(v,0,sizeof(Viewer));
-    if (!transport_open(&v->tr)) { app_free(v); return 0; }
+    if (!transport_open_ble(&v->tr, lv_tick_get()^(lv_tick_get()>>8))) { app_free(v); return 0; }
+    /* the viewer still reads notices (scan, handoff), so it needs the record buffer that transport_open_ble leaves out; transport_close frees it */
+    v->tr.rec=(u8 *)app_malloc(NT_REC_SIZE);
+    if (!v->tr.rec) { app_free(v); return 0; }
     mk_text(root,0,8,256,FT_SMALL,C_WHITE,ALIGN_CENTER,"WhatsApp notices");
     v->detail=mk_text(root,0,36,256,FT_SMALL,C_MUTED,ALIGN_CENTER,"-");
     icon_set(&v->ic_wide,wab_wide_on,240,52); icon_set(&v->ic_mid,wab_mid_on,116,52);
     icon_set(&v->ic_round_on,wab_round_on,48,48); icon_set(&v->ic_round_off,wab_round_off,48,48);
-    for (i=0;i<WA_PAGE;++i) v->row[i]=sq_btn(root,8,68+(i32)i*56,240,&v->ic_wide,"",&v->label[i],selected,v);
+    for (i=0;i<WA_PAGE;++i) { v->row[i]=sq_btn(root,8,68+(i32)i*56,240,&v->ic_wide,"",&v->label[i],selected,v); lv_label_set_long_mode(v->label[i],2u); }   /* a long row scrolls instead of wrapping */
     sq_btn(root,8,292,116,&v->ic_mid,"Scan",0,refresh,v);
     sq_btn(root,132,292,116,&v->ic_mid,"Next",0,next,v);
     sq_btn(root,8,348,240,&v->ic_wide,"History",0,history,v);
@@ -417,6 +420,7 @@ static void *create(lv_obj_t *root) {
     v->cur=-1; zoom_dim(v); nav_dim(v);
     lv_obj_add_flag(v->picture,FL_HIDDEN);
     v->timer=lv_timer_create(tick,250u,v);
+    appdata_ensure(WHATSAPP_DIR);   /* before the first write; the companion cannot create the folder */
     arm_notification(); cache_load_index(v); scan(v); handoff(v); return v;
 }
 static int back(void *state) { Viewer *v=(Viewer *)state; if (v && v->mode && !v->direct) { picture_back(v); return 1; }   /* opened from the notification: back leaves the app */ return 0; }

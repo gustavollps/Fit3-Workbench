@@ -60,6 +60,21 @@ class PrivateUpdateTests(unittest.TestCase):
         for bad in (app('Map'), b'F3X1' + bytes(100), bytes(65537)):
             with self.assertRaises(ValueError): m['envelope'](self.entry, bad)
 
+    def test_envelope_stamps_a_registered_build_and_keeps_an_unknown_builds_header(self):
+        f3x_version = m['f3x_version']
+        data = app()
+        registry = {'Photo': [{'version': '1.7', 'sha256': f3x_version.content_sha(data)}]}
+        raw, digest = m['envelope'](self.entry, data, registry)
+        obj = json.loads(raw); sent = base64.b64decode(obj['data'])
+        self.assertEqual('1.7', obj['version']); self.assertEqual('1.7', f3x_version.read(sent))
+        self.assertEqual(hashlib.sha256(sent).hexdigest(), digest)
+        again = json.loads(m['envelope'](self.entry, sent, registry)[0])  # a stage file is already stamped: same version, same bytes
+        self.assertEqual(('1.7', obj['data']), (again['version'], again['data']))
+        other = f3x_version.stamp(app(), '9.9')
+        obj = json.loads(m['envelope'](self.entry, other, {})[0])
+        self.assertEqual('9.9', obj['version']); self.assertEqual(other, base64.b64decode(obj['data']))
+        self.assertEqual('', json.loads(m['envelope'](self.entry, app(), {})[0])['version'])
+
     def test_publish_pushes_and_publishes_atomically_then_checks_readback(self):
         class FakeAdb:
             def __init__(self): self.calls = []

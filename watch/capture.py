@@ -112,7 +112,7 @@ for b in buttons:
     assert (coords(name_label)[3] - coords(name_label)[1] + 1) < 32 * lines, ("unexpected wrap", labels(b), coords(name_label))
     # the name and the result line share the lower half of the circle: a result replaces the name (home_render), so they overlap by design
     layout.append({"text": labels(b)[0], "button": coords(b)})
-for LONGEST in ("No notice", "64/99/99"):   # the widest result texts must fit the line without wrapping
+for LONGEST in ("No phone", "No reply"):   # the widest result texts must fit the line without wrapping
   for b in buttons:
     line_label = children(e, b)[2]
     e.call(A["label_set_text"] if "label_set_text" in A else 0x2c28e98c, line_label, e.put_cstr(LONGEST))
@@ -147,49 +147,57 @@ def answer(name, status):
     d = NAMES.index(name); file_seq[d] = file_seq[d] % 255 + 1
     raw = bytearray(s.virtual.get(RESULT_FILE, bytes(48))); raw[2 * d], raw[2 * d + 1] = file_seq[d], status
     s.virtual[RESULT_FILE] = bytes(raw)
-# 1. Phone link down: nothing is sent.
+# BLE reserved-seq frame (watch/notice.h nt_ble_format): every send is one call of the reply sender 0x2c112f58 with seq 0xFFFFFFFE and
+# "F3C1:<id hex>:<device 2 digits>"; no notice store call is made (s.fetches and s.lists stay 0). Only our call sequence is proved here.
+BLE_SEQ = 0xFFFFFFFE
+# 1. Phone link down: nothing is sent, "No phone".
 press("Kitchen"); assert shown() == {"Kitchen": "No phone"}, shown(); assert not s.sent
-# 2. Link up, no companion notice on the band (another app's and the PING test's only).
-s.linked = 1
-s.notices = [(1003, 50, "com.whatsapp", "Alice", "KITCHEN accepted"),
-             (70009, 70, "dev.fit3.home", "Fit3 safe PING test", "On the Fit3, reply PING.")]
-press("Pool"); assert line("Pool") == ["2/2/1"], shown(); assert not s.sent   # in place of "No notice": groups, records, companion records
 shot(app, "watch-controls-unavailable.png")
-# 3. Every control, companion notice present (results through the status file): exact label to the newest
-#    notice, "Sending" until the companion's file entry for that device changes, then its status.
+pump(900)
+# 2. Link up. A companion notice on the band is irrelevant now: it is never read.
+s.linked = 1
+s.notices = [(70009, 40, "dev.fit3.home", "Fit 3 Link", ""), (1003, 50, "com.whatsapp", "Alice", "KITCHEN accepted")]
 LABELS = ["KITCHEN", "LIVING", "CLIMB", "PORCH", "POOL", "OFFICE", "BED", "ALL OFF"]
-s.notices.append((70009, 40, "dev.fit3.home", "Fit 3 Link", ""))
-seq = 40
 transport_log = []
-for name, label in zip(NAMES, LABELS):
-    press(name)
-    assert s.sent[-1] == (seq, label), (s.sent[-1], seq, label)
+press("Kitchen")
+assert len(s.sent) == 1 and s.sent[0][0] == BLE_SEQ and s.sent[0][1].startswith("F3C1:") and s.sent[0][1].endswith(":01") and len(s.sent[0][1]) == 10, s.sent
+first_id = int(s.sent[0][1][5:7], 16)
+assert line("Kitchen") == ["Sending"], shown()
+shot(app, "watch-controls-sent.png")
+pump(500); assert line("Kitchen") == ["Sending"], shown()      # no answer yet
+answer("Kitchen", 5); pump(500); assert line("Kitchen") == ["Accepted"], shown()
+transport_log.append({"control": "Kitchen", "sent": s.sent[0][1], "seq_id": hex(BLE_SEQ), "answer": "status file entry 0 = accepted"})
+# 3. Every other control: one send each, the command id advances by one per press (wraps at 256), the device digits follow the control.
+for k, name in enumerate(NAMES[1:], start=1):
+    pump(900); press(name)
+    want = "F3C1:%02X:%02d" % ((first_id + k) % 256, k + 1)
+    assert s.sent[-1] == (BLE_SEQ, want) and len(s.sent) == k + 1, (s.sent[-1], want)
     assert line(name) == ["Sending"], (name, shown())
-    pump(500); assert line(name) == ["Sending"], shown()   # no answer yet
-    if name == "Kitchen": shot(app, "watch-controls-sent.png")
-    answer(name, 5)
-    pump(500); assert line(name) == ["Accepted"], (name, shown())
-    transport_log.append({"control": name, "sent": label, "to_seq": s.sent[-1][0], "answer": "status file entry %d = accepted" % NAMES.index(name)})
+    pump(500); assert line(name) == ["Sending"], shown()
+    answer(name, 5); pump(500); assert line(name) == ["Accepted"], (name, shown())
+    transport_log.append({"control": name, "sent": want, "seq_id": hex(BLE_SEQ), "answer": "status file entry %d = accepted" % k})
 shot(app, "watch-controls-accepted.png")
-# 3b. Every button stays pressable while others are waiting: three presses in a row, three answers.
-sent_count = len(s.sent)
-for name in ("Kitchen", "Porch", "Office"): press(name)
-assert [x[1] for x in s.sent[sent_count:]] == ["KITCHEN", "PORCH", "OFFICE"] and all(line(n) == ["Sending"] for n in ("Kitchen", "Porch", "Office")), (s.sent[sent_count:], shown())
-press("Porch"); assert len(s.sent) == sent_count + 3, "a second press on a waiting button is ignored"
+assert s.fetches == 0 and s.lists == 0, "no notice scan or fetch (%d fetches, %d lists)" % (s.fetches, s.lists)
+# 3b. The minimum gap (800 ms between two sends, any control): a second press inside it is ignored and leaves no mark.
+pump(900); sent_count = len(s.sent)
+press("Kitchen"); assert len(s.sent) == sent_count + 1 and line("Kitchen") == ["Sending"], shown()
+pump(300); press("Porch"); assert len(s.sent) == sent_count + 1 and line("Porch") == ["Accepted"], (s.sent[sent_count:], shown())
+pump(600); press("Porch"); assert len(s.sent) == sent_count + 2 and s.sent[-1][1].endswith(":04") and line("Porch") == ["Sending"], (s.sent[sent_count:], shown())
+# The pending guard: a press on a control that is still waiting sends nothing, even after the gap.
+pump(900); press("Porch"); assert len(s.sent) == sent_count + 2, "a second press on a waiting button is ignored"
+pump(900); press("Office"); assert len(s.sent) == sent_count + 3 and line("Office") == ["Sending"], shown()
+assert [x[1][5:7] for x in s.sent[-3:]] == ["%02X" % ((first_id + n) % 256) for n in (8, 9, 10)], s.sent[-3:]   # ids advance on sends only
 answer("Office", 5); pump(500); assert line("Office") == ["Accepted"] and line("Kitchen") == ["Sending"], shown()
 # 4. A failure result and a missing answer.
 answer("Porch", 3); answer("Kitchen", 5); pump(500); assert line("Porch") == ["Failed"] and line("Kitchen") == ["Accepted"], shown()
 shot(app, "watch-controls-failed.png")
-press("Pool"); pump(15_100); assert line("Pool") == ["No reply"], shown()
+pump(900); press("Pool"); pump(15_100); assert line("Pool") == ["No reply"], shown()
 sent_count = len(s.sent); pump(1000); assert len(s.sent) == sent_count, "no automatic retry"
-# 5. The companion's notice carries no "(no results)" marker: the press still replies to that notice, then shows
-#    "Sent" at once and waits for nothing.
-seq += 100
-s.notices.append((70009, seq, "dev.fit3.home", "Fit3 Home Control", "Control lights"))
-press("Bedroom"); assert s.sent[-1] == (seq, "BED"), s.sent[-1]; assert line("Bedroom") == ["Sent"], shown()
-fetches = s.fetches; pump(1000); assert s.fetches == fetches, "no polling while nothing waits"
-shot(app, "watch-controls-quiet.png")
-assert s.fetches < 64 * 200, s.fetches
+# 5. Link drops again: no send, "No phone", the command id does not move.
+s.linked = 0; pump(900); press("Bedroom"); assert len(s.sent) == sent_count and line("Bedroom") == ["No phone"], shown()
+s.linked = 1; pump(900); press("Bedroom")
+assert len(s.sent) == sent_count + 1 and s.sent[-1][1].endswith(":07") and int(s.sent[-1][1][5:7], 16) == (int(s.sent[-2][1][5:7], 16) + 1) % 256, s.sent[-2:]
+assert s.fetches == 0 and s.lists == 0, (s.fetches, s.lists)
 # Back uses our app's real handler and the Hub's native window contract.
 s.opens.clear()
 e.call(A["event_send"], app, 12, 0)
@@ -223,11 +231,10 @@ e.call(A["event_send"], tile, 7, 0)
 assert not Rig.hidden(s,panel)
 actions = children(e,panel); assert len(actions)==3, actions
 assert "Start" in labels(actions[1]) and "Stop" in labels(actions[2]), [labels(a) for a in actions]
-# Restore the title whose replies expect a status file result.
-s.notices = [(70009, 500, "dev.fit3.home", "Fit 3 Link", "")]
-for action, command, device, status in ((actions[1],"HOME 09",9,5),(actions[2],"HOME 10",10,3)):
-    e.call(A["event_send"], action, 7, 0)
-    assert s.sent[-1] == (500,command), s.sent[-1]
+# Each action sends its own BLE frame (device 9 and 10) and reads its own status file entry.
+for action, device, status in ((actions[1],9,5),(actions[2],10,3)):
+    pump(900); e.call(A["event_send"], action, 7, 0)
+    assert s.sent[-1][0] == BLE_SEQ and s.sent[-1][1].startswith("F3C1:") and s.sent[-1][1].endswith(":%02d" % device), s.sent[-1]
     assert "Sending" in labels(action), labels(action)
     raw=bytearray(s.virtual.get(RESULT_FILE,bytes(48)))
     raw[2*(device-1)]=(raw[2*(device-1)]%255)+1; raw[2*(device-1)+1]=status
@@ -245,10 +252,10 @@ metadata = {
     "hub_rows": names, "native_window_argument": argument,
     "verified_flow": ["initial Hub contains Home controls", "real Hub loads installed f3x",
                       "seven toggles and All off on one screen in two columns, each label inside its button",
-                      "link down and missing notice send nothing",
-                      "every control replies its exact companion label to the newest companion notice and reads the re-posted result",
+                      "link down sends nothing",
+                      "every control sends one BLE reserved-seq frame (seq 0xFFFFFFFE, F3C1:<id>:<device>) with an advancing id, no notice scan, and reads the status file",
+                      "minimum gap between sends and the pending guard",
                       "failure result and missing answer reported; no automatic retry",
-                      "results off: reply sent, button shows Sent, no polling",
                       "one result line under the pressed button; names and the widest result word fit inside each button",
                       "back returns to Hub"],
     "transport_log": transport_log,

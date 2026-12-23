@@ -25,8 +25,10 @@ int main(void) {
     /* the lock and the heartbeat */
     reset(MR_FEED_GPS); r.beat = 10000;
     assert(mr_period(&r) == 1000u); r.armed = 0; assert(mr_period(&r) == 4000u); r.armed = 1;
-    r.feed = MR_FEED_TIME; assert(mr_period(&r) == 1000u); r.off.playing = 0; assert(mr_period(&r) == 4000u);
-    r.feed = MR_FEED_STEPS; r.off.playing = 1; assert(mr_period(&r) == 1000u); r.feed = MR_FEED_NONE; assert(mr_period(&r) == 4000u); r.feed = MR_FEED_GPS;
+    assert(!mr_park(&r)); r.armed = 0; assert(mr_park(&r)); r.buzz2 = 1; assert(!mr_park(&r)); r.buzz2 = 0; r.armed = 1;   /* disarmed parks, unless a second lap buzz is due */
+    r.feed = MR_FEED_TIME; assert(mr_period(&r) == 1000u && mr_active(&r) && !mr_park(&r)); r.off.playing = 0; assert(mr_period(&r) == 4000u && mr_park(&r));   /* paused estimate: parks */
+    r.feed = MR_FEED_STEPS; r.off.playing = 1; assert(mr_period(&r) == 1000u && !mr_park(&r)); r.feed = MR_FEED_NONE; assert(mr_period(&r) == 4000u && mr_park(&r)); r.feed = MR_FEED_GPS;
+    r.off.playing = 0; assert(mr_active(&r) && !mr_park(&r)); r.off.playing = 1;                                        /* a GPS feed moves on its own: never parked while armed */
     assert(!mr_due(&r, 11999) && mr_due(&r, 12000));
     r.armed = 0; assert(!mr_due(&r, 60000)); r.armed = 1;
     assert(mr_try_lock(&r, MR_LOCK_APP) && !mr_try_lock(&r, MR_LOCK_WORKER)); mr_unlock(&r); assert(mr_try_lock(&r, MR_LOCK_WORKER)); mr_unlock(&r);

@@ -11,6 +11,7 @@
 #define lv_label_set_long_mode(o, m) F(0x2c28eb48, void, (lv_obj_t *, u32))(o, m)
 #define HOME_LABEL_SCROLL 2u
 #define HOME_LABEL_CLIP 4u
+#define HOME_SEND_GAP_MS 800u   /* minimum gap between two BLE frames, any device (like SQ_GUARD_MS in seq_probe.c) */
 #define HOME_LABEL_WIDTH 80
 #define HOME_SCROLL_GRACE 4
 #define style_prop(o, part, prop) F(0x2c27a5ec, u32, (lv_obj_t *, u32, u32))(o, part, prop)
@@ -52,7 +53,7 @@ typedef struct {
     lv_timer_t *timer; Transport tr; hc_u32 last_poll;
     hc_u8 layout[HOME_CELLS*2];
     unsigned int badges[HOME_CELLS];
-    char diag[12];
+    hc_u32 last_send; hc_u8 sent_any;
 } Home;
 static const char *home_names[HOME_ICON_COUNT]={"Kitchen", "Living room", "Climbing wall", "Porch", "Pool", "Office", "Bedroom", "All off", "Bathroom", "Attic", "Yard", "Garage", "Corridor", "Closet", "Device"};
 static u32 home_le(const u8 *p) { return p[0] | (u32)p[1]<<8 | (u32)p[2]<<16 | (u32)p[3]<<24; }
@@ -86,7 +87,6 @@ static const char *home_outcome(Home *s, unsigned i) {
     }
     switch (o->why) {
     case NT_NO_PHONE: return "No phone";
-    case NT_NO_NOTICE: nt_diag(&s->tr.nt.scan, s->diag); return s->diag;   /* "groups/records/ours" in place of "No notice" */
     default: return "Error";
     }
 }
@@ -128,12 +128,13 @@ static void home_fill(Home *s, unsigned i) {
     if (s->slot[id-1].pending || s->slot[id-1].status) home_render(s,id);
 }
 static void home_send(Home *s, unsigned id) {
-    hc_u8 raw[NT_RESULT_SIZE]; int r;
+    hc_u8 raw[NT_RESULT_SIZE]; int r; u32 now=lv_tick_get();
     if (s->slot[id-1].pending) return;
-    fill8(raw,0,sizeof raw); transport_results(raw); r=transport_post(&s->tr,(hc_u8)id);
-    hc_slot_begin(&s->slot[id-1],nt_file_seq(raw,(hc_u8)id),lv_tick_get());
-    if (!r) { hc_slot_end(&s->slot[id-1],HC_UNAVAILABLE); s->slot[id-1].why=s->tr.nt.why; }
-    else if (r==2) hc_slot_end(&s->slot[id-1],HC_SENT);
+    if (s->sent_any && now-s->last_send<HOME_SEND_GAP_MS) return;
+    fill8(raw,0,sizeof raw); transport_results(raw); r=transport_post_ble(&s->tr,(hc_u8)id);
+    hc_slot_begin(&s->slot[id-1],nt_file_seq(raw,(hc_u8)id),now);
+    if (r) { s->last_send=now; s->sent_any=1; }
+    else { hc_slot_end(&s->slot[id-1],HC_UNAVAILABLE); s->slot[id-1].why=s->tr.nt.why; }
     home_render(s,id);
 }
 static void home_action_click(lv_event_t *e) {
@@ -181,7 +182,7 @@ static void home_tick(lv_timer_t *t) {
 static void *home_create(lv_obj_t *root) {
     Home *s=(Home *)app_malloc(sizeof(Home)); unsigned i; lv_obj_t *base;
     if (!s) return 0;
-    fill8(s,0,sizeof(Home)); base=tile_root(root); transport_open(&s->tr); s->selected=HOME_EMPTY; home_read(s);
+    fill8(s,0,sizeof(Home)); base=tile_root(root); transport_open_ble(&s->tr,lv_tick_get()^(lv_tick_get()>>8)); s->selected=HOME_EMPTY; home_read(s);
     s->frame=lv_obj_create(base); lv_obj_set_size(s->frame,SCREEN_W,SCREEN_H-TILE_TOP_PAD); lv_obj_set_pos(s->frame,0,0);
     set_bg_opa(s->frame,0); set_border_width(s->frame,0); set_radius(s->frame,0); set_pad_all(s->frame,0); lv_obj_set_scrollbar_mode(s->frame,0);
     for (i=0;i<HOME_CELLS;i++) {

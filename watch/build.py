@@ -15,6 +15,9 @@ parser.add_argument("--level-out", type=Path, default=Path("build/watch/level.f3
 parser.add_argument("--map-probe-out", type=Path, default=Path("build/watch/map_probe.f3x"))
 parser.add_argument("--map-app-out", type=Path, default=Path("build/watch/map_app.f3x"))
 parser.add_argument("--todo-out", type=Path, default=Path("build/watch/todo.f3x"))
+parser.add_argument("--reply-stub-out", type=Path, default=Path("build/watch/reply_stub.f3x"))
+parser.add_argument("--kbd-out", type=Path, default=Path("build/watch/kbd_app.f3x"))
+parser.add_argument("--seq-probe-out", type=Path, default=Path("build/watch/seq_probe.f3x"))
 parser.add_argument("--notice-probe-out", type=Path, default=Path("build/watch/notice_probe.f3x"))
 parser.add_argument("--notice-dump-out", type=Path, default=Path("build/watch/notice_dump.f3x"))
 parser.add_argument("--shortcuts-out", type=Path, default=Path("build/watch/shortcuts.f3x"))
@@ -25,23 +28,26 @@ parser.add_argument("--flag-probe-out", type=Path, default=Path("build/watch/fla
 parser.add_argument("--list-probe-out", type=Path, default=Path("build/watch/list_probe.f3x"))
 parser.add_argument("--bt-probe-out", type=Path, default=Path("build/watch/bt_probe.f3x"))
 parser.add_argument("--fs-probe-out", type=Path, default=Path("build/watch/fs_probe.f3x"))
+parser.add_argument("--gesture-probe-out", type=Path, default=Path("build/watch/gesture_probe.f3x"))
 parser.add_argument("--space-probe-out", type=Path, default=Path("build/watch/space_probe.f3x"))
 parser.add_argument("--opus-bench-out", type=Path, default=Path("build/watch/opus_bench.f3x"))
 parser.add_argument("--flag-arm-out", type=Path, default=Path("build/watch/flag_arm.f3x"))
 parser.add_argument("--gps-pin-check-out", type=Path, default=Path("build/watch/gps_pin_check.f3x"))
 parser.add_argument("--photo-out", type=Path, default=Path("build/watch/photo_app.f3x"))
 parser.add_argument("--whatsapp-viewer-out", type=Path, default=Path("build/watch/whatsapp_viewer.f3x"))
+parser.add_argument("--ntfy-viewer-out", type=Path, default=Path("build/watch/ntfy_viewer.f3x"))
+parser.add_argument("--battery-out", type=Path, default=Path("build/watch/battery.f3x"))
 parser.add_argument("--music-out", type=Path, default=Path("build/watch/music_app.f3x"))
 parser.add_argument("--sets-out", type=Path, default=Path("build/watch/sets_timer.f3x"))
 # Optional targeted builds use the same recipes and icons as a full bundle build.
 APP_OUTPUTS = {
     "home_controls": "out", "sets_timer": "sets_out", "sensor_probe": "probe_out",
     "step_probe": "step_probe_out", "level": "level_out", "todo": "todo_out",
-    "map_probe": "map_probe_out", "map_app": "map_app_out", "notice_probe": "notice_probe_out",
+    "map_probe": "map_probe_out", "map_app": "map_app_out", "notice_probe": "notice_probe_out", "reply_stub": "reply_stub_out", "kbd_app": "kbd_out", "seq_probe": "seq_probe_out",
     "notice_dump": "notice_dump_out", "shortcuts": "shortcuts_out", "gps_pin_test": "gps_pin_test_out",
     "tick_test": "tick_test_out", "tick_fault": "tick_fault_out", "flag_probe": "flag_probe_out",
-    "bt_probe": "bt_probe_out", "list_probe": "list_probe_out", "space_probe": "space_probe_out", "fs_probe": "fs_probe_out", "flag_arm": "flag_arm_out",
-    "gps_pin_check": "gps_pin_check_out", "photo_app": "photo_out", "whatsapp_viewer": "whatsapp_viewer_out", "music_app": "music_out", "opus_bench": "opus_bench_out",
+    "bt_probe": "bt_probe_out", "list_probe": "list_probe_out", "space_probe": "space_probe_out", "fs_probe": "fs_probe_out", "gesture_probe": "gesture_probe_out", "flag_arm": "flag_arm_out",
+    "gps_pin_check": "gps_pin_check_out", "photo_app": "photo_out", "whatsapp_viewer": "whatsapp_viewer_out", "ntfy_viewer": "ntfy_viewer_out", "battery": "battery_out", "music_app": "music_out", "opus_bench": "opus_bench_out",
 }
 parser.add_argument("--only", choices=APP_OUTPUTS, help="build only this app (use the bundle filename stem)")
 parser.add_argument("--single-out", type=Path, help="output path for --only")
@@ -196,6 +202,45 @@ if not args.only or args.only == "notice_probe":
     notice_probe = Path(__file__).resolve().parent / "notice_probe.c"
     subprocess.run(["python3", "-I", str(builder), str(notice_probe), str(args.notice_probe_out.resolve()), "--icon", str(icon)], check=True)
     subprocess.run(["python3", "-I", str(builder), "--check", str(args.notice_probe_out.resolve())], check=True)
+# Reply stub (test app, watch/reply_host.c): a speech bubble with a check mark.
+if not args.only or args.only == "reply_stub":
+    icon = args.reply_stub_out.resolve().with_suffix(".png")
+    d = IconDraw()
+    d.ellipse((0, 0, 63, 63), fill=(40, 120, 190))
+    d.rounded_rectangle((12, 14, 52, 42), radius=8, fill=(255, 255, 255))
+    d.polygon([(20, 40), (20, 52), (32, 40)], fill=(255, 255, 255))
+    d.line((22, 28, 29, 35), fill=(40, 120, 190), width=4); d.line((29, 35, 42, 21), fill=(40, 120, 190), width=4)
+    d.save(icon)
+    reply_stub = Path(__file__).resolve().parent / "reply_stub.c"
+    subprocess.run(["python3", "-I", str(builder), str(reply_stub), str(args.reply_stub_out.resolve()), "--icon", str(icon)], check=True)
+    subprocess.run(["python3", "-I", str(builder), "--check", str(args.reply_stub_out.resolve())], check=True)
+# Keyboard (docs/kbd-app.md): a white keyboard on a teal disc.
+if not args.only or args.only == "kbd_app":
+    icon = args.kbd_out.resolve().with_suffix(".png")
+    d = IconDraw()
+    d.ellipse((0, 0, 63, 63), fill=(30, 140, 130))
+    d.rounded_rectangle((8, 18, 55, 46), radius=6, fill=(255, 255, 255))
+    for row, y in enumerate((22, 30)):
+        for i in range(6 - row):
+            x = 12 + row * 3 + i * 7
+            d.rectangle((x, y, x + 4, y + 4), fill=(30, 140, 130))
+    d.rectangle((20, 38, 43, 42), fill=(30, 140, 130))
+    d.save(icon)
+    kbd = Path(__file__).resolve().parent / "kbd_app.c"
+    subprocess.run(["python3", "-I", str(builder), str(kbd), str(args.kbd_out.resolve()), "--name", "Keyboard", "--icon", str(icon)], check=True)
+    subprocess.run(["python3", "-I", str(builder), "--check", str(args.kbd_out.resolve())], check=True)
+# Reserved seq probe (experiment, docs/ble-reserved-seq-probe.md): a speech bubble with an exclamation mark.
+if not args.only or args.only == "seq_probe":
+    icon = args.seq_probe_out.resolve().with_suffix(".png")
+    d = IconDraw()
+    d.ellipse((0, 0, 63, 63), fill=(190, 90, 40))
+    d.rounded_rectangle((12, 14, 52, 42), radius=8, fill=(255, 255, 255))
+    d.polygon([(20, 40), (20, 52), (32, 40)], fill=(255, 255, 255))
+    d.rectangle((30, 19, 34, 31), fill=(190, 90, 40)); d.rectangle((30, 34, 34, 38), fill=(190, 90, 40))
+    d.save(icon)
+    seq_probe = Path(__file__).resolve().parent / "seq_probe.c"
+    subprocess.run(["python3", "-I", str(builder), str(seq_probe), str(args.seq_probe_out.resolve()), "--icon", str(icon)], check=True)
+    subprocess.run(["python3", "-I", str(builder), "--check", str(args.seq_probe_out.resolve())], check=True)
 # Notice dump (diagnostic, docs/notice-probe.md): a speech bubble with list lines.
 if not args.only or args.only == "notice_dump":
     icon = args.notice_dump_out.resolve().with_suffix(".png")
@@ -288,7 +333,7 @@ if not args.only or args.only == "space_probe":
     d.rectangle((20, 33, 43, 47), fill=(110, 207, 15))
     d.save(icon)
     space_probe = Path(__file__).resolve().parent / "space_probe.c"
-    subprocess.run(["python3", "-I", str(builder), str(space_probe), str(args.space_probe_out.resolve()), "--name", "Space probe", "--icon", str(icon)], check=True)
+    subprocess.run(["python3", "-I", str(builder), str(space_probe), str(args.space_probe_out.resolve()), "--name", "Storage manager", "--icon", str(icon)], check=True)
     subprocess.run(["python3", "-I", str(builder), "--check", str(args.space_probe_out.resolve())], check=True)
 # FS probe (test app, docs/fs-probe.md): validates the firmware directory/stat/unlink calls; writes /user/fsprobe.txt and one scratch file /user/fsprobe.tmp.
 if not args.only or args.only == "fs_probe":
@@ -304,6 +349,16 @@ if not args.only or args.only == "fs_probe":
     fs_probe = Path(__file__).resolve().parent / "fs_probe.c"
     subprocess.run(["python3", "-I", str(builder), str(fs_probe), str(args.fs_probe_out.resolve()), "--name", "FS probe", "--icon", str(icon)], check=True)
     subprocess.run(["python3", "-I", str(builder), "--check", str(args.fs_probe_out.resolve())], check=True)
+# Gesture probe (test app, docs/gestures.md): records labelled accelerometer takes to /user/gesture.bin.
+if not args.only or args.only == "gesture_probe":
+    icon = args.gesture_probe_out.resolve().with_suffix(".png")
+    d = IconDraw()
+    d.ellipse((0, 0, 63, 63), fill=(150, 60, 30))
+    d.line((10, 32, 18, 32, 24, 14, 32, 50, 40, 14, 46, 32, 54, 32), fill=(255, 255, 255), width=5)
+    d.save(icon)
+    gesture_probe = Path(__file__).resolve().parent / "gesture_probe.c"
+    subprocess.run(["python3", "-I", str(builder), str(gesture_probe), str(args.gesture_probe_out.resolve()), "--name", "Gesture probe", "--icon", str(icon)], check=True)
+    subprocess.run(["python3", "-I", str(builder), "--check", str(args.gesture_probe_out.resolve())], check=True)
 # Classic Bluetooth inquiry experiment (test app, docs/bt-audio.md).
 if not args.only or args.only == "bt_probe":
     icon = args.bt_probe_out.resolve().with_suffix(".png")
@@ -387,6 +442,30 @@ if not args.only or args.only == "whatsapp_viewer":
     src = Path(__file__).resolve().parent / "whatsapp_viewer.c"
     subprocess.run(["python3", "-I", str(builder), str(src), str(args.whatsapp_viewer_out.resolve()), "--name", "WhatsApp viewer", "--icon", str(icon)], check=True)
     subprocess.run(["python3", "-I", str(builder), "--check", str(args.whatsapp_viewer_out.resolve())], check=True)
+# ntfy viewer (docs/band-data-paths.md): the ntfy app's notices and their attached pictures, fetched by the companion; no firmware hook.
+if not args.only or args.only == "ntfy_viewer":
+    icon = args.ntfy_viewer_out.resolve().with_suffix(".png")
+    d = IconDraw()
+    d.ellipse((0, 0, 63, 63), fill=(45, 105, 170))
+    d.rounded_rectangle((10, 15, 53, 47), radius=6, fill=(255, 255, 255))
+    d.ellipse((18, 22, 27, 31), fill=(45, 105, 170))
+    d.line((18, 40, 29, 30, 37, 36, 44, 28), fill=(45, 105, 170), width=4)
+    d.save(icon)
+    src = Path(__file__).resolve().parent / "ntfy_viewer.c"
+    subprocess.run(["python3", "-I", str(builder), str(src), str(args.ntfy_viewer_out.resolve()), "--name", "ntfy viewer", "--icon", str(icon)], check=True)
+    subprocess.run(["python3", "-I", str(builder), "--check", str(args.ntfy_viewer_out.resolve())], check=True)
+# Battery (docs/battery-app.md): a battery outline with a green charge level.
+if not args.only or args.only == "battery":
+    icon = args.battery_out.resolve().with_suffix(".png")
+    d = IconDraw()
+    d.ellipse((0, 0, 63, 63), fill=(40, 120, 70))
+    d.rounded_rectangle((14, 20, 46, 44), radius=4, fill=(255, 255, 255))
+    d.rectangle((46, 27, 51, 37), fill=(255, 255, 255))
+    d.rectangle((18, 24, 36, 40), fill=(60, 190, 90))
+    d.save(icon)
+    src = Path(__file__).resolve().parent / "battery_app.c"
+    subprocess.run(["python3", "-I", str(builder), str(src), str(args.battery_out.resolve()), "--name", "Battery", "--icon", str(icon)], check=True)
+    subprocess.run(["python3", "-I", str(builder), "--check", str(args.battery_out.resolve())], check=True)
 # Music (docs/music-app.md): headphones with a note, on violet.
 if not args.only or args.only == "music_app":
     icon = args.music_out.resolve().with_suffix(".png")

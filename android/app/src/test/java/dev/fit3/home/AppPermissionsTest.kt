@@ -18,6 +18,12 @@ class AppPermissionsTest {
         assertEquals(emptyList<Need>(), missing(28, all - Manifest.permission.ACCESS_BACKGROUND_LOCATION))   // the permission does not exist before Android 10
     }
 
+    @Test fun callPermissionsOnlyMatterWithCallerNamesOn() {
+        fun calls(granted: Set<String>, on: Boolean) = AppPermissions.missing(34, { it in granted }, true, callNames = on)
+        assertEquals(emptyList<Need>(), calls(all, false)); assertEquals(listOf(Need.CALLS), calls(all, true))
+        assertEquals(listOf(Need.CALLS), calls(all + PhoneCalls.PERMISSIONS.take(2), true)); assertEquals(emptyList<Need>(), calls(all + PhoneCalls.PERMISSIONS, true))
+    }
+
     @Test fun approximateLocationAloneCountsAsLocation() {
         assertEquals(listOf(Need.BACKGROUND), missing(34, all - Manifest.permission.ACCESS_FINE_LOCATION - Manifest.permission.ACCESS_BACKGROUND_LOCATION))
         assertTrue(Need.LOCATION in missing(34, emptySet()))

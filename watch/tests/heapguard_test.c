@@ -22,7 +22,8 @@ static void test_layout(void) {
 }
 static void test_budget_numbers(void) {
     CHECK(HG_SAFE_TOTAL == 1024u * 1024u && HG_SAFE_TOTAL + 96u * 1024u == 1120u * 1024u);   /* 96 KiB under the measured block (docs/band-hardware.md#heap-ceiling) */
-    CHECK(HG_MAP_BUDGET_OPUS == HG_SAFE_TOTAL - HG_MUSIC_RESIDENT - HG_OPUS_BLOCKS - HG_MAP_RESIDENT);
+    CHECK(HG_MAP_BUDGET_OPUS == HG_SAFE_TOTAL - HG_MUSIC_RESIDENT - HG_OPUS_BLOCKS - HG_MAP_RESIDENT - HG_BATTERY_RESIDENT);
+    CHECK(HG_MAP_BUDGET_MUSIC == HG_SAFE_TOTAL - HG_MUSIC_RESIDENT - HG_MAP_RESIDENT - HG_BATTERY_RESIDENT);
     CHECK(HG_MAP_RESIDENT >= 4096u + 0x1000u + 1600u + 256u);                                          /* the Map worker: RTOS stack + code slice + its struct (mapresident.h; map_app.c asserts it exactly) */
     CHECK(HG_OPUS_BLOCKS >= 86770u);                                                          /* the current build's two blocks */
     printf("  Map budget with Opus live: %u B (%u KiB)\n", (unsigned)HG_MAP_BUDGET_OPUS, (unsigned)(HG_MAP_BUDGET_OPUS / 1024u));
@@ -32,7 +33,7 @@ static void test_map_side(void) {
     memset(&sh, 0, sizeof sh);
     CHECK(hg_map_open(0) == 0 && hg_map_budget(0) == 0);                                      /* no resident player: no limit, nothing to mark */
     hg_map_close(0);
-    CHECK(hg_map_open(&sh) == 0 && sh.pad[HG_MAP_LIVE] == 1 && sh.pad[HG_OPUS_LIVE] == 0);    /* the mark is set, no Opus memory: no limit */
+    CHECK(hg_map_open(&sh) == HG_MAP_BUDGET_MUSIC && hg_map_budget(&sh) == HG_MAP_BUDGET_MUSIC && sh.pad[HG_MAP_LIVE] == 1 && sh.pad[HG_OPUS_LIVE] == 0);    /* the mark is set, no Opus memory: the player's budget */
     hg_map_close(&sh); CHECK(sh.pad[HG_MAP_LIVE] == 0);
     sh.pad[HG_OPUS_LIVE] = 1;
     b = hg_map_open(&sh); CHECK(b == HG_MAP_BUDGET_OPUS && sh.pad[HG_MAP_LIVE] == 1 && sh.pad[HG_OPUS_LIVE] == 1);   /* Opus live: the budget, and the Map does not touch Opus's byte */
@@ -44,10 +45,13 @@ static void test_map_side(void) {
     CHECK(hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 96u * 1024u, 9000u, 100u)));
     CHECK(hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, MF_MAX_BYTES, 0, 0)));                                   /* stage 1 (before the file is read, boxes unknown): even 512 KiB fits ... */
     CHECK(!hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, MF_MAX_BYTES, 52000u, 0)));                              /* ... stage 2 (boxes known) refuses the worst case: 512 KiB with 52,000 roads */
-    CHECK(hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 400u * 1024u, 15000u, 0)) && !hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 400u * 1024u, 40000u, 0)));
+    CHECK(hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 400u * 1024u, 14000u, 0)) && !hg_map_fits(HG_MAP_BUDGET_OPUS, hg_map_need(fixed, 400u * 1024u, 40000u, 0)));
     printf("  with Opus live a 512 KiB map is accepted up to %u roads, a 400 KiB map up to %u roads\n",
            (unsigned)((HG_MAP_BUDGET_OPUS - fixed - MF_MAX_BYTES - 1u - 8u) / 8u), (unsigned)((HG_MAP_BUDGET_OPUS - fixed - 400u * 1024u - 1u - 8u) / 8u));
-    CHECK(hg_map_fits(0, hg_map_need(fixed, MF_MAX_BYTES, 52000u, 0)));                                                                                       /* without Opus: no new limit (the old rule stays: docs/band-hardware.md) */
+    CHECK(hg_map_fits(0, hg_map_need(fixed, MF_MAX_BYTES, 52000u, 0)));                                                                                       /* no player: no limit */
+    /* the player alone: the worst case is over with its road boxes, and every map fits without them (load() then drops the index and never has to refuse) */
+    CHECK(!hg_map_fits(HG_MAP_BUDGET_MUSIC, hg_map_need(fixed, MF_MAX_BYTES, 52000u, 0)) && hg_map_fits(HG_MAP_BUDGET_MUSIC, hg_map_need(fixed, MF_MAX_BYTES, 0, 0)));
+    printf("  with the player alone a 512 KiB map keeps its road index up to %u roads\n", (unsigned)((HG_MAP_BUDGET_MUSIC - fixed - MF_MAX_BYTES - 1u - 8u) / 8u));
     { uint32_t k; for (k = 0; k + 1 < 8; k++) CHECK(hg_map_need(fixed, (k + 1u) * 64u * 1024u, 0, 0) > hg_map_need(fixed, k * 64u * 1024u, 0, 0)); }          /* monotonic in the file size */
     /* the picture fallback: with Opus live the full 402-row framebuffer plus the fixed parts alone is far below the budget, so it is the file that is refused, not the picture */
     CHECK(hg_map_fits(HG_MAP_BUDGET_OPUS, fixed));
@@ -72,14 +76,14 @@ static void test_protocol(void) {
       CHECK(hg_catalog_begin(&sh,&had) && !had && sh.pad[HG_OPUS_LIVE]);
       CHECK(hg_map_open(&sh)==HG_MAP_BUDGET_OPUS); hg_map_close(&sh);
       hg_catalog_end(&sh,had); CHECK(!sh.pad[HG_OPUS_LIVE]);
-      CHECK(hg_map_open(&sh)==0); CHECK(!hg_catalog_begin(&sh,&had)); hg_map_close(&sh);
+      CHECK(hg_map_open(&sh)==HG_MAP_BUDGET_MUSIC); CHECK(!hg_catalog_begin(&sh,&had)); hg_map_close(&sh);
       sh.pad[HG_OPUS_LIVE]=1; CHECK(hg_catalog_begin(&sh,&had) && had);
       hg_catalog_end(&sh,had); CHECK(sh.pad[HG_OPUS_LIVE]); }
     /* and with the real functions, one side after the other, both ways round */
     { MsvShared sh; memset(&sh, 0, sizeof sh);
       CHECK(hg_opus_acquire(&sh.pad[HG_MAP_LIVE], &sh.pad[HG_OPUS_LIVE]) && hg_map_open(&sh) == HG_MAP_BUDGET_OPUS);                 /* Opus first: the Map is restrained */
       hg_map_close(&sh); hg_opus_release(&sh.pad[HG_OPUS_LIVE]);
-      CHECK(hg_map_open(&sh) == 0 && !hg_opus_acquire(&sh.pad[HG_MAP_LIVE], &sh.pad[HG_OPUS_LIVE]) && sh.pad[HG_OPUS_LIVE] == 0);   /* the Map first: Opus is refused */
+      CHECK(hg_map_open(&sh) == HG_MAP_BUDGET_MUSIC && !hg_opus_acquire(&sh.pad[HG_MAP_LIVE], &sh.pad[HG_OPUS_LIVE]) && sh.pad[HG_OPUS_LIVE] == 0);   /* the Map first: Opus is refused */
       CHECK(hg_opus_acquire(0, 0)); hg_opus_release(0); }                                                                              /* no guard: allowed */
 }
 static char *slurp(const char *path) {
@@ -89,7 +93,7 @@ static char *slurp(const char *path) {
 static void test_wiring(void) {
     char *map = slurp("map_app.c"), *mus = slurp("music_app.c"), *nat = slurp("music_native.c");
     CHECK(strstr(map, "#include \"heapguard.h\"") && strstr(map, "hg_map_open(msv_player())") && strstr(map, "hg_map_close(msv_player())"));
-    CHECK(strstr(map, "hg_map_fits(hg_map_budget(msv_player()), hg_map_need(map_fixed(a), cap, 0, 0))") && strstr(map, "hg_map_need(map_fixed(a), got, m.nroads, m.nroute)") && strstr(map, "MF_STOP_OPUS"));
+    CHECK(strstr(map, "hg_map_fits(hg_map_budget(msv_player()), hg_map_need(map_fixed(a), cap, 0, 0))") && strstr(map, "hg_map_need(map_fixed(a), got, m.nroads, m.nroute)") && strstr(map, "budget == HG_MAP_BUDGET_OPUS) { app_free(file); return MF_STOP_OPUS; }"));
     CHECK(strstr(mus, "io->map_live = &s->sh.pad[HG_MAP_LIVE]") && strstr(mus, "io->opus_live = &s->sh.pad[HG_OPUS_LIVE]") && strstr(mus, "OR_MAP_OPEN ? NOTE_MAP"));
     CHECK(strstr(mus, "hg_resident_check") && strstr(mus, "ep_stack_for(plugin_file_present())") && strstr(mus, "ep_may_decode(s->stack_bytes)"));
     CHECK(strstr(mus, "ep_reconn_ready(") && strstr(mus, "ep_session_pending(") && strstr(mus, "ep_track_end(&s->empty_run, s->sent)"));

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Band map files (/user/map.bin) for tests and the emulator capture, matching the companion's MapBuilder.build.
+"""Band map files (/user/appdata/map/map.bin) for tests and the emulator capture, matching the companion's MapBuilder.build.
 Little endian: "MAP1", "MAP2", "MAP3" or "MAP4", u16 road count, u16 route point count, u32 route length (m),
 i32 origin lat e7, i32 origin lon e7. MAP2 adds u16 water record count. Road records, then MAP2 water
 records, contain u8 class, u8 point count and (i16 x, i16 y) points; route points follow all records.

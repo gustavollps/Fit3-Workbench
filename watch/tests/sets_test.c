@@ -43,14 +43,14 @@ int main(void) {
     assert(st_series_done(&s, 620000) && st_skip_rest(&s, 630000) && s.series==3 && s.phase==ST_WORK && s.phase_start==630000);
     assert(!st_tick(&s, 999999) && !st_alert_due(&s, 999999));
     s.phase_start=200000; /* keep the old totals below */
-    assert(st_series_done(&s, 250000) && s.phase==ST_DONE && s.series==3);
+    assert(st_finish(&s, 250000) && s.phase==ST_DONE && s.series==3);
     assert(st_elapsed(&s, 999999)==249 && !st_series_done(&s, 260000) && !st_tick(&s, 999999));
     assert(st_start(&s, 300000) && s.series==1); /* Again */
     st_reset(&s); assert(s.phase==ST_SETUP);
     /* Last series after a READY still finishes to DONE; Back/reset from READY. */
     st_init(&s, 2, 15);
     assert(st_start(&s, 0) && st_series_done(&s, 10000) && st_tick(&s, 25000) && s.phase==ST_READY);
-    assert(st_working(&s, 40000) && s.series==2 && st_series_done(&s, 70000) && s.phase==ST_DONE);
+    assert(st_working(&s, 40000) && s.series==2 && st_finish(&s, 70000) && s.phase==ST_DONE);
     assert(st_elapsed(&s, 0)==70 && !st_tick(&s, 999999) && !st_alert_due(&s, 999999));
     st_init(&s, 3, 15);
     assert(st_start(&s, 0) && st_series_done(&s, 1000) && st_tick(&s, 16000) && s.phase==ST_READY);
@@ -58,7 +58,7 @@ int main(void) {
     assert(!st_working(&s, 20000) && !st_alert_due(&s, 20000) && st_series_add(&s, 1) && st_start(&s, 30000) && s.series==1);
     /* Single series finishes without a rest; tick wrap-around. */
     st_init(&s, 1, 60);
-    assert(st_start(&s, 0xfffff000u) && st_series_done(&s, 0x10u) && s.phase==ST_DONE && st_elapsed(&s, 0)==4);
+    assert(st_start(&s, 0xfffff000u) && st_finish(&s, 0x10u) && s.phase==ST_DONE && st_elapsed(&s, 0)==4);
     st_init(&s, 2, 60);
     assert(st_start(&s, 0xffff0000u) && st_series_done(&s, 0xffffff00u));
     assert(!st_tick(&s, 0xffffff00u+59999u) && st_tick(&s, 0xffffff00u+60000u) && s.phase==ST_READY && s.series==1);
@@ -87,10 +87,10 @@ int main(void) {
     assert(st_tick(&s, 1000+30200u) && s.phase==ST_REST && s.series==1 && s.phase_start==31000u && st_work_left(&s, 40000)==0);
     assert(st_rest_left(&s, 31200u)==15 && !st_tick(&s, 31000u+14999u));
     assert(st_tick(&s, 46000u) && s.phase==ST_READY && s.series==1);
-    assert(st_working(&s, 50000u) && st_work_left(&s, 50000u)==30 && st_tick(&s, 50000u+30000u) && s.phase==ST_DONE && s.finished==80000u);
-    /* Last timed series ends by itself in DONE; the workout time ends at the exact work end. */
+    assert(st_working(&s, 50000u) && st_work_left(&s, 50000u)==30 && st_tick(&s, 50000u+30000u) && s.phase==ST_REST && s.finished==80000u);
+    /* Last timed series ends by itself in its rest, then DONE; the workout time ends at the exact work end. */
     st_init(&s, 1, 15); st_set_work(&s, 15);
-    assert(st_start(&s, 0) && st_tick(&s, 15300u) && s.phase==ST_DONE && s.finished==15000u && st_elapsed(&s, 99999u)==15 && !st_tick(&s, 99999u));
+    assert(st_start(&s, 0) && st_tick(&s, 15300u) && s.phase==ST_REST && s.finished==15000u && !st_tick(&s, 29999u) && st_tick(&s, 30000u) && s.phase==ST_DONE && st_elapsed(&s, 99999u)==15 && !st_tick(&s, 99999u));
     /* Manual end during a timed series still works (Rest early). */
     st_init(&s, 2, 15); st_set_work(&s, 60);
     assert(st_start(&s, 0) && st_series_done(&s, 10000u) && s.phase==ST_REST && st_work_left(&s, 10000u)==0);
@@ -112,15 +112,36 @@ int main(void) {
     assert(st_tick(&s, 65000) && s.phase==ST_REST && st_rest_left(&s, 65000)==30);
     assert(st_skip_rest(&s, 70000) && !s.side && s.series==2);
     assert(st_series_done(&s, 71000) && st_skip_rest(&s, 72000) && s.side);
-    assert(st_series_done(&s, 73000) && s.phase==ST_DONE);
+    assert(st_series_done(&s, 73000) && s.phase==ST_REST && st_rest_left(&s, 73000)==30 && st_skip_rest(&s, 74000) && s.phase==ST_DONE && s.finished==73000);
     /* Zero rest goes straight to side two; zero side time skips both side rows. */
     st_init(&s, 1, 15); st_set_work(&s, 15); st_set_side(&s, 0, 15);
     assert(st_start(&s, 0) && st_tick(&s, 15000) && s.phase==ST_WORK && s.side);
-    assert(st_tick(&s, 30000) && s.phase==ST_DONE);
+    assert(st_tick(&s, 30000) && s.phase==ST_REST && st_tick(&s, 45000) && s.phase==ST_DONE && s.finished==30000);
     st_init(&s, 1, 15); st_set_side(&s, 15, 0);
-    assert(st_start(&s, 0) && st_series_done(&s, 1000) && s.phase==ST_DONE);
+    assert(st_start(&s, 0) && st_finish(&s, 1000) && s.phase==ST_DONE);
     st_reset(&s); assert(st_side_add(&s, 1, 1) && s.side_work_s==15);
     assert(st_side_add(&s, 0, -1) && s.side_rest_s==0 && !st_side_add(&s, 0, -1));
     st_set_side(&s, 16, 0xffffffffu); assert(!s.side_rest_s && !s.side_work_s);
+    /* After the last set: Finish ends at once; Rest counts the set rest down, then DONE with one alert, never READY. */
+    st_init(&s, 2, 15);
+    assert(st_start(&s, 0) && !st_last(&s) && !st_finish(&s, 1000) && s.phase==ST_WORK);           /* only on the last set */
+    assert(st_series_done(&s, 1000) && !st_finish(&s, 2000) && st_skip_rest(&s, 2000) && st_last(&s));
+    assert(st_series_done(&s, 10000) && s.phase==ST_REST && s.series==2 && st_rest_left(&s, 10000)==15);
+    assert(!st_tick(&s, 24999) && st_tick(&s, 25000) && s.phase==ST_DONE && !st_tick(&s, 99999) && !st_alert_due(&s, 27000));
+    assert(st_elapsed(&s, 99999)==10 && st_start(&s, 100000) && s.series==1 && !s.finished);        /* the rest is not workout time */
+    st_init(&s, 1, 15); st_set_side(&s, 15, 15);                                                  /* side 1 of the last set is not the end */
+    assert(st_start(&s, 0) && !st_last(&s) && !st_finish(&s, 500) && st_series_done(&s, 1000) && !st_last(&s));
+    assert(st_tick(&s, 16000) && s.phase==ST_READY && st_working(&s, 17000) && s.side && st_last(&s) && st_finish(&s, 18000) && s.phase==ST_DONE);
+    /* Pause: every clock stands still, and paused time is not workout time. */
+    st_init(&s, 2, 30); st_set_work(&s, 60); assert(!st_pause(&s, 0));
+    assert(st_start(&s, 1000) && st_pause(&s, 11000) && !st_pause(&s, 12000) && st_work_left(&s, 500000u)==50 && st_elapsed(&s, 500000u)==10);
+    assert(!st_tick(&s, 500000u) && !st_series_done(&s, 500000u) && !st_skip_rest(&s, 500000u) && !st_working(&s, 500000u) && s.phase==ST_WORK);
+    assert(st_resume(&s, 101000) && !st_resume(&s, 101000) && st_work_left(&s, 101000)==50 && st_tick(&s, 151000) && s.phase==ST_REST);
+    assert(st_pause(&s, 161000) && st_rest_left(&s, 900000u)==20 && st_resume(&s, 171000) && !st_tick(&s, 190999) && st_tick(&s, 191000) && s.phase==ST_READY);
+    assert(st_pause(&s, 191500) && !st_alert_due(&s, 195000) && st_overrun(&s, 195000)==0 && st_resume(&s, 201000) && st_working(&s, 202000));
+    assert(st_series_done(&s, 212000) && st_last(&s) && s.phase==ST_REST && st_pause(&s, 213000) && st_resume(&s, 313000));
+    assert(st_tick(&s, 342000) && s.phase==ST_DONE && !st_pause(&s, 342000) && st_elapsed(&s, 999999)==(212000-1000-90000-10000-9500)/1000);
+    st_init(&s, 1, 30); assert(st_start(&s, 0) && st_pause(&s, 5000) && st_finish(&s, 90000) && s.phase==ST_DONE && !s.paused && st_elapsed(&s, 99000)==5);
+    st_init(&s, 1, 30); assert(st_start(&s, 1000) && st_pause(&s, 990) && st_elapsed(&s, 5000)==0);
     puts("sets timer tests passed"); return 0;
 }

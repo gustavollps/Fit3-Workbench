@@ -2,14 +2,15 @@
    opening a notification again, or stepping through the images of one band stack, shows the file without asking the phone.
    Freestanding, host-tested (watch/tests/wacache_test.c).
 
-   /user/wac0.bin .. /user/wac19.bin: byte copies of the photo file the companion sent (photofile.h layout, CRC-checked on every load).
-   /user/wacidx.bin, WC_BYTES (488): "WAC4", 4 zero bytes, then WC_SLOTS records of WC_REC little-endian u32:
+   WHATSAPP_DIR (watch/whatsappdir.h) "/wac0.bin" .. "/wac19.bin": byte copies of the photo file the companion sent (photofile.h layout, CRC-checked on every load).
+   WHATSAPP_DIR "/wacidx.bin", WC_BYTES (488): "WAC4", 4 zero bytes, then WC_SLOTS records of WC_REC little-endian u32:
      WC_LO/WC_HI  the message time (ms), WC_TH the title hash, WC_XH the caption hash: time and title select a picture (wc_find);
      WC_GRP       the band stack's id (0: none): the pictures of one stacked band notification share it;
      WC_RANK      the history position, higher is newer; 0 marks an empty slot.
    Written whole by the band: with the target slot's record cleared before its file is overwritten, and again after the copy succeeded. */
 #ifndef FIT3_WACACHE_H
 #define FIT3_WACACHE_H
+#include "whatsappdir.h"
 #define WC_SLOTS 20u
 #define WC_REC 6u
 #define WC_LO 0u
@@ -19,7 +20,8 @@
 #define WC_GRP 4u
 #define WC_RANK 5u
 #define WC_BYTES (8u + WC_SLOTS * WC_REC * 4u)
-#define WC_INDEX_PATH "/user/wacidx.bin"
+#define WC_PATH_LEN (sizeof(WHATSAPP_DIR "/wac19.bin"))   /* the longest slot path and its NUL */
+#define WC_INDEX_PATH WHATSAPP_DIR "/wacidx.bin"
 typedef struct { unsigned e[WC_SLOTS][WC_REC]; } WcIndex;
 
 static __attribute__((unused)) unsigned wc_u32(const unsigned char *b) { return (unsigned)b[0] | ((unsigned)b[1] << 8) | ((unsigned)b[2] << 16) | ((unsigned)b[3] << 24); }
@@ -108,9 +110,9 @@ static __attribute__((unused)) int wc_newer(const WcIndex *x, int cur) {
     for (i = 0; i < WC_SLOTS; i++) if (x->e[i][WC_RANK] > r && (b < 0 || x->e[i][WC_RANK] < x->e[b][WC_RANK])) b = (int)i;
     return b;
 }
-/* "/user/wac<slot>.bin" into out (at least 16 bytes). */
+/* WHATSAPP_DIR "/wac<slot>.bin" into out (at least WC_PATH_LEN bytes). */
 static __attribute__((unused)) void wc_path(char *out, unsigned slot) {
-    const char *p = "/user/wac"; char *o = out;
+    const char *p = WHATSAPP_DIR "/wac"; char *o = out;
     while (*p) *o++ = *p++;
     if (slot >= 10u) *o++ = (char)('0' + slot / 10u);
     *o++ = (char)('0' + slot % 10u);

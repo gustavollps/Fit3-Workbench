@@ -2,7 +2,7 @@
 """Build the Music engine's Opus codec plugin (opuscodec.c: libopus CELT fixed-point decoder + libsbc encoder, ABI 2 of opuscodec_api.h) into an F3LB library file.
 Same recipe, toolchain and flags as codec-study/plugin_build.py (the benchmark plugin, ABI 1), which this script imports for the shared parts (sources, flags, linker steps) without modifying it:
   scripts/dev python3 watch/opuscodec_build.py --out build/codec/opuscodec_engine.f3lb [--opt O2|Os] [--no-edsp]
-Push the result as the library `opuscodec` (/user/opuscodec.f3x): scripts/band-install push opuscodec FILE (docs/install.md). `--check FILE` validates a built file.
+Push the result as the library `opuscodec` (/user/appdata/music/opuscodec.f3x): scripts/band-install push opuscodec FILE (docs/install.md). `--check FILE` validates a built file.
 Writes OUT.stack-usage.txt (the compiler's per-function stack listing) and prints the sizes."""
 import argparse, os, struct, sys, tempfile
 from pathlib import Path

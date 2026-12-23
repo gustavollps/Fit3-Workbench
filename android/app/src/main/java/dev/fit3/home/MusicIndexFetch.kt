@@ -21,6 +21,9 @@ object MusicIndexFetch {
         }.also { snap ->
             MusicTransfer.logHash("fresh index: " + (if (snap == null) "none" else "states " + snap.entries.groupingBy { it.state }.eachCount()) +
                 " after ${System.currentTimeMillis() - t0} ms")
+            // Pending data migration (BandMigration): while unsettled, the old index file in /user means old data. Best effort, one short read.
+            if (snap != null && BandMigration.state(app, BandMigration.MUSIC) == BandMigration.State.UNKNOWN)
+                runCatching { BandLink.use(app, timeoutMs = 15_000L, lockWaitMs = 2_000L, who = WHO) { BandMigration.probeMarker(app, BandMigration.MUSIC, it) } }
         }
     }
 
@@ -36,7 +39,7 @@ object MusicIndexFetch {
     /** Pure: the table holds a Music app that differs from the bundled entry. Unknown, absent or current is false. */
     fun outdated(index: BandApps.Index, table: List<BandInstall.Slot?>?): Boolean {
         val entry = index.entries.firstOrNull { it.file == MUSIC_FILE } ?: return false
-        return BandApps.status(entry, table).state == BandApps.State.DIFFERENT
+        return BandApps.status(entry, table, index.history[entry.name].orEmpty()).state == BandApps.State.DIFFERENT
     }
 
     const val MUSIC_FILE = "music_app.f3x"

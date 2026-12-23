@@ -116,9 +116,15 @@ static void test_layout(void) {
 /* ---- paged track list (musicpage.h) ---- */
 static void test_paging(void) {
     char path[32]; unsigned miss, calls, page, n;
-    assert(!strcmp(mp_slot_path(path, 0), "/user/music000.f3sb") && !strcmp(mp_slot_path(path, 11), "/user/music011.f3sb") && !strcmp(mp_slot_path(path, 254), "/user/music254.f3sb"));
-    assert(strlen(mp_slot_path(path, 254)) + 1 <= 24);                 /* the engine's path buffer */
+    assert(!strcmp(mp_slot_path(path, 0), "/user/appdata/music/t000.f3sb") && !strcmp(mp_slot_path(path, 11), "/user/appdata/music/t011.f3sb") && !strcmp(mp_slot_path(path, 254), "/user/appdata/music/t254.f3sb"));
+    assert(strlen(mp_slot_path(path, 254)) + 1 <= MP_PATH_BYTES && MP_PATH_BYTES <= sizeof path);   /* the engine's path buffer */
+    assert(strlen(mp_slot_path(path, 254)) <= 59u);                    /* browsable: the Storage manager's STM_PATH_MAX */
     assert(MP_SLOTS == 255 && MP_MAX_TRACKS <= 255 && MP_ROWS == MSV_TRACKS - 1u && MP_ROWS + 1u == MSV_TRACKS);
+    /* an empty list is "no songs" only after the scan ended and two quiet looks; a new scan starts over; a list with songs is never "looking" */
+    { unsigned q = 0u;
+      assert(mp_looking(&q, 0u, 1) && mp_looking(&q, 0u, 1)); assert(!mp_looking(&q, 9u, 1));
+      assert(mp_looking(&q, 0u, 0) && !mp_looking(&q, 0u, 0) && !mp_looking(&q, 0u, 0));
+      assert(mp_looking(&q, 0u, 1) && mp_looking(&q, 0u, 0) && !mp_looking(&q, 0u, 0)); }
     /* scan: ends after MP_MISS_STOP missing in a row; a present file resets the count */
     miss = 0; assert(mp_scan_step(&miss, 0) && mp_scan_step(&miss, 0) && mp_scan_step(&miss, 0) && miss == 3u);
     assert(mp_scan_step(&miss, 1) && miss == 0u);

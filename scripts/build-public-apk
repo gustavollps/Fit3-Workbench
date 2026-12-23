@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ "${1:-}" != "--inside-container" ]]; then
   stock=build/firmware-inputs/stock-aza3.bin
-  custom=build/firmware-inputs/out-music-native-3.bin
+  custom=build/firmware-inputs/fit3-firmware-v1.3.bin
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --stock|--custom)
@@ -20,7 +20,7 @@ if [[ "${1:-}" != "--inside-container" ]]; then
 fi
 python3 /opt/fit3-toolkit/src/firmware/validate_fwd.py \
   android/app/build-firmware/assets/firmware/stock-aza3.bin \
-  android/app/build-firmware/assets/firmware/out-music-native-3.bin
+  android/app/build-firmware/assets/firmware/fit3-firmware-v1.3.bin
 python3 - <<'PY'
 import importlib.util, shutil
 from pathlib import Path
@@ -30,7 +30,7 @@ spec.loader.exec_module(module)
 out = Path('android/app/build-public-info/assets/release')
 shutil.rmtree(out.parent, ignore_errors=True)
 out.mkdir(parents=True)
-for source, name in [('docs/release-start-here.md', 'START-HERE.md'), ('LICENSE', 'LICENSE'), ('NOTICE', 'NOTICE')]:
+for source, name in [('LICENSE', 'LICENSE'), ('NOTICE', 'NOTICE')]:
     shutil.copyfile(source, out / name)
 (out / 'THIRD-PARTY-LICENSES.txt').write_bytes(module.third_party_licenses(Path('.')))
 PY
@@ -57,7 +57,7 @@ assert 'PROBE_READ_ANY = false;' in p.read_text(), 'Public APK must disable the 
 PY
 tools="$ANDROID_HOME/build-tools/35.0.0"
 mkdir -p build/public-release
-out=build/public-release/Fit3-Workbench-0.3.0.apk
+out=build/public-release/Fit3-Workbench-0.4.0.apk
 "$tools/zipalign" -f -P 16 4 "$build/outputs/apk/release/app-release-unsigned.apk" build/public-release/aligned.apk
 "$tools/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey \
   --ks-pass "file:$password" \

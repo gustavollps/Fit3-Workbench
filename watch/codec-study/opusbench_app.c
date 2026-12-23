@@ -2,7 +2,7 @@
    fixed-point libopus and to re-encode the result to SBC, with the RTOS tick (lv_tick_get, ms) as the stopwatch. Nothing is played and no Bluetooth is touched.
    Two files must be on the band before it runs (fixed paths, pushed with scripts/band-install push, docs/install.md; storage rows in docs/band-storage.md):
      /user/opusclip.f3oc    the test clip (opuspack.py), about 122 KB for 10 s at 96 kbps
-     /user/opuscodec.f3x    the codec plugin, an F3LB library file (plugin_build.py, header contract in docs/band-storage.md): libopus CELT decoder + libsbc encoder + benchmark thread
+     /user/appdata/music/opuscodec.f3x    the codec plugin, an F3LB library file (plugin_build.py, header contract in docs/band-storage.md): libopus CELT decoder + libsbc encoder + benchmark thread
    The app loads the plugin (header, CRC and ABI checks in f3lb_loader.h, relocation into an app_malloc block of exactly its size), allocates the decoder/SBC/PCM blocks, starts an RTOS thread
    at the Music engine's priority whose entry lives IN THE PLUGIN, then only polls the shared BenchCtx and draws it. The plugin block, the context and the thread stay until the band restarts
    (no thread exit is known, docs/music-app.md "Lifetime"); the clip and the decoder blocks are freed once the run is done. So closing the app is safe, and every further run costs the
@@ -12,9 +12,10 @@
 #include "ui.h"
 #include "codec_api.h"
 #include "f3lb_loader.h"
+#include "../musicdir.h"
 
 #define CLIP_PATH "/user/opusclip.f3oc"
-#define PLUGIN_PATH "/user/opuscodec.f3x"
+#define PLUGIN_PATH MUSIC_DIR "/opuscodec.f3x"
 #define RESULT_PATH "/user/opusbench.txt"
 #define RESULT_MAX 1024u              /* bounded text, far under the 4 KiB read limit of the companion */
 #define PLUGIN_MAX (256u * 1024u)    /* the push cap (BandLibs.CATALOG maxBytes) */

@@ -4,7 +4,8 @@
 #ifndef MUSICREFRESH_H
 #define MUSICREFRESH_H
 #include <stdint.h>
-#define MRF_PATH "/user/musicrefresh.bin"
+#include "musicdir.h"
+#define MRF_PATH MUSIC_DIR "/refresh.bin"
 #define MRF_BYTES 12u
 #define MRF_POLL_MS 10000u
 #define MRF_SCAN_SLOTS 8u

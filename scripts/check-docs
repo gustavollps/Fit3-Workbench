@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
-SKIP = {".git", ".cache", ".research", "build", "node_modules", ".codex-attachments", ".gradle"}
+SKIP = {".git", ".claude", ".cache", ".research", "build", "node_modules", ".codex-attachments", ".gradle"}
 LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 TICK = re.compile(r"`([A-Za-z0-9_./-]+\.md)(?:#[^`]*)?`")
 FENCE = re.compile(r"^```.*?^```", re.S | re.M)
@@ -28,6 +28,12 @@ def docs():
     for p in sorted(ROOT.rglob("*.md")):
         rel = p.relative_to(ROOT)
         if any(part in SKIP for part in rel.parts) or rel.parts[:3] == ("android", "app", "build"):
+            continue
+        # Hidden files and folders (machine-local notes such as .local-*.md) are not project docs.
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        # A nested git checkout (another session's worktree, a clone) is not part of this tree.
+        if any((ROOT.joinpath(*rel.parts[:i]) / ".git").exists() for i in range(1, len(rel.parts))):
             continue
         yield p
 

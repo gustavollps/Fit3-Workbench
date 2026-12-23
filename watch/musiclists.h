@@ -4,7 +4,8 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
-#define ML_PATH "/user/musiclists.bin"
+#include "musicdir.h"
+#define ML_PATH MUSIC_DIR "/lists.bin"
 #define ML_MAX_BYTES 40960u
 #define ML_MAX_LISTS 16u
 #define ML_NAME_BYTES 32u

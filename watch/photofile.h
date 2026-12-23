@@ -1,7 +1,7 @@
 /* Photo app files (docs/photo-app.md), written by the companion (android PhotoFrame.kt, same layouts), read by watch/photo_app.c.
    Freestanding and host-tested (watch/tests/photofile_test.c): no libc, no globals, no float.
 
-   /user/photo0.bin .. /user/photo9.bin (PF_SLOTS files, a ring of the last pictures sent; the companion picks the slot, see photost.bin),
+   PHOTO_DIR (watch/photodir.h) "/photo0.bin" .. "/photo9.bin" (PF_SLOTS files, a ring of the last pictures sent; the companion picks the slot, see photost.bin),
    little endian, each rewritten whole when it gets a new picture:
      0  "PHJ1", sequence and flags, width, height, and reserved zero (as below)
     12  u32 JPEG byte length, bounded by PF_JPEG_MAX
@@ -13,19 +13,20 @@
    per side (PF_SRC_W x PF_SRC_H, "high resolution": shown 2:1 averaged at 1x, native at 2x). A fitted picture touches its box on one side, so
    width > PF_W or height > PF_H means the large box and width <= PF_LOW_W and height <= PF_LOW_H the small one (pf_scale, pf_mul).
 
-   /user/photost.bin, 8 bytes: "PST1", u8 sequence (1..255), u8 code (PF_OK ...), u8 newest slot (0..PF_SLOTS-1: the file holding the
+   PHOTO_DIR "/photost.bin", 8 bytes: "PST1", u8 sequence (1..255), u8 code (PF_OK ...), u8 newest slot (0..PF_SLOTS-1: the file holding the
    newest picture), u8 count (0..PF_SLOTS: pictures kept). The picture before the newest is in the slot before it, wrapping (pf_slot_at).
    Written after the photo file in the same session, so an OK status with sequence s means the newest slot holds a complete picture with
    sequence s. Every status (also an error one) carries the current newest slot and count, so the band finds the kept pictures on open. */
 #ifndef FIT3_PHOTOFILE_H
 #define FIT3_PHOTOFILE_H
+#include "photodir.h"
 
 typedef unsigned char pf_u8; typedef unsigned short pf_u16; typedef unsigned int pf_u32;
 #define PF_FN static __attribute__((unused))
 
-#define PF_SLOTS 10u                    /* pictures kept on the band: /user/photo<slot>.bin */
-#define PF_PATH_LEN 17u                 /* "/user/photoN.bin" and its NUL */
-#define PF_STATUS_PATH "/user/photost.bin"
+#define PF_SLOTS 10u                    /* pictures kept on the band: PHOTO_DIR "/photo<slot>.bin" */
+#define PF_PATH_LEN (sizeof(PHOTO_DIR "/photoN.bin"))   /* a slot path and its NUL */
+#define PF_STATUS_PATH PHOTO_DIR "/photost.bin"
 #define PF_REQUEST "PHOTO"              /* the reply text to the companion notice (android Notifications.PHOTO) */
 #define PF_OPEN "PHOTO OPEN"            /* the app opened (and every PF_BEAT_MS while open): the companion holds a warm band session for the picture transfer (android PhotoWarm) */
 #define PF_CLOSE "PHOTO CLOSE"          /* the app closed: the companion releases that session */
@@ -55,7 +56,7 @@ typedef int pf_i32;
 typedef struct { pf_u32 seq, flags, w, h; const pf_u8 *pal, *idx; } PfImage;
 
 PF_FN void pf_path(char *out, pf_u32 slot) {
-    const char *p = "/user/photo"; pf_u32 i = 0;
+    const char *p = PHOTO_DIR "/photo"; pf_u32 i = 0;
     while (*p) out[i++] = *p++;
     out[i++] = (char)('0' + slot % 10u);
     p = ".bin"; while (*p) out[i++] = *p++;

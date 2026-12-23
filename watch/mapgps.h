@@ -1,4 +1,4 @@
-/* GPS acquisition status the companion writes to /user/mapgps.bin while the band's Map app waits for a fix (docs/map-app.md, "GPS status"):
+/* GPS acquisition status the companion writes to MAP_DIR "/mapgps.bin" (watch/mapdir.h) while the band's Map app waits for a fix (docs/map-app.md, "GPS status"):
    12 bytes little endian: "GPS1", u32 sequence (bumped on every write, also by the phone's 2 s heartbeat), u8 state (0 idle, 1 acquiring,
    2 unavailable, 3 stopped: the phone's answer to "GPS OFF"), u8 reason (0 none, 1 permission denied, 2 location off, 3 no fix before the phone's timeout, 4 no GPS provider, 5 no route on the phone, 6 start from the phone app, 7 more phone permissions needed), u16 zero.
    A short or foreign read is "no record". The first record read after the app opened is only a baseline (a file left by an earlier session is not shown).

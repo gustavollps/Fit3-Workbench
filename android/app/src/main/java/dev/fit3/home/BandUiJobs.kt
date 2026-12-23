@@ -24,7 +24,8 @@ object BandUiJobs {
     /** Position in a queue of band-app actions ("Action 2 of 5"); total 0 or 1 means no queue. Each action keeps its own [progress]. */
     var queueStep = 0; private set
     var queueTotal = 0; private set
-    fun setQueue(step: Int, total: Int) { if (step == queueStep && total == queueTotal) return; queueStep = step; queueTotal = total; notifyListeners() }
+    /** Redraws only during a job: between jobs [begin] redraws, and a redraw after the last one would wipe the result glow on its button. */
+    fun setQueue(step: Int, total: Int) { if (step == queueStep && total == queueTotal) return; queueStep = step; queueTotal = total; if (running) notifyListeners() }
     fun queueText(): String? = if (queueTotal > 1 && queueStep in 1..queueTotal) "Action $queueStep of $queueTotal" else null
     var appTable: List<BandInstall.Slot?>? = null
     var replacement: Pair<BandApps.Entry, List<BandInstall.Slot?>>? = null

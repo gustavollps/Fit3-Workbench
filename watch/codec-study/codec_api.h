@@ -1,5 +1,5 @@
 /* Opus benchmark: the contract between the small band app (opusbench_app.c, a normal .f3x) and the codec PLUGIN
-   (opus_plugin.c: libopus CELT decoder + libsbc encoder, over 50 KB, an F3LB file pushed to /user/opuscodec.f3x and loaded into an app_malloc block).
+   (opus_plugin.c: libopus CELT decoder + libsbc encoder, over 50 KB, an F3LB file pushed to /user/appdata/music/opuscodec.f3x and loaded into an app_malloc block).
    Study code (docs/music-opus.md "Other codecs"); nothing here is wired into watch/build.py or the bundled app set.
    Freestanding C99, 32-bit maths only (the band image has no libgcc). */
 #ifndef CODEC_API_H

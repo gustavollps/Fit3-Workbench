@@ -38,7 +38,7 @@ object PosFeedJob {
 
 /**
  * Foreground service (connectedDevice, plus location unless replaying) that feeds the band's map app: fixes from platform fused, network and GPS providers
- * (no Play Services), [PosFeed] writing /user/mappos.bin through one held band session. A partial wake lock keeps the CPU running with the screen off.
+ * (no Play Services), [PosFeed] writing the map position file ([dev.fit3.home.map.MapPos]) through one held band session. A partial wake lock keeps the CPU running with the screen off.
  */
 class PosFeedService : Service() {
     companion object {

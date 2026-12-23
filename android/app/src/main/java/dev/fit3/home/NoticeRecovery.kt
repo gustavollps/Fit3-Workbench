@@ -42,7 +42,11 @@ object NoticeRecovery {
         val app = context.applicationContext
         ensureMonitor(app)
         var retry = false
+        // Health check of the fast-command service: restart it when the setting is on and it is not running (only when Android allows).
+        runCatching { BleListenService.ensureRunning(app) }
         synchronized(Notifications) {
+            // Opt-in legacy notice: remove a copy left from before it was off by default.
+            if (!Notifications.active(app)) runCatching { app.getSystemService(NotificationManager::class.java).cancel(1) }
             if (health(app) == Health.MISSING) {
                 if (Notifications.claimRestore(app, SystemClock.elapsedRealtime())) {
                     runCatching { Notifications.show(app) }.onFailure { Log.w("NoticeRecovery", "Cannot restore link notification", it); retry = true }
@@ -71,7 +75,7 @@ object NoticeRecovery {
     private fun scheduler(context: Context) = context.getSystemService(JobScheduler::class.java)
     private fun ensureMonitor(context: Context) {
         val scheduler = scheduler(context)
-        if (!Notifications.active(context) && !PosFeedJob.running) {
+        if (!Notifications.active(context) && !PosFeedJob.running && !BleListenService.enabled(context)) {
             scheduler.cancel(PERIODIC_JOB); scheduler.cancel(RETRY_JOB); return
         }
         if (scheduler.getPendingJob(PERIODIC_JOB) == null) {

@@ -19,6 +19,7 @@ static inline int ep_may_decode(uint32_t stack_bytes) { return stack_bytes >= TH
 #define EP_PACE_RUN_MS 10u            /* connecting, streaming, a close in progress or deferred closes to run */
 #define EP_PACE_PAUSED_MS 100u
 #define EP_PACE_IDLE_MS 100u
+#define EP_PACE_DARK_MS 1000u         /* idle or error with the screen off: nobody can tap, so the pacer and the engine sleep longer (docs/resident-services.md) */
 /* bt_pump is wanted while the stream is connecting, streaming or paused (`active`), a close is pending, or deferred channel closes wait for the BT thread */
 static inline int ep_pump_wanted(int active, int close_pending, int reap_any) { return active || close_pending || reap_any; }
 /* post only when wanted and no bt_pump is queued (bt_call asserts when the BT thread's queue is full) */
@@ -26,8 +27,13 @@ static inline int ep_pump_post(int wanted, int pump_posted) { return wanted && !
 /* the engine's pump_kick posts only while no pacer thread runs (the pacer is then the single poster) */
 static inline int ep_kick_posts(int pacer_on, int wanted, int pump_posted) { return !pacer_on && ep_pump_post(wanted, pump_posted); }
 /* the pacer's sleep in ms (the caller multiplies by dly_per_ms: osDelay's unit is not ms): `fast` = connecting or streaming */
-static inline uint32_t ep_pacer_period_ms(int fast, int paused, int close_pending, int reap_any) {
-    return fast || close_pending || reap_any ? EP_PACE_RUN_MS : paused ? EP_PACE_PAUSED_MS : EP_PACE_IDLE_MS;
+static inline uint32_t ep_pacer_period_ms(int fast, int paused, int close_pending, int reap_any, int dark) {
+    return fast || close_pending || reap_any ? EP_PACE_RUN_MS : paused ? EP_PACE_PAUSED_MS : dark ? EP_PACE_DARK_MS : EP_PACE_IDLE_MS;
+}
+/* the engine thread's sleep in ms: `busy` = scanning, hashing, seeking, connecting, streaming or closing; `paused`; `dark` = the screen is off.
+   Idle keeps EP_PACE_IDLE_MS while the screen is on (a tap must not wait up to a second); with the screen off no tap can come, and paused keeps its link cadence. */
+static inline uint32_t ep_engine_period_ms(int busy, int paused, int dark) {
+    return busy ? EP_PACE_RUN_MS : paused ? EP_PACE_PAUSED_MS : dark ? EP_PACE_DARK_MS : EP_PACE_IDLE_MS;
 }
 
 /* The pacer must never spin: a priority-45 thread whose sleep returns early starves the GUI (the engine's one-time dly_calibrate, taken while the GUI builds a screen, can come out far too small; the engine thread itself keeps that calibration).
@@ -38,6 +44,20 @@ static inline uint32_t ep_pacer_adapt(uint32_t units, uint32_t got_ms, uint32_t 
     if (got_ms > want_ms * 2u) return units > 1u ? units / 2u : 1u;
     return units;
 }
+
+/* ---- parking (resident mode; docs/resident-services.md "Park the workers when not in use") ----
+   With nothing to do, no Music screen attached and no lease, the engine waits on its semaphore instead of sleeping in steps. A Music screen
+   gives it on attach. The wait still ends after EP_PARK_BEAT_MS: the BT thread and the firmware hook cannot give it, so the heartbeat bounds
+   any missed wake, and it keeps the request-file poll and the storage refresh alive at one step per beat. The pacer parks while no pump is
+   wanted; the engine gives it when it first wants one. */
+#define EP_PARK_QUIET_MS 15000u       /* idle this long without a break before parking: the log (10 s) and late callbacks settle first */
+#define EP_PARK_BEAT_MS 20000u       /* bounds a parked engine's answer to a song-check request (+ MRF_POLL_MS): the companion's first-answer window is sized from it */
+#define EP_LEASE_UI_MS 180000u        /* awake after a Music screen attaches or closes: covers the start of a transfer opened from the band */
+#define EP_LEASE_XFER_MS 600000u      /* awake after each new MRF2 token: longer than one song's write and check; MRF1 (end of batch) ends it */
+/* a lease is an absolute end tick, compared wrap-safe; renewing never shortens it */
+static inline int ep_lease_on(uint32_t now, uint32_t end) { return (int32_t)(end - now) > 0; }
+static inline uint32_t ep_lease_renew(uint32_t now, uint32_t end, uint32_t len) { return ep_lease_on(now, end) && (int32_t)(end - (now + len)) > 0 ? end : now + len; }
+static inline int ep_engine_park(int quiet, int ui_open, int leased, uint32_t quiet_ms) { return quiet && !ui_open && !leased && quiet_ms >= EP_PARK_QUIET_MS; }
 
 /* Library work must not run while audio or teardown owns the engine. */
 static inline int ep_library_idle(int player_idle, int link_idle, int busy) { return player_idle && link_idle && !busy; }

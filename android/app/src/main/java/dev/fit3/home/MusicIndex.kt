@@ -9,7 +9,7 @@ import java.util.zip.CRC32
  * phone's "On the band" listing ([toSlots]) and clears the Music desync flag. Neither authorizes a write (each destination is read again right
  * before it is written) or marks a transfer verified. */
 object MusicIndex {
-    const val PATH = "/user/musicidx.bin"
+    const val PATH = "${MusicTransfer.DIR}/idx.bin"
     const val MAX_BYTES = 24 * 1024
     const val HEADER = 16
     const val RECORD = 96

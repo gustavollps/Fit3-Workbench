@@ -36,7 +36,7 @@ class MapPins(context: Context) {
     companion object {
         const val MAX = 16
         const val LABEL = 20
-        const val PATH = "/user/maprefs.bin"
+        const val PATH = "${MapSlots.DIR}/maprefs.bin"
         fun encode(map: DecodedMap, pins: List<MapPin>): ByteArray {
             require(pins.size <= MAX)
             val b = ByteBuffer.allocate(16 + MAX * 28).order(ByteOrder.LITTLE_ENDIAN)

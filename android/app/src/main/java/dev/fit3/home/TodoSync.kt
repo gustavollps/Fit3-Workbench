@@ -41,13 +41,13 @@ object TodoSync {
         if (pending != null) {
             // A prior transfer might have succeeded even when its acknowledgement was lost.
             // Compare a digest of the complete file to determine which mapping the band uses.
-            val actual = files.read("/user/todo.dat", 1 shl 20)
+            val actual = files.read(TodoFile.DAT_PATH, 1 shl 20)
             if (actual != null && hashFile(actual).contentEquals(pending.hash)) store.promote() else store.discardPending()
         }
         val old = store.load()
         var applied = 0; var note = "No earlier snapshot on the band."
         if (old != null) {
-            val sav = files.read("/user/todo.sav")
+            val sav = files.read(TodoFile.SAV_PATH)
             val marks = if (sav == null || old.done.size != old.ids.size) null else TodoFile.decodeMarks(sav, old.snapshot, old.done)
             note = when {
                 sav == null -> "The band had no marks."
@@ -75,8 +75,11 @@ object TodoSync {
         val data = TodoFile.encode(id, lists)
         store.prepare(PendingSync.forFile(SyncState(id, kept.flatMap { it.ids }, kept.flatMap { it.done }), data))
         progress(10)
-        files.write("/user/todo.dat", data) { sent, _ -> progress(10 + sent * 40 / data.size) }
-        if (files.read("/user/todo.dat", 1 shl 20) { done, _ -> progress(50 + minOf(done, data.size) * 49 / data.size) }?.contentEquals(data) != true) throw BandFiles.BandException("The band's copy differs from what was sent; try again.")
+        // A band that never ran this To-do build has no folder yet: the Storage manager creates it when it is open on the band (docs/todo-sync.md).
+        BandStorageManager.withAppFolder({ p, n -> files.read(p, n) }, { p, d -> files.write(p, d) }, { Thread.sleep(it) }, "To-do") {
+            files.write(TodoFile.DAT_PATH, data) { sent, _ -> progress(10 + sent * 40 / data.size) }
+        }
+        if (files.read(TodoFile.DAT_PATH, 1 shl 20) { done, _ -> progress(50 + minOf(done, data.size) * 49 / data.size) }?.contentEquals(data) != true) throw BandFiles.BandException("The band's copy differs from what was sent; try again.")
         store.promote()
         return SyncReport(applied, note, kept.size, kept.sumOf { it.ids.size })
     }

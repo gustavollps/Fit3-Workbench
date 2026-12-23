@@ -1,4 +1,4 @@
-/* Opus runtime of the Music engine: loads the codec plugin (/user/opuscodec.f3x, an F3LB file, opuscodec_api.h) into an app_malloc block, allocates the decoder, encoder
+/* Opus runtime of the Music engine: loads the codec plugin (/user/appdata/music/opuscodec.f3x, an F3LB file, opuscodec_api.h) into an app_malloc block, allocates the decoder, encoder
    and feed state in a second block, and hands the engine one OpusRt. Pure logic over callbacks for the file system and the allocator (the band passes f_open/f_read and
    app_malloc, the host test passes memory files and a fake heap), so every failure path is tested. Header-only, C99, 32-bit maths. docs/music-opus.md "Opus playback".
    Memory: two blocks, freed together by opusrt_free; nothing is allocated after load. The two blocks together stay within HG_OPUS_BLOCKS (heapguard.h) and the load is refused while the Map is open
@@ -10,9 +10,10 @@
 #include "opuscodec_api.h"
 #include "opusfeed.h"
 #include "heapguard.h"
+#include "musicdir.h"
 #include "codec-study/f3lb_loader.h"    /* shared with the benchmark app (unmodified): header and CRC checks, relocation */
 
-#define OR_PLUGIN_PATH "/user/opuscodec.f3x"
+#define OR_PLUGIN_PATH MUSIC_DIR "/opuscodec.f3x"    /* moved from /user/opuscodec.f3x by the companion (BandMigration.MUSIC) */
 #define OR_PLUGIN_MAX (80u * 1024u)     /* the largest plugin file the engine maps (header included); the current build is 58,370 B. The companion's push cap (BandLibs.CATALOG maxBytes) is larger: a bigger file is refused here, not on the band's disk */
 #define OR_DEC_MAX (64u * 1024u)        /* sanity bounds on what the plugin reports (decoder state is about 18 KB) */
 #define OR_SBC_MAX (4u * 1024u)

@@ -47,7 +47,8 @@ int main(void) {
         wc_promote(&z, (unsigned)at(&z, 1));                             /* 1 reopened: 2 is now the oldest */
         put(&z, 99, 0); assert(at(&z, 2) == -1 && at(&z, 1) >= 0 && at(&z, 99) >= 0);
     }
-    { char p[16]; wc_path(p, 0); assert(!strcmp(p, "/user/wac0.bin")); wc_path(p, 19); assert(!strcmp(p, "/user/wac19.bin")); wc_path(p, 7); assert(!strcmp(p, "/user/wac7.bin")); }
+    { char p[WC_PATH_LEN]; wc_path(p, 0); assert(!strcmp(p, "/user/appdata/whatsapp/wac0.bin")); wc_path(p, 19); assert(!strcmp(p, "/user/appdata/whatsapp/wac19.bin")); assert(strlen(p) + 1u == WC_PATH_LEN);
+      wc_path(p, 7); assert(!strcmp(p, "/user/appdata/whatsapp/wac7.bin")); assert(strlen(WC_INDEX_PATH) <= 59u); }
     puts("wacache: PASS");
     return 0;
 }

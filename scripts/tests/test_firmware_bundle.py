@@ -19,7 +19,7 @@ class FirmwareBundleTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.data = {"stock-aza3.bin": b"stock", "out-music-native-3.bin": b"custom"}
+        self.data = {"stock-aza3.bin": b"stock", "fit3-firmware-v1.3.bin": b"custom"}
         self.sources = {}
         for name, data in self.data.items():
             source = self.root / name
@@ -37,7 +37,7 @@ class FirmwareBundleTests(unittest.TestCase):
         self.apk = self.root / "companion.apk"
 
     def stage(self, **kwargs):
-        return firmware.stage(self.sources["stock-aza3.bin"], self.sources["out-music-native-3.bin"], root=self.root, **kwargs)
+        return firmware.stage(self.sources["stock-aza3.bin"], self.sources["fit3-firmware-v1.3.bin"], root=self.root, **kwargs)
 
     def write_apk(self, data=None):
         with zipfile.ZipFile(self.apk, "w") as archive:
@@ -55,10 +55,10 @@ class FirmwareBundleTests(unittest.TestCase):
 
     def test_bad_source_does_not_replace_previous_valid_stage(self):
         self.stage()
-        self.sources["out-music-native-3.bin"].write_bytes(b"CUSTOM")
+        self.sources["fit3-firmware-v1.3.bin"].write_bytes(b"CUSTOM")
         with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
             self.stage()
-        self.assertEqual(self.data["out-music-native-3.bin"], (self.destination / "out-music-native-3.bin").read_bytes())
+        self.assertEqual(self.data["fit3-firmware-v1.3.bin"], (self.destination / "fit3-firmware-v1.3.bin").read_bytes())
 
     def test_wrong_size_rejected_before_staging(self):
         self.sources["stock-aza3.bin"].write_bytes(b"shorter than expected")

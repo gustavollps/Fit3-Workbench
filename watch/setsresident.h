@@ -3,11 +3,12 @@
 /* Single GUI producer, single worker consumer. Worker owns model. Snapshot is
    published with a sequence counter; commands are published before wr. */
 #include "sets.h"
+#include "gesture.h"
 #define SR_QUEUE 8u
 #define SR_MAGIC 0x31525353u
-#define SR_ABI 4u
-#define SR_IMAGE_MAX 0x3000u
-#define SR_RELOC_MAX 0x800u
+#define SR_ABI 7u                     /* 7: pause, and punches */
+#define SR_IMAGE_MAX 0x3800u
+#define SR_RELOC_MAX 0x200u
 #define SR_STACK 4096u
 #define SR_SLOT_ADDR 0x200f6becu
 #define SR_SLOT_FLASH 0x2c3af908u
@@ -19,7 +20,13 @@
 #define SR_EMIL_WAKE 16u
 #define SR_EMIL_LOAD_END 32u
 #define SR_EMIL_EX_END 64u
-enum { SR_START=1, SR_ACTION=2, SR_STOP=3, SR_EMIL_START=4, SR_EMIL_PAUSE=5, SR_EMIL_STOP=6, SR_EMIL_SKIP=7 };
+#define SR_PUNCH 128u                 /* a double punch was recognised */
+/* Double punches (gesture.h, docs/gestures.md "Set timer") */
+#define SR_PUNCH_HZ 50u
+#define SR_PUNCH_FRESH_MS 2000u       /* longer than a gesture and its delivery: see sr_punch */
+#define SR_LISTEN_CAP_MS 900000u      /* a workout nobody touched for 15 min stops listening, to spare the battery; the longest rest is 10 min */
+#define SR_DEAF_MS 3000u              /* no sample for this long: subscribe again */
+enum { SR_START=1, SR_ACTION=2, SR_STOP=3, SR_EMIL_START=4, SR_EMIL_PAUSE=5, SR_EMIL_STOP=6, SR_EMIL_SKIP=7, SR_FINISH=8, SR_PAUSE=9 };
 typedef struct { st_u32 op, now, check; SetsState initial; } SrCommand;
 typedef struct { st_u32 started, left; st_u8 running, paused, done, exercise, repetition, rest, preparing; } SrEmil;
 typedef struct {
@@ -36,6 +43,10 @@ typedef struct {
     void *image, *thread;
     void *volatile signal;
     st_u8 signal_initialized;
+    /* The sensor-hub task writes punch, heard, punch_kind and punch_wr while listen is set; the worker owns the rest. */
+    GsPunches punch;
+    volatile st_u32 listen, heard, active_at, punch_kind, punch_wr;
+    st_u32 punch_rd, subscribed;
     st_u32 image_size, reloc_len, app_off;
     struct { const char *name; st_u32 attr_bits; void *cb_mem; st_u32 cb_size; void *stack_mem; st_u32 stack_size; int priority; st_u32 tz_module, reserved; } attr;
 } SetsResident;
@@ -44,7 +55,7 @@ typedef char sr_size_bound[(sizeof(SetsResident)+SR_IMAGE_MAX+SR_RELOC_MAX+SR_ST
 static int sr_send_checked(SetsResident *r, st_u32 op, st_u32 now, const SetsState *initial, st_u32 emil_key) {
     st_u32 w=r->wr; SrCommand *c;
     if (w-r->rd>=SR_QUEUE) return 0;
-    c=&r->q[w%SR_QUEUE]; c->op=op; c->now=now; c->check=op==SR_EMIL_SKIP ? emil_key : (op==SR_ACTION && initial!=0);
+    c=&r->q[w%SR_QUEUE]; c->op=op; c->now=now; c->check=op==SR_EMIL_SKIP ? emil_key : ((op==SR_ACTION || op==SR_FINISH || op==SR_STOP) && initial!=0);
     if (initial) c->initial=*initial;
     SR_BARRIER(); r->wr=w+1u; return 1;
 }
@@ -73,10 +84,39 @@ static int sr_emil_snapshot(SetsResident *r, SrEmil *out) {
 /* Compare the identity of the interval the user actually saw, not just its
    phase: two consecutive series can both be WORK or REST. */
 static int sr_same_interval(const SetsState *a, const SetsState *b) {
-    return a->phase==b->phase && a->series==b->series && a->side==b->side && a->phase_start==b->phase_start;
+    return a->phase==b->phase && a->series==b->series && a->side==b->side && a->phase_start==b->phase_start && a->paused==b->paused;
+}
+/* The main button: end the set, start the next one, resume, or restart from the done screen. */
+static void sr_main_action(SetsState *m, st_u32 now) {
+    if (m->paused) st_resume(m,now);
+    else if (m->phase==ST_WORK) st_series_done(m,now);
+    else if (m->phase==ST_REST) st_skip_rest(m,now);
+    else if (m->phase==ST_READY) st_working(m,now);
+    else if (m->phase==ST_DONE) st_start(m,now);   /* Again: the same workout from set 1 */
+}
+/* Side punch: pause. Forward punch: the main button. Nothing stops the workout and nothing happens outside it.
+   A punch made just before a timed interval ran out arrives after it; it was not meant for the new interval, so a forward
+   punch is ignored that early. READY is the exception: starting the set is what it asked for either way. */
+static int sr_punch(SetsState *m, st_u32 kind, st_u32 now) {
+    if (!st_active(m) || kind==GS_NONE) return 0;
+    if (kind==GS_SIDE) st_pause(m,now);
+    else if (m->paused || m->phase==ST_READY || now-m->phase_start>=SR_PUNCH_FRESH_MS) sr_main_action(m,now);
+    return (int)SR_PUNCH;
+}
+static int sr_wants_punches(const SetsResident *r, st_u32 now) {
+    return st_active(&r->model) && ((int)(now-r->active_at)<0 || now-r->active_at<SR_LISTEN_CAP_MS);
+}
+/* One accelerometer sample, on the sensor-hub task. 1: wake the worker. */
+static int sr_hear(SetsResident *r, int x, int y, int z, st_u32 now) {
+    st_u32 kind;
+    if (!r->listen) return 0;
+    r->heard=now; kind=gs_punches(&r->punch,x,y,z);
+    if (!kind) return 0;
+    r->punch_kind=kind; SR_BARRIER(); r->punch_wr++; return 1;
 }
 static int sr_advance(SetsState *m, st_u32 now) {
     int buzz=0, i;
+    if (m->paused) return 0;
     /* A tap can be preempted after reading the clock, while the worker
        advances into a later interval. Do not interpret that old timestamp as
        an unsigned wraparound and immediately expire the new interval. */
@@ -142,6 +182,19 @@ static int sr_emil_keep_awake(const SrEmil *e, st_u32 now) {
     elapsed=(int)(now-e->started)>=0 ? now-e->started : 0;
     return elapsed<e->left && e->left-elapsed<=5000u;
 }
+/* The worker's next wait in ms, or SR_PARK: wait for a GUI command with no timeout (docs/resident-services.md "Park the workers").
+   Emil running (not paused): 200 ms, to not skip a second boundary. A timed Sets phase: 1 s (a timed work interval, a rest, READY while its
+   repeat alerts last). Everything else parks: setup or done, an untimed work interval, READY past ST_ALERT_CAP_MS (silent until "Working"),
+   a paused workout, with Emil stopped, paused or done. Nothing there changes without a command or a punch, and both give the semaphore. */
+#define SR_PARK 0xffffffffu
+static st_u32 sr_period_ms(const SetsState *m, const SrEmil *e, st_u32 now) {
+    if (e->running && !e->paused) return 200u;
+    if (m->paused) return SR_PARK;
+    if (m->phase==ST_REST) return 1000u;
+    if (m->phase==ST_WORK && st_current_work(m)) return 1000u;
+    if (m->phase==ST_READY && ((int)(now-m->phase_start)<0 || now-m->phase_start<ST_ALERT_CAP_MS)) return 1000u;
+    return SR_PARK;
+}
 static void sr_publish_all(SetsResident *r) {
     r->seq++; SR_BARRIER(); r->published=r->model; r->published_emil=r->emil; SR_BARRIER(); r->seq++;
 }
@@ -150,6 +203,7 @@ static void sr_publish_all(SetsResident *r) {
 static int sr_step(SetsResident *r, st_u32 now) {
     int buzz=0; unsigned ebuzz=0; st_u32 rd=r->rd, end=r->wr;
     if (end-rd>SR_QUEUE) { r->rd=end; return 0; }
+    if (rd!=end) r->active_at=now;
     while (rd!=end) {
         SrCommand *c=&r->q[rd%SR_QUEUE]; SR_BARRIER();
         if ((int)(c->now-now)>0) now=c->now; /* producer may preempt after now was read */
@@ -157,7 +211,8 @@ static int sr_step(SetsResident *r, st_u32 now) {
         ebuzz |= sr_emil_advance(&r->emil,c->now);
         if (c->op==SR_START && (r->model.phase==ST_SETUP || r->model.phase==ST_DONE)) {
             r->model=c->initial; st_start(&r->model,c->now);
-        } else if (c->op==SR_STOP) { st_reset(&r->model); buzz=0; }
+        } else if (c->op==SR_STOP) { if (!c->check || sr_same_interval(&r->model,&c->initial)) { st_reset(&r->model); buzz=0; } }
+        else if (c->op==SR_PAUSE) st_pause(&r->model,c->now);
         else if (c->op==SR_EMIL_START) {
             if (r->emil.done || (!r->emil.running && !r->emil.paused)) { r->emil.started=0; r->emil.left=5000u; r->emil.running=0; r->emil.paused=0; r->emil.done=0; r->emil.exercise=0; r->emil.repetition=0; r->emil.rest=0; r->emil.preparing=1; ebuzz|=SR_EMIL_SHORT|SR_EMIL_WAKE; }
             if (!r->emil.running || r->emil.paused) { r->emil.running=1; r->emil.paused=0; r->emil.started=c->now; }
@@ -170,15 +225,16 @@ static int sr_step(SetsResident *r, st_u32 now) {
                 if (!r->emil.running) r->emil.paused=0;
             }
         } else if (c->op==SR_EMIL_STOP) { ebuzz=0; r->emil.started=0; r->emil.left=10000u; r->emil.running=0; r->emil.paused=0; r->emil.done=0; r->emil.exercise=0; r->emil.repetition=0; r->emil.rest=0; r->emil.preparing=0; }
-        else if (c->op==SR_ACTION && (!c->check || sr_same_interval(&r->model,&c->initial))) {
-            if (r->model.phase==ST_WORK) st_series_done(&r->model,c->now);
-            else if (r->model.phase==ST_REST) st_skip_rest(&r->model,c->now);
-            else if (r->model.phase==ST_READY) st_working(&r->model,c->now);
-            else if (r->model.phase==ST_DONE) st_reset(&r->model);
-        }
+        else if (c->op==SR_ACTION && (!c->check || sr_same_interval(&r->model,&c->initial))) sr_main_action(&r->model,c->now);
+        else if (c->op==SR_FINISH && (!c->check || sr_same_interval(&r->model,&c->initial))) st_finish(&r->model,c->now);
         rd++;
     }
     buzz |= sr_advance(&r->model,now);
+    if (r->punch_wr!=r->punch_rd) {
+        r->punch_rd=r->punch_wr; SR_BARRIER();
+        buzz |= sr_punch(&r->model,r->punch_kind,now);
+    }
+    if (buzz) r->active_at=now;
     ebuzz|=sr_emil_advance(&r->emil,now);
     sr_publish_all(r); SR_BARRIER(); r->rd=rd; return buzz | (int)ebuzz;
 }

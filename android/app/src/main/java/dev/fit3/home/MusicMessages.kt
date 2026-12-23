@@ -13,14 +13,25 @@ object MusicMessages {
     const val INDEX_OUTDATED = "The Music app on the band is out of date. Update it in the Band apps tab, then open Music on the band once."
     /** Failures fixed on the band itself (open or update its Music app); the companion shows them with a Try again button. */
     val BAND_APP_HINTS = setOf(INDEX_TIMEOUT, INDEX_OUTDATED, NO_STORAGE_READING)
+    /** A write into the Music data folder found it missing (BandFiles.AppDataFolderMissing): a band that has never run this Music build. Nothing was sent; the send toast carries it. */
+    const val FOLDER_MISSING = "The band has no Music folder yet. Open Music on the band once so it can create it, then send again."
     const val NO_SLOTS = "No free song slots on the band. Remove songs to free slots."
-    const val NO_SPACE = "Not enough space on the band. Remove songs to free space."
-    const val NO_STORAGE_READING = "Open Music on the band once, then try again."
-    const val CHANGED = "Songs on the band changed. Check the selection and try again."
+    const val NO_SPACE = "Not enough space on the band. Remove songs to free space (the Storage tab shows what is left)."
+    const val NO_STORAGE_READING = "Open Music or the Storage manager on the band once, then try again (Storage tab)."
+    /** The band's answer to opening its storage file is its generic file error even after [SPACE_TRIES] fresh sessions: it is not serving files right now (seen just after the position feed's long session) or the file does not exist yet: the band's generic file error does not tell which. */
+    const val STORAGE_FILE_REFUSED = "The band did not open its storage file. Open Music on the band once; if the GPS link is on, turn it off and wait a few seconds. Then try again."
+    const val SPACE_TRIES = 4
+    const val SPACE_RETRY_MS = 4_000L
+    const val CHANGED ="Songs on the band changed. Check the selection and try again."
     /** Before the one automatic new read after a send found a slot not as listed; the send then continues. */
     const val RECHECK = "Songs on the band changed. Checking the band again…"
-    /** The band answered no hash request: the songs are read back instead, which is slow. */
-    const val SLOW_CHECK = "Checking the songs will take a while. Open Music on the band once to make it much faster."
+    /** The popup while the band answers no hash request (MusicHashVerify.NoAnswer); the check goes on by itself once Music runs on the band. */
+    const val NO_ANSWER_TITLE = "Band not answering"
+    const val NO_ANSWER = "The band has not answered the song check. Its Music app has probably not run since the band restarted.\n\n" +
+        "Open Music on the band: the check then continues by itself and this message closes.\n\n" +
+        "Or read every song back from the band instead, which is slow."
+    const val NO_ANSWER_WAIT = "Keep waiting"
+    const val NO_ANSWER_READ_BACK = "Read back now"
     const val GENERIC = "Could not finish. Try again."
 
     private fun songs(n: Int) = if (n == 1) "1 song" else "$n songs"
@@ -38,6 +49,7 @@ object MusicMessages {
         }
         is MusicBand.ListingChanged -> CHANGED
         is UserError -> e.message ?: GENERIC
+        is BandFiles.AppDataFolderMissing -> FOLDER_MISSING
         is BandFiles.WriteNotStarted -> if (e.message?.startsWith("Not enough space") == true) NO_SPACE else GENERIC
         else -> GENERIC
     }

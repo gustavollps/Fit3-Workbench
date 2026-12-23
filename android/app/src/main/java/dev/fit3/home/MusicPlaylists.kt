@@ -7,7 +7,7 @@ import java.util.zip.CRC32
 
 /** Bounded shared playlist file, as parsed by watch/musiclists.h. */
 object MusicPlaylists {
-    const val PATH = "/user/musiclists.bin"
+    const val PATH = "${MusicTransfer.DIR}/lists.bin"
     const val MAX_BYTES = 40960
     const val MAX_LISTS = 16
     const val MAX_SONGS = 255

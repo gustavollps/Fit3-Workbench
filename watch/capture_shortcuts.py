@@ -14,13 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import shortcuts_cfg as SCFG
 
 _src = (Path(__file__).resolve().parent / "capture_tile.py").read_text().split("# ---- 1. stock creation order")[0]
-_old = 's = Tile({HOME_PATH: HOME, TODO_PATH: TODO_APP, "/user/todo.dat": GOLDEN_DAT})'
+_old = 's = Tile({HOME_PATH: HOME, TODO_PATH: TODO_APP, "/user/appdata/todo/todo.dat": GOLDEN_DAT})'
 assert _old in _src
 _B = Path(__file__).resolve().parent.parent / "build/watch"
 # slot 0 Home controls, 1 Sets timer, 2 Level, 3 Shortcuts (this app), 4 a damaged To-do (valid header, failing CRC: added below), 5 Sensor probe, 6 To-do, 7 Notice dump, 8 Map probe, 9 nothing, 10 a damaged header
 _FILES = {1: "sets_timer", 2: "level", 3: "shortcuts", 5: "sensor_probe", 7: "notice_dump", 8: "map_probe"}
 _extra = "".join(', "/user/hub/a%02d.f3x": (Path(%r) / "%s.f3x").read_bytes()' % (k, str(_B), v) for k, v in _FILES.items())
-_src = _src.replace(_old, 's = Tile({HOME_PATH: HOME, TODO_PATH: TODO_APP, "/user/todo.dat": GOLDEN_DAT%s})' % _extra)
+_src = _src.replace(_old, 's = Tile({HOME_PATH: HOME, TODO_PATH: TODO_APP, "/user/appdata/todo/todo.dat": GOLDEN_DAT%s})' % _extra)
 exec(compile(_src, "capture_tile.py", "exec"), globals())
 
 CFG = "/user/shortcuts.cfg"
@@ -40,7 +40,7 @@ _open0 = s.file_open
 def _open(em):
     if e.cstr(em.arg(0)) == CFG and e.cstr(em.arg(1)) == "w":
         if s.cfg_fail: return 0xfffffffe
-        s.writable = lambda path: path in (CFG, "/user/todo.sav")
+        s.writable = lambda path: path in (CFG, "/user/appdata/todo/todo.sav")
         return _open0(em)
     return _open0(em)
 def _close(em):
@@ -138,7 +138,8 @@ kitchen = next(c for c in subtree(inner) if e.u32(c) == A["label_class"] and e.c
 shotp(scr, "inner-home.png")
 s.linked = 1; s.notices = [(70009, 40, "dev.fit3.home", "Fit3 Home Control", "Control lights")]; s.sent.clear(); s.opens.clear()
 tap(scr, *center(kitchen))
-ok(s.sent == [(40, "KITCHEN")] and s.opens == [], "a tap inside the launched app ran its handler (reply KITCHEN sent), the tile opened no window")
+import re
+ok(len(s.sent) == 1 and s.sent[0][0] == 0xFFFFFFFE and re.fullmatch(r"F3C1:[0-9A-F]{2}:01", s.sent[0][1]) and s.opens == [], "a tap inside the launched app ran its handler (BLE frame for Kitchen sent, seq 0xFFFFFFFE), the tile opened no window")
 pump(41_000)
 t = tap(scr, 128, 10)
 ok(t == bar and vis(fr) and not vis(inner) and not vis(bar) and children(e, inner) == [], "the back strip closed the inner app: grid shown, inner container emptied")

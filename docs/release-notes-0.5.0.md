@@ -17,7 +17,7 @@ Experimental companion, band apps and custom firmware for the Galaxy Fit3 **SM-R
 2. In **Band apps**, update **Sets timer** and **Home controls**, then restart the band.
 3. Install **Reader** and open it once on the band before sending the first document.
 
-Coming from v0.3 or older? Follow the [v0.4 update steps](https://github.com/gustavollps/Fit3-Workbench/releases/tag/v0.4) too.
+**Coming from v0.3 or older?** You don't need to install v0.4 first. In **Band apps**, update **Storage manager** first, then your other apps. Then restart the band. The new versions keep their files in new folders, so the companion offers to **Migrate** your songs, maps, pictures and lists. This is optional and only keeps your existing data: to start fresh, choose **Delete old data** instead. Either way, open Storage manager on the band first, and restart the band when it finishes.
 
 ## Firmware
 

@@ -770,6 +770,11 @@
    "file_sha256": "ce577617625dd9f25615be3bccb311d93fdeb941812f41fb0b39f9002a950b33",
    "sha256": "ada5828632ff84bc53c6854a4250fb3e350996229709936184449549d6dbee9c",
    "version": "1.10"
+  },
+  {
+   "file_sha256": "b53bfb17499693451406fc3329cd62b6f2cb6fa1debe56bc3e6836f8b2d7ff9e",
+   "sha256": "3da9937b20c49dd9592a5c522483b1f7bedfa0e9588eb846e2fa48fedf451ccd",
+   "version": "1.11"
   }
  ],
  "Shortcuts": [

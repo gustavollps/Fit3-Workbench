@@ -364,8 +364,8 @@ static void saved_open(Sets *s, u32 n) {
         still(mk_text(o,122,4,110,FT_TINY,C_WHITE,ALIGN_RIGHT,b));
     }
     s->sv_hint=still(mk_text(d,6,206,244,FT_TINY,C_MUTED,ALIGN_CENTER,"Install the Keyboard\napp to type a name")); show_flag(s->sv_hint,0);
-    s->sv_name=mk_pill(d,6,s->pill_y-60,120,"Rename",0,saved_click,s);
-    s->sv_del=mk_pill(d,130,s->pill_y-60,120,"Delete",&s->l_sv_del,saved_click,s);
+    s->sv_name=mk_pill(d,6,s->pill_y-60,120,"Rename",0,saved_click,s); set_bg_color(s->sv_name,C_CARD);
+    s->sv_del=mk_pill(d,130,s->pill_y-60,120,"Delete",&s->l_sv_del,saved_click,s); set_bg_color(s->sv_del,C_CARD);
     s->sv_use=mk_pill(d,6,s->pill_y,154,"Use",0,saved_click,s); set_bg_color(s->sv_use,SETS_CYAN);
     s->sv_back=mk_pill(d,166,s->pill_y,84,"Back",0,saved_click,s); set_bg_color(s->sv_back,C_CARD);
 }

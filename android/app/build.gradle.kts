@@ -13,7 +13,7 @@ android {
     namespace = "dev.fit3.home"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
-    defaultConfig { applicationId = if (maker) "dev.fit3.home.maker" else "dev.fit3.home"; minSdk = 26; targetSdk = 35; testInstrumentationRunner = providers.gradleProperty("fit3TestRunner").getOrElse("dev.fit3.home.SafePingInstrumentation"); manifestPlaceholders["appLabel"] = if (maker) "Fit 3 Maker" else "@string/app_name"; versionCode = 4; versionName = "0.4.0" }
+    defaultConfig { applicationId = if (maker) "dev.fit3.home.maker" else "dev.fit3.home"; minSdk = 26; targetSdk = 35; testInstrumentationRunner = providers.gradleProperty("fit3TestRunner").getOrElse("dev.fit3.home.SafePingInstrumentation"); manifestPlaceholders["appLabel"] = if (maker) "Fit 3 Maker" else "@string/app_name"; versionCode = 5; versionName = "0.5.0" }
     if (personalDirectory != null) {
         require(personalDirectory.isDirectory) { "Private provisioning directory is missing" }
         // Only the private Tuya cloud asset (imported once into encrypted storage on first launch).

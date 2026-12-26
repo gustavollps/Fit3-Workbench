@@ -8,9 +8,9 @@ patching and installation can make a device unusable; use at your own risk.
 ## Download
 
 See [GitHub releases](https://github.com/gustavollps/Fit3-Workbench/releases) for
-downloadable builds. The companion APK includes all 17 regular band apps,
-community stock AZA3 firmware and the latest catalogued custom firmware. The
-optional ZIP also supplies those files separately for computer-based flashing.
+downloadable builds. The companion APK includes all 18 regular band apps,
+community stock AZA3 firmware and the latest catalogued custom firmware, which is
+also a separate download. See [all features](#band-apps).
 Read the [setup guide](docs/release-start-here.md) first: the first flash from
 stock needs a factory reset and works from the companion alone (confirmed by a
 user on a stock band) or from a computer. Firmware is experimental, contains
@@ -62,7 +62,7 @@ local Routes key, signs it and checks its bundled apps. Back up both ignored
 `.cache/signing/v01-release.keystore` and `.cache/signing/v01-release.pass`
 privately: subsequent public updates must use this same key. Never upload them.
 
-For v0.4, publish the verified `build/public-release/Fit3-Workbench-0.4.0.apk`,
+For v0.5, publish the verified `build/public-release/Fit3-Workbench-0.5.0.apk`,
 `fit3-firmware-v1.3.bin` and their checksums. The companion loads only the stock
 file from the APK, so the custom firmware is also a separate download. Review release
 notes and device validation before publishing. Building does not push or
@@ -164,3 +164,23 @@ The companion includes local to-do lists. See the [documentation index](docs/REA
 | **Keyboard** | Reply keyboard for notifications: types a short reply with swipe or taps and predicts words in Portuguese or English.<ul><li>QWERTY with swipe typing and word chips, or a T9 pad with predictions or multi-tap</li><li>Symbols page; accents come from the predicted words</li><li>Brazilian Portuguese or English, switched with the language chip</li><li>Opens from the notification &quot;Write reply&quot; row and sends the text as the reply</li><li>Phone: choose the reply keyboard and the dictionaries to install</li></ul><br><b>Credits:</b> Based on <a href="https://github.com/z4hida1i/fit3-ask-ai">Ask AI for Galaxy Fit3</a> by <a href="https://github.com/z4hida1i">z4hida1i</a> (keyboard screen and swipe recognizer), and built with <a href="https://github.com/yksen/fit3-toolkit">fit3-toolkit</a> by yksen (band UI headers, app builder, accent font). | <img src="docs/catalog/img/band/keyboard/01-qwerty.png" width="128" alt="QWERTY with &quot;nao&quot; typed and the chips nao / na / no above the keys; T9, space and Send on the bottom row."> |
 | **WhatsApp viewer** | Shows the pictures sent in WhatsApp notifications on the band.<ul><li>Lists the WhatsApp notifications that carry a picture</li><li>Opens a picture; a double tap zooms and arrows step through stacked pictures</li><li>History of earlier pictures</li><li>Arms the WhatsApp notification action after each reset</li></ul> | <img src="docs/catalog/img/band/whatsapp-viewer/01-list.png" width="128" alt="WhatsApp notices: the sample contacts Sam and Alex, Scan, Next and History buttons."> |
 <!-- CATALOG:END -->
+
+### Also included
+
+**More band apps**
+
+- **Battery:** battery graph, drain per day, last charge and estimated time left.
+- **ntfy viewer:** ntfy notifications and their pictures.
+- **Storage manager:** lets the companion browse, upload, download, move and delete files on the band.
+- **Counter, Dice, Tennis Score and Mars Production:** small apps from [fit3-toolkit](https://github.com/yksen/fit3-toolkit).
+
+**Custom firmware**
+
+- Application Hub in place of World Clock, with 16 app slots, and five tiles that can each show a band app.
+- Caller name on the call screen for WhatsApp and phone calls (v1.3).
+- **Write reply** row on notifications, opening the keyboard app you choose (v1.2 or newer).
+
+**Companion**
+
+- Installs, updates and removes band apps in a queue, and adds custom apps from a `.f3x` file.
+- Flashes firmware over Bluetooth, with verification before you install it.

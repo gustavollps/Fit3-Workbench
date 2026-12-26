@@ -33,6 +33,7 @@ parser.add_argument("--space-probe-out", type=Path, default=Path("build/watch/sp
 parser.add_argument("--opus-bench-out", type=Path, default=Path("build/watch/opus_bench.f3x"))
 parser.add_argument("--flag-arm-out", type=Path, default=Path("build/watch/flag_arm.f3x"))
 parser.add_argument("--gps-pin-check-out", type=Path, default=Path("build/watch/gps_pin_check.f3x"))
+parser.add_argument("--reader-out", type=Path, default=Path("build/watch/reader_app.f3x"))
 parser.add_argument("--photo-out", type=Path, default=Path("build/watch/photo_app.f3x"))
 parser.add_argument("--whatsapp-viewer-out", type=Path, default=Path("build/watch/whatsapp_viewer.f3x"))
 parser.add_argument("--ntfy-viewer-out", type=Path, default=Path("build/watch/ntfy_viewer.f3x"))
@@ -47,7 +48,7 @@ APP_OUTPUTS = {
     "notice_dump": "notice_dump_out", "shortcuts": "shortcuts_out", "gps_pin_test": "gps_pin_test_out",
     "tick_test": "tick_test_out", "tick_fault": "tick_fault_out", "flag_probe": "flag_probe_out",
     "bt_probe": "bt_probe_out", "list_probe": "list_probe_out", "space_probe": "space_probe_out", "fs_probe": "fs_probe_out", "gesture_probe": "gesture_probe_out", "flag_arm": "flag_arm_out",
-    "gps_pin_check": "gps_pin_check_out", "photo_app": "photo_out", "whatsapp_viewer": "whatsapp_viewer_out", "ntfy_viewer": "ntfy_viewer_out", "battery": "battery_out", "music_app": "music_out", "opus_bench": "opus_bench_out",
+    "gps_pin_check": "gps_pin_check_out", "photo_app": "photo_out", "reader_app": "reader_out", "whatsapp_viewer": "whatsapp_viewer_out", "ntfy_viewer": "ntfy_viewer_out", "battery": "battery_out", "music_app": "music_out", "opus_bench": "opus_bench_out",
 }
 parser.add_argument("--only", choices=APP_OUTPUTS, help="build only this app (use the bundle filename stem)")
 parser.add_argument("--single-out", type=Path, help="output path for --only")
@@ -430,6 +431,17 @@ if not args.only or args.only == "photo_app":
     photo = Path(__file__).resolve().parent / "photo_app.c"
     subprocess.run(["python3", "-I", str(builder), str(photo), str(args.photo_out.resolve()), "--name", "Photo", "--icon", str(icon)], check=True)
     subprocess.run(["python3", "-I", str(builder), "--check", str(args.photo_out.resolve())], check=True)
+# Reader (docs/reader-app.md): an open book on indigo.
+if not args.only or args.only == "reader_app":
+    icon = args.reader_out.resolve().with_suffix(".png")
+    d = IconDraw()
+    d.ellipse((0, 0, 63, 63), fill=(63, 81, 181))
+    d.polygon([(12, 18), (30, 22), (30, 48), (12, 44)], fill=(255, 255, 255))
+    d.polygon([(52, 18), (34, 22), (34, 48), (52, 44)], fill=(255, 255, 255))
+    d.save(icon)
+    reader = Path(__file__).resolve().parent / "reader_app.c"
+    subprocess.run(["python3", "-I", str(builder), str(reader), str(args.reader_out.resolve()), "--name", "Reader", "--icon", str(icon)], check=True)
+    subprocess.run(["python3", "-I", str(builder), "--check", str(args.reader_out.resolve())], check=True)
 # Exploratory WhatsApp notice list; does not guess a photo for a selected notice.
 if not args.only or args.only == "whatsapp_viewer":
     icon = args.whatsapp_viewer_out.resolve().with_suffix(".png")

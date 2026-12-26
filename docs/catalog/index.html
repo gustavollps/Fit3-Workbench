@@ -41,6 +41,7 @@ figure button{display:block;width:100%;padding:0;border:0;background:none;cursor
 figure img{display:block;width:100%;height:auto;background:var(--shot);border-radius:10px;border:1px solid var(--line)}
 figcaption{font-size:.8rem;color:var(--mute);margin-top:4px}
 .links a{margin-right:12px;font-size:.9rem}
+.credit{font-size:.9rem}
 .none{color:var(--mute);font-style:italic;font-size:.9rem}
 dialog{border:0;border-radius:12px;padding:10px;max-width:92vw;background:var(--card);color:var(--ink)}
 dialog::backdrop{background:#000a}
@@ -622,6 +623,7 @@ details.group>summary{cursor:pointer}
    "summary": "Workout timer for sets, sides and rest periods, with a built-in climbing routine.",
    "features": [
     "Setup of sets, rest and optional timed sides",
+    "Up to five saved sets, named by number or typed with the Keyboard app",
     "Working, rest countdown and ready warning",
     "Pause and Resume, by button or by punching twice towards the screen side",
     "Punch twice forward for the main button, also with the screen off",
@@ -671,6 +673,18 @@ details.group>summary{cursor:pointer}
     {
      "file": "10-last-rest.png",
      "caption": "Rest after the last set, 1:59 countdown to the done screen, Skip rest and Pause."
+    },
+    {
+     "file": "11-saved-sets.png",
+     "caption": "Saved sets: five names with their values; the list is full."
+    },
+    {
+     "file": "12-saved-set.png",
+     "caption": "A saved set: its five values, Rename, Delete, Use and Back."
+    },
+    {
+     "file": "13-name-keyboard.png",
+     "caption": "Naming a saved set with the Keyboard app."
     }
    ],
    "companion": [
@@ -782,6 +796,92 @@ details.group>summary{cursor:pointer}
    "captureNote": "Only 01 was re-captured: watch/capture_photo.py stops after the first screen; 02 to 07 are older captures."
   },
   {
+   "id": "reader",
+   "name": "Reader",
+   "summary": "Reads documents, PDFs and pictures on the band, offline.",
+   "features": [
+    "Opens on the last document read, with Continue at the saved position",
+    "Library of up to 20 documents; long names scroll",
+    "Tap a page for the position bar, zoom and previous / next buttons",
+    "Dark or light pages; storage popup",
+    "Phone: upload text, PDF, Office, EPUB and picture files, remove documents and set a storage limit"
+   ],
+   "credits": [
+    {
+     "text": "Based on"
+    },
+    {
+     "text": "Fit3 Reader",
+     "href": "https://github.com/z4hida1i/fit3-reader"
+    },
+    {
+     "text": "by"
+    },
+    {
+     "text": "z4hida1i",
+     "href": "https://github.com/z4hida1i"
+    },
+    {
+     "text": "(band reader and phone document conversion, Apache-2.0), modified here."
+    }
+   ],
+   "firmware": [
+    "hub"
+   ],
+   "band": [
+    {
+     "file": "01-empty.png",
+     "caption": "No documents yet: \"Send one from the phone\", with the page-theme and storage buttons on top."
+    },
+    {
+     "file": "02-home.png",
+     "caption": "Reader home: the document being read with its position (12 / 40), the Library with 5 documents, and Continue."
+    },
+    {
+     "file": "03-library.png",
+     "caption": "Library: text, PDF and picture documents with their position or page count; a name too long for its row scrolls."
+    },
+    {
+     "file": "04-page.png",
+     "caption": "Reading a text page on the dark theme, with a thin progress line at the bottom."
+    },
+    {
+     "file": "05-controls.png",
+     "caption": "A tap on the page shows the position bar and the previous, zoom and next buttons."
+    },
+    {
+     "file": "06-light.png",
+     "caption": "The same book with the light page theme."
+    },
+    {
+     "file": "07-storage.png",
+     "caption": "Storage popup: documents, other data and free space, and the progress of the cleaning."
+    },
+    {
+     "file": "08-delete.png",
+     "caption": "Deleting a document from the Library asks first."
+    }
+   ],
+   "companion": [
+    {
+     "file": "64-band-apps-reader-documents.png",
+     "caption": "Band apps > Reader page: documents on the band with kind, reading position and size, the storage used, Show files, refresh and Upload file (sample documents)."
+    },
+    {
+     "file": "65-band-apps-reader-storage-limit.png",
+     "caption": "Reader storage limit: 20, 40 or 80 MB."
+    }
+   ],
+   "docs": [
+    {
+     "text": "NOTICE",
+     "href": "../../NOTICE"
+    }
+   ],
+   "group": "apps",
+   "showcase": "02-home.png"
+  },
+  {
    "id": "keyboard",
    "name": "Keyboard",
    "summary": "Reply keyboard for notifications: types a short reply with swipe or taps and predicts words in Portuguese or English.",
@@ -790,8 +890,33 @@ details.group>summary{cursor:pointer}
     "Symbols page; accents come from the predicted words",
     "Brazilian Portuguese or English, switched with the language chip",
     "Opens from the notification \"Write reply\" row and sends the text as the reply",
-    "Phone: choose the reply keyboard and the dictionaries to install",
-    "Credits: based on the Ask AI for Galaxy Fit3 app by z4hida1i (keyboard screen and swipe recognizer) and built with fit3-toolkit by yksen (band UI headers, app builder, accent font)"
+    "Phone: choose the reply keyboard and the dictionaries to install"
+   ],
+   "credits": [
+    {
+     "text": "Based on"
+    },
+    {
+     "text": "Ask AI for Galaxy Fit3",
+     "href": "https://github.com/z4hida1i/fit3-ask-ai"
+    },
+    {
+     "text": "by"
+    },
+    {
+     "text": "z4hida1i",
+     "href": "https://github.com/z4hida1i"
+    },
+    {
+     "text": "(keyboard screen and swipe recognizer), and built with"
+    },
+    {
+     "text": "fit3-toolkit",
+     "href": "https://github.com/yksen/fit3-toolkit"
+    },
+    {
+     "text": "by yksen (band UI headers, app builder, accent font)."
+    }
    ],
    "firmware": [
     "hub",
@@ -833,7 +958,7 @@ details.group>summary{cursor:pointer}
    "companion": [
     {
      "file": "61-band-apps-detail-keyboard.png",
-     "caption": "Band apps > Keyboard page: QWERTY preview with the PT language chip, versions, Read band apps."
+     "caption": "Band apps > Keyboard page: QWERTY preview with the PT language chip, versions, Read band apps. The credit line links to the original project."
     },
     {
      "file": "62-band-apps-keyboard-dictionaries.png",
@@ -1070,6 +1195,8 @@ function appSection(a) {
     (a.firmware || []).map(id => el('a', { class: 'chip fw', href: '#fw-' + id, title: fwById[id]?.purpose || '' }, 'firmware: ' + (fwById[id]?.name || id))),
     a.state ? el('span', { class: 'chip state' }, a.state) : null));
   if (a.features?.length) s.append(el('ul', { class: 'feat' }, a.features.map(f => el('li', {}, f))));
+  if (a.credits?.length) s.append(el('p', { class: 'credit' }, el('b', {}, 'Credits: '),
+    a.credits.flatMap((c, i) => [i ? ' ' : null, c.href ? el('a', { href: c.href }, c.text) : c.text])));
   if (a.captureNote) s.append(el('p', { class: 'none' }, a.captureNote));
   if (a.band?.length) {
     s.append(el('h4', {}, 'On the band (firmware emulator)'));

@@ -30,6 +30,23 @@ Third-party components
   Of the other items that NOTICE lists, none is included here. The swipe
   search follows the idea of SHARK2 (Kristensson and Zhai, 2004); no code is
   copied.
+- Fit3 Reader (https://github.com/z4hida1i/fit3-reader), Copyright 2026
+  z4hida1i - Apache-2.0. watch/reader_app.c is derived from its band/reader.c,
+  and the companion's Reader*.kt files are Kotlin ports of its phone app
+  (phone/src/fit3/reader). They are modified: the document list is built from
+  per-document files in /user/appdata/reader instead of one index file, and
+  the screens were redesigned. fit3-reader's NOTICE, as its licence requires:
+    Fit3 Reader
+    Copyright 2026 z4hida1i
+    Licensed under the Apache License, Version 2.0 (see LICENSE).
+    Not affiliated with or endorsed by Samsung. "Samsung" and "Galaxy Fit3" are trademarks of their respective owners.
+    This repository contains no Samsung firmware.
+    - band/ui.h and tools/f3x.py: from fit3-toolkit, https://github.com/yksen/fit3-toolkit (Apache-2.0).
+    - band/third_party/tjpgd: TJpgDec R0.03, Copyright (C) 2021, ChaN, by way of Fit3-Workbench.
+    - The colour picture method (256 colours, lookup table, baseline JPEG) follows the Photo app of Fit3-Workbench,
+      https://github.com/gustavollps/Fit3-Workbench (Apache-2.0).
+  Of the items it lists, only the tjpgd decoder (already vendored here) is
+  used by the band app.
 - Android Open Source Project LatinIME wordlists, Copyright (c) 2008 The
   Android Open Source Project - Apache-2.0. watch/third_party/aosp-en and
   watch/third_party/aosp-ptbr, vendored unmodified; source, revision and

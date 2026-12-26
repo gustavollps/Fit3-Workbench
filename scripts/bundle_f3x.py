@@ -26,7 +26,7 @@ FW_ID = zlib.crc32(b"R390XXU0AZA3")
 VERSIONS = root / "watch/app-versions.json"
 
 # (file in stage, kind). The names come from the .f3x headers.
-REPO_APPS = [("home_controls", "app"), ("map_app", "app"), ("todo", "app"), ("shortcuts", "app"), ("sets_timer", "app"), ("level", "app"), ("photo_app", "app"), ("music_app", "app"), ("whatsapp_viewer", "app"), ("ntfy_viewer", "app"), ("battery", "app"),
+REPO_APPS = [("home_controls", "app"), ("map_app", "app"), ("todo", "app"), ("shortcuts", "app"), ("sets_timer", "app"), ("level", "app"), ("photo_app", "app"), ("reader_app", "app"), ("music_app", "app"), ("whatsapp_viewer", "app"), ("ntfy_viewer", "app"), ("battery", "app"),
              ("sensor_probe", "test"), ("step_probe", "test"), ("map_probe", "test"), ("notice_probe", "test"), ("reply_stub", "test"), ("kbd_app", "app"), ("seq_probe", "test"), ("notice_dump", "test"),
              ("gps_pin_test", "test"), ("tick_test", "test"), ("tick_fault", "test"), ("flag_probe", "test"), ("flag_arm", "test"), ("list_probe", "test"), ("space_probe", "app"), ("fs_probe", "test"), ("gesture_probe", "test"), ("gps_pin_check", "test"), ("opus_bench", "test"), ("bt_probe", "test")]
 TOOLKIT_APPS = ["counter", "dice", "tennis", "mars"]
@@ -142,7 +142,7 @@ def main():
         "--map-probe-out", files["map_probe"], "--map-app-out", files["map_app"], "--todo-out", files["todo"], "--notice-probe-out", files["notice_probe"], "--reply-stub-out", files["reply_stub"], "--kbd-out", files["kbd_app"], "--seq-probe-out", files["seq_probe"],
         "--notice-dump-out", files["notice_dump"], "--shortcuts-out", files["shortcuts"],
         "--gps-pin-test-out", files["gps_pin_test"], "--tick-test-out", files["tick_test"], "--tick-fault-out", files["tick_fault"],
-        "--flag-probe-out", files["flag_probe"], "--flag-arm-out", files["flag_arm"], "--list-probe-out", files["list_probe"], "--space-probe-out", files["space_probe"], "--fs-probe-out", files["fs_probe"], "--gesture-probe-out", files["gesture_probe"], "--gps-pin-check-out", files["gps_pin_check"], "--sets-out", files["sets_timer"], "--photo-out", files["photo_app"], "--whatsapp-viewer-out", files["whatsapp_viewer"], "--ntfy-viewer-out", files["ntfy_viewer"], "--battery-out", files["battery"], "--music-out", files["music_app"], "--opus-bench-out", files["opus_bench"], "--bt-probe-out", files["bt_probe"])
+        "--flag-probe-out", files["flag_probe"], "--flag-arm-out", files["flag_arm"], "--list-probe-out", files["list_probe"], "--space-probe-out", files["space_probe"], "--fs-probe-out", files["fs_probe"], "--gesture-probe-out", files["gesture_probe"], "--gps-pin-check-out", files["gps_pin_check"], "--sets-out", files["sets_timer"], "--photo-out", files["photo_app"], "--reader-out", files["reader_app"], "--whatsapp-viewer-out", files["whatsapp_viewer"], "--ntfy-viewer-out", files["ntfy_viewer"], "--battery-out", files["battery"], "--music-out", files["music_app"], "--opus-bench-out", files["opus_bench"], "--bt-probe-out", files["bt_probe"])
     sources = [(n, k, files[n]) for n, k in REPO_APPS]
     for a in TOOLKIT_APPS:
         dest = stage / f"{a}.f3x"

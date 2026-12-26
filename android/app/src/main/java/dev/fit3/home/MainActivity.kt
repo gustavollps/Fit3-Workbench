@@ -74,6 +74,7 @@ class MainActivity : Activity() {
         storageTab = StorageTab(this, ui)
         val storage = storageTab.build()
         BandMigration.openMigrate = { app, action -> runOnUiThread { if (!isFinishing && !isDestroyed) { select(TAB_STORAGE); storageTab.migrate(app, action) } } }
+        ReaderSection.openStorage = { p -> runOnUiThread { if (!isFinishing && !isDestroyed) { select(TAB_STORAGE); storageTab.openFolder(p) } } }
         listOf(band, map, todo, home, music, set, storage).forEach { screens += it; content.addView(it) }
         // The Maker edition's tab (EditionTab in src/maker; none in the standard build): screen 7, last item of the bottom bar.
         EditionTab.build(this, ui)?.let { screens += it; content.addView(it) }
@@ -357,6 +358,7 @@ class MainActivity : Activity() {
         if (requestCode == FirmwareCard.PICK && resultCode == RESULT_OK) data?.data?.let { settings.onFirmwarePicked(it) }
         if (requestCode == StorageManagerCard.PICK && resultCode == RESULT_OK) data?.data?.let { storageTab.onUploadPicked(it) }
         if (requestCode == StorageManagerCard.PICK_SAVE && resultCode == RESULT_OK) data?.data?.let { storageTab.onSavePicked(it) }
+        if (requestCode == ReaderSection.PICK && resultCode == RESULT_OK) data?.data?.let { bandHub.onReaderPicked(it) }
         if (requestCode == BandAppsCard.PICK_CUSTOM && resultCode == RESULT_OK) data?.data?.let { bandHub.onCustomAppPicked(it) }
     }
     override fun onResume() {

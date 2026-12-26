@@ -10,6 +10,8 @@ test:
 	../build/watch/sets_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -Wno-unused-function -o ../build/watch/setsresident_test tests/setsresident_test.c
 	../build/watch/setsresident_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/setssaved_test tests/setssaved_test.c
+	../build/watch/setssaved_test
 	$(CC) -std=c99 -D_GNU_SOURCE -Wall -Wextra -Werror -o ../build/watch/level_test tests/level_test.c -lm
 	../build/watch/level_test
 	$(CC) -std=c99 -D_GNU_SOURCE -Wall -Wextra -Werror -o ../build/watch/gesture_test tests/gesture_test.c -lm
@@ -115,6 +117,8 @@ test:
 	../build/watch/tile_capability_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/photofile_test tests/photofile_test.c
 	../build/watch/photofile_test
+	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/readermeta_test tests/readermeta_test.c
+	../build/watch/readermeta_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/photojpeg_test tests/photojpeg_test.c
 	cd .. && build/watch/photojpeg_test
 	$(CC) -std=c99 -Wall -Wextra -Werror -o ../build/watch/tapzoom_test tests/tapzoom_test.c

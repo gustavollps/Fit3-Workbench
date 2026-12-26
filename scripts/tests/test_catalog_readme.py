@@ -35,6 +35,11 @@ class CatalogReadmeTest(unittest.TestCase):
             for feature in app["features"]:
                 self.assertIn("<li>" + catalog.html.escape(feature).replace("|", "&#124;") + "</li>", text)
 
+    def test_credits_link_the_original_projects(self):
+        text = catalog.render(self.data)
+        for project in ("fit3-reader", "fit3-ask-ai", "fit3-toolkit"):
+            self.assertIn(f'/{project}">', text)
+
     def test_invalid_selection_or_group_is_rejected(self):
         app = next(a for a in self.data["apps"] if a["group"] == "apps")
         for field, value in [("showcase", "absent.png"), ("showcase", None), ("group", "unknown")]:

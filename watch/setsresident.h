@@ -7,7 +7,7 @@
 #define SR_QUEUE 8u
 #define SR_MAGIC 0x31525353u
 #define SR_ABI 7u                     /* 7: pause, and punches */
-#define SR_IMAGE_MAX 0x3800u
+#define SR_IMAGE_MAX 0x6000u
 #define SR_RELOC_MAX 0x200u
 #define SR_STACK 4096u
 #define SR_SLOT_ADDR 0x200f6becu
@@ -50,7 +50,7 @@ typedef struct {
     st_u32 image_size, reloc_len, app_off;
     struct { const char *name; st_u32 attr_bits; void *cb_mem; st_u32 cb_size; void *stack_mem; st_u32 stack_size; int priority; st_u32 tz_module, reserved; } attr;
 } SetsResident;
-typedef char sr_size_bound[(sizeof(SetsResident)+SR_IMAGE_MAX+SR_RELOC_MAX+SR_STACK <= 20u*1024u) ? 1 : -1];
+typedef char sr_size_bound[(sizeof(SetsResident)+SR_IMAGE_MAX+SR_RELOC_MAX+SR_STACK <= 32u*1024u) ? 1 : -1];
 /* Command bytes are only reused after rd advances; GUI is the only producer. */
 static int sr_send_checked(SetsResident *r, st_u32 op, st_u32 now, const SetsState *initial, st_u32 emil_key) {
     st_u32 w=r->wr; SrCommand *c;

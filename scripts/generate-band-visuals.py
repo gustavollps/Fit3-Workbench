@@ -7,7 +7,7 @@ import runpy
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'android/app/src/main/assets/band-visuals'
 APPS = ('home_controls', 'map_app', 'todo', 'shortcuts', 'sets_timer', 'level', 'counter', 'dice', 'tennis', 'mars',
-        'photo_app', 'music_app', 'space_probe', 'whatsapp_viewer', 'kbd_app')
+        'photo_app', 'music_app', 'space_probe', 'whatsapp_viewer', 'kbd_app', 'reader_app')
 PREVIEWS = {
     'tile_home_controls': 'docs/ui-prototype/captures/home-tile-source.png',
     'tile_todo': 'docs/ui-prototype/captures/todo-tile-source.png',
@@ -26,6 +26,7 @@ PREVIEWS = {
     'detail_space_probe': 'docs/catalog/img/band/space-probe/01-storage.png',
     'detail_whatsapp_viewer': 'docs/catalog/img/band/whatsapp-viewer/01-list.png',
     'detail_kbd_app': 'docs/catalog/img/band/keyboard/01-qwerty.png',
+    'detail_reader_app': 'docs/catalog/img/band/reader/02-home.png',
 }
 
 

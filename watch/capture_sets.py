@@ -121,7 +121,7 @@ s = Capture(); e = s.e; loaded = s.boot_fonts()
 hub = e.call(0x2c1ecc64, 0, 0)
 e.w32(0x200fbd04, hub); e.write(0x200fbcf7, bytes([4]))
 rows = children(e, children(e, hub)[1])
-labels = lambda o: Rig.alltext(s, o)
+labels = lambda o: [t.encode('latin1').decode('utf-8') for t in Rig.alltext(s, o)]
 s.children = lambda o: children(e, o)
 s.labels = lambda o: Rig.labels(s, o)
 s.text = lambda o: Rig.text(s, o)
@@ -153,7 +153,7 @@ def all_visible(o, out):
             out.append(c); all_visible(c, out)
     return out
 def vtext():
-    return [t for o in [app] + all_visible(app, []) for t in labels(o)]
+    return [Rig.text(s, o).encode('latin1').decode('utf-8') for o in all_visible(app, []) if e.u32(o) == A["label_class"]]
 def tap(text, index=None):
     hits = [o for o in all_visible(app, []) if labels(o) == [text] and len(children(e, o)) == 1]
     if index is None:
@@ -170,10 +170,14 @@ assert s.worker, "resident worker did not start"
 assert not s.subs and not s.rates, "the setup page must leave the sensor alone"
 shot(app, "sets-1-setup.png")
 assert e.u32(app + 0x24) & 0x10, "setup screen should be scrollable"
-e.call(0x2c27be64, app, 40, 0)
-e.call(A["event_send"], app, 10, 0)
-s.pump(500)
-assert e.call(0x2c27b6c6, app) == 402, ("snap to Emil page", e.call(0x2c27b6c6, app))
+scroll_y = lambda: e.call(0x2c27b6c6, app)
+def drag(to):
+    e.call(0x2c27be64, app, to, 0); e.call(A["event_send"], app, 10, 0, max_insns=20_000_000); s.pump(500)
+# ---- the saved sets page between the two: capture_sets_saved.py runs this script up to here
+drag(20); assert scroll_y() == 0, "a short drag returns"
+drag(40); assert scroll_y() == 402, ("snap to the saved sets", scroll_y())
+has("Saved sets", "No saved sets", "Save current")
+drag(442); assert scroll_y() == 804, ("snap to Emil page", scroll_y())
 has("Emil's Sub-Max", "Set 1 of 6", "Exercise 1 of 6", "Four-finger\nhalf crimp", "0:10", "Load 10s, rest 20s", "Start", "Stop")
 s.motor.clear(); wake_count = len(s.wakes); keep_count = s.screen_on
 emil_start = s.tick
@@ -277,10 +281,8 @@ for exercise, count in enumerate((6,6,2,2,2,2)):
     if exercise == 5:
         has("Complete", "Again", current_names[5])
 tap("Stop"); s.pump(50); has("Load 10s, rest 20s", "Start")
-e.call(0x2c27be64, app, 402 - 40, 0)
-e.call(A["event_send"], app, 10, 0)
-s.pump(500)
-assert e.call(0x2c27b6c6, app) == 0, ("snap back to setup", e.call(0x2c27b6c6, app))
+drag(804 - 40); assert scroll_y() == 402, "back to the saved sets"
+drag(402 - 40); assert scroll_y() == 0, ("snap back to setup", scroll_y())
 # Give each side a timed interval, and keep a rest between the sides.
 plus = [o for o in all_visible(app, []) if labels(o) == ["+"]]
 assert len(plus) == 5, plus

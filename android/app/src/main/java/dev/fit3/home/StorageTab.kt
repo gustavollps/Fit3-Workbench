@@ -12,6 +12,8 @@ class StorageTab(private val act: Activity, private val ui: Ui) {
 
     fun onUploadPicked(uri: android.net.Uri) = manager.onUploadPicked(uri)
     fun onSavePicked(uri: android.net.Uri) = manager.onSavePicked(uri)
+    /** Shows the band folder [p] (reads it from the band). */
+    fun openFolder(p: String) = manager.openFolder(p)
     /** Starts the data migration of [app] ([BandMigration]); the band app must be open on the band. */
     fun migrate(app: String, action: BandMigration.Action = BandMigration.Action.MIGRATE) = manager.migrate(app, action)
 

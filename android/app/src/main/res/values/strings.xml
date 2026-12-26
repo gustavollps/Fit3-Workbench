@@ -618,6 +618,8 @@
     <string name="shortcuts_subtitle">Eight positions · tap a cell to choose or move an app.</string>
     <string name="bandapps_subtitle">Manage apps on your band</string>
     <string name="bandapps_detail_body">Manage this app on your band.</string>
+    <string name="reader_credit">Based on Fit3 Reader by z4hida1i</string>
+    <string name="keyboard_credit">Based on Ask AI for Galaxy Fit3 by z4hida1i</string>
     <string-array name="scene_names"><item>Kitchen</item><item>Living room</item><item>Climbing wall</item><item>Porch</item><item>Pool</item><item>Office</item><item>Bedroom</item><item>All lights off</item></string-array>
     <string name="map_chip_none">No map</string>
     <string name="map_chip_downloading">Downloading…</string>

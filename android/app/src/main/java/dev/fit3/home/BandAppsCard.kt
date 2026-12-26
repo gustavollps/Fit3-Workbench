@@ -14,6 +14,11 @@ import android.widget.*
 class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.Listener {
     companion object {
         const val PICK_CUSTOM = 46
+        /** Band app file -> the credit line of its detail page and the original project it links to. */
+        private val CREDITS = mapOf(
+            ReaderSection.APP to (R.string.reader_credit to "https://github.com/z4hida1i/fit3-reader"),
+            "kbd_app.f3x" to (R.string.keyboard_credit to "https://github.com/z4hida1i/fit3-ask-ai"),
+        )
         /** Band app file -> the bundled libraries its detail page offers (BandLibs.CATALOG ids; assets/libs/index.json from scripts/bundle_f3x.py). */
         private const val KBD_WARNING = "About a minute per language. Keep the Keyboard closed on the band until it finishes: it checks the file when it opens and shows \"Dictionary damaged\" if it is half written."
         private val LIB_SECTIONS = mapOf(
@@ -185,6 +190,11 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
             if (e.discoveredSlot == null && BandVisuals.detailPreview(image, e.name)) content.addView(image)
             else content.addView(ui.card(ui.muted("No screen preview included for this app.")).apply { (layoutParams as LinearLayout.LayoutParams).bottomMargin = ui.dp(14) })
             content.addView(ui.body(if (e.discoveredSlot != null) "This installed copy is managed by its band slot; no installable copy is available here." else act.getString(R.string.bandapps_detail_body)))
+            if (e.discoveredSlot == null) CREDITS[e.file]?.let { (text, url) -> content.addView(ui.muted(act.getString(text)).apply {
+                paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+                minHeight = ui.dp(48); gravity = android.view.Gravity.CENTER_VERTICAL
+                setOnClickListener { runCatching { act.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } }
+            }) }
             content.addView(facts(e, st))
             if (legacyLink(e, st)) content.addView(ui.text(act.getString(R.string.bandapps_link_outdated_detail), 13f, ui.color(R.color.legacy_link)).apply { setPadding(0, ui.dp(8), 0, ui.dp(4)) })
             if (BandStorage.appDataPaths(e.name).isNotEmpty()) {
@@ -210,6 +220,7 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
             confirm?.let { content.addView(it) }
             if (e.discoveredSlot == null) LIB_SECTIONS[e.file]?.forEach { addLibSection(it) }
             if (e.discoveredSlot == null && e.file == DICT_APP) addDictSection()
+            if (e.discoveredSlot == null && e.file == ReaderSection.APP) content.addView(reader.build())
         }
         if (e == null) { read.setBackgroundResource(R.drawable.bg_button_secondary); read.setTextColor(ui.color(R.color.text)) }
         (buttons + read).forEach { ui.enable(it, !working) }
@@ -642,6 +653,12 @@ class BandAppsCard(private val act: Activity, private val ui: Ui) : BandUiJobs.L
         content.addView(ui.card(box))
     }
 
+    private val reader = ReaderSection(act, ui, object : ReaderSection.Host {
+        override fun errorText(e: Throwable) = this@BandAppsCard.errorText(e)
+        override fun busyElsewhere() = this@BandAppsCard.busyElsewhere()
+        override fun status(text: String, error: Boolean) = setStatus(text, error)
+    })
+    fun onReaderPicked(uri: android.net.Uri) = reader.onPicked(uri)
     private var dictButton: Button? = null
     private val dictBoxes = ArrayList<CheckBox>()
     /** The languages ticked on this screen (lib id -> ticked); a language not in it starts as [BandLibs.pickedByDefault]. */

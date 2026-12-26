@@ -679,6 +679,23 @@
    "version": "1.12"
   }
  ],
+ "Reader": [
+  {
+   "file_sha256": "6f15164d390a62d11ba06008d30cf03c7296f976c28fe6399d7bfc36ae10467a",
+   "sha256": "f3a053c7588c739815c33f95574fffac4e10cfb585568ecd13777218e3891844",
+   "version": "1.0"
+  },
+  {
+   "file_sha256": "f51086b542877e3bb6938b11aa9ae5ab8e5e0aef9b28302550a8f45e6a59c42b",
+   "sha256": "8e9b6e342c38120f19d69032f37ba3ef10fa9e380d880300e253b22dc6be323c",
+   "version": "1.1"
+  },
+  {
+   "file_sha256": "c6238f27e571c0d9b6c6f231e3b8d0df183a7b8d3f7a13a81513419f2740314f",
+   "sha256": "d508e26b69716b2381a924067b133886324621b5d1368f24a17d3e50956a508d",
+   "version": "1.2"
+  }
+ ],
  "Reply stub": [
   {
    "file_sha256": "5b47007c28704d213d96f62e87b56d53dd2cb456e9b642dd1f75f8f1efac3d6b",
@@ -743,6 +760,11 @@
    "file_sha256": "b197f4222550d6a51c9542285027847788154e55887c5290f3880e071d31e696",
    "sha256": "25ee9d7a44d2acd46f010ca29ec4db22c70fded376ef26fd48b5b31c0c0bb24c",
    "version": "1.9"
+  },
+  {
+   "file_sha256": "ce577617625dd9f25615be3bccb311d93fdeb941812f41fb0b39f9002a950b33",
+   "sha256": "ada5828632ff84bc53c6854a4250fb3e350996229709936184449549d6dbee9c",
+   "version": "1.10"
   }
  ],
  "Shortcuts": [

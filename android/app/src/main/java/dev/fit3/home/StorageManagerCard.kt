@@ -157,6 +157,9 @@ class StorageManagerCard(private val act: Activity, private val ui: Ui) : BandUi
         }
     }
 
+    /** Opens [p] (read from the band: the Storage manager band app must be open). */
+    fun openFolder(p: String) = open(p, refresh = true)
+
     /** A folder already read (and the simple view's top, always) is shown at once, with no band session; Refresh reads the band again. */
     private fun open(p: String, refresh: Boolean = false) {
         if (!refresh && (cache.get(p) != null || !advanced && p == BandStorageManager.SIMPLE_TOP)) { path = p; justRead = false; render(); return }

@@ -27,6 +27,14 @@ def shots(app, kind):
     return [(base + s["file"], s["caption"]) for s in app.get(kind, [])]
 
 
+def credit(app):
+    """The authors an app is based on: text parts, linked when they carry an href."""
+    def part(c):
+        text = html.escape(c["text"]).replace("|", "&#124;")
+        return f'<a href="{html.escape(c["href"], quote=True)}">{text}</a>' if c.get("href") else text
+    return "<br><b>Credits:</b> " + " ".join(part(c) for c in app["credits"]) if app.get("credits") else ""
+
+
 def render(d):
     out = ["## Band apps\n", "| App | Features | Preview |", "|---|---|---|"]
     for a in d["apps"]:
@@ -40,6 +48,7 @@ def render(d):
         alt = html.escape(shot["caption"], quote=True).replace("|", "&#124;")
         features = "".join("<li>" + html.escape(f).replace("|", "&#124;") + "</li>" for f in a.get("features", []))
         detail = summary + ("<ul>" + features + "</ul>" if features else "")
+        detail += credit(a)
         images = f'<img src="{path}" width="128" alt="{alt}">'
         if a["id"] == "music":
             eq = next(s for s in a["band"] if s["file"] == "04-equalizer-on.png")

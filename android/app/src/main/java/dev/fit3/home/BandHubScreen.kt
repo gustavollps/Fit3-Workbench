@@ -26,6 +26,7 @@ class BandHubScreen(private val act: Activity, private val ui: Ui, private val o
     /** 0 = hub, 1 = Tiles, 2 = Shortcuts, 3 = Band apps. */
     fun open(which: Int) { show(which.coerceIn(0, 3)) }
     fun onCustomAppPicked(uri: android.net.Uri) = apps.onCustomAppPicked(uri)
+    fun onReaderPicked(uri: android.net.Uri) = apps.onReaderPicked(uri)
     fun render() { when (page) { 0 -> show(0); 1 -> tiles.render(); 2 -> shortcuts.render(); 3 -> apps.render() } }
 
     private fun show(which: Int) {

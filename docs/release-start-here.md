@@ -58,4 +58,4 @@ Expected firmware SHA-256:
 
 ## Validation limits
 
-Release preparation checks the app tests, APK signature and contents, band-app hashes, and firmware container integrity. The features up to v0.4 were tested on a physical phone and band, with firmware v1.3 flashed on a band that already ran custom firmware. For v0.5, the first Reader version was used on a band; its redesigned screens and larger zoom, and the saved sets of Sets timer, have been checked only in the emulator. Another user confirmed the first flash from stock with the companion, and the checksum verification of the firmware package is confirmed on a band. Treat this release as experimental.
+Release preparation checks the app tests, APK signature and contents, band-app hashes, and firmware container integrity. The features of this release were tested on a physical phone and band, with firmware v1.3 flashed on a band that already ran custom firmware. Another user confirmed the first flash from stock with the companion, and the checksum verification of the firmware package is confirmed on a band. Treat this release as experimental.

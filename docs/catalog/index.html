@@ -356,7 +356,7 @@ details.group>summary{cursor:pointer}
    "features": [
     "Grid of room buttons with icons; a button with several devices opens a list of its commands",
     "Commands go to the phone as a BLE frame; the outcome comes back in a status file",
-    "Per-button result: Sending, Accepted, Failed, No reply, No phone",
+    "Per-button result: Sending, Phone OK as soon as the phone has the command, then Accepted or Failed; No reply, No result or No phone when something is missing",
     "Phone edits the layout and assigns Tuya scenes to buttons"
    ],
    "firmware": [
@@ -390,6 +390,14 @@ details.group>summary{cursor:pointer}
     {
      "file": "07-device-detail.png",
      "caption": "Garden pump command list: Start (Accepted) and Stop (Failed), each with its own result."
+    },
+    {
+     "file": "08-phone-ok.png",
+     "caption": "Pool shows \"Phone OK\": the phone has the command and is calling the cloud service."
+    },
+    {
+     "file": "09-no-result.png",
+     "caption": "Pool shows \"No result\": the phone took the command but no outcome followed; the scene may still have run."
     }
    ],
    "companion": [

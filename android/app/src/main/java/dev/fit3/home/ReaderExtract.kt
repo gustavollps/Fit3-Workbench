@@ -66,7 +66,7 @@ object ReaderExtract {
     }
     private fun s(f: Map<String, ByteArray>, n: String) = String(f[n]!!, StandardCharsets.UTF_8)
     private fun xml(x: String, para: String, br: String, tab: String): String =
-        unescape(x.replace(Regex("(?s)<(w:instrText|w:del)\\b.*?</\\1>"), "").replace(Regex("[\r\n]+"), "").replace(Regex(br), "\n").replace(Regex(tab), "  ")
+        unescape(x.replace(Regex("<w:del\\b[^>]*/>"), "").replace(Regex("(?s)<(w:instrText|w:del)\\b.*?</\\1>"), "").replace(Regex("[\r\n]+"), "").replace(Regex(br), "\n").replace(Regex(tab), "  ")
             .replace("</$para>", "\n").replace("</w:tc>", " | ").replace(Regex("\n \\| "), " | ").replace(Regex("<[^>]*>"), ""))
 
     private fun epub(f: Map<String, ByteArray>): String {

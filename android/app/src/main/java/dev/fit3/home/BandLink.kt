@@ -25,6 +25,8 @@ object BandLink {
     val busy: Boolean get() = gate.busy
     /** True when a regular request cannot ask the cooperative GPS holder to yield. */
     val busyForRequests: Boolean get() = busy && holder?.label != GPS_HOLDER
+    /** True while another caller waits for the session: a holder that only idles should end it. */
+    val contended: Boolean get() = gate.waitingExclusive > 0
     /** Who holds the session now and since when, or null when it is free. */
     val holder: LinkHolder? get() = gate.holder
     /** Called (on any thread) whenever the holder changes. */

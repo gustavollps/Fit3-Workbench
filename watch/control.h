@@ -8,6 +8,8 @@ enum { HC_SET=1, HC_GET=2, HC_TRIGGER=3, HC_OK=0, HC_INVALID=1, HC_UNAVAILABLE=2
        HC_BACKEND=3, HC_TIMEOUT=4, HC_ACCEPTED=5, HC_UNKNOWN=255 };
 /* Local outcome, never on the wire: sent, and no answer will come (results off). */
 #define HC_SENT 6u
+/* Interim status in the companion's status file: the phone has the command and is calling the cloud; the outcome follows. */
+#define HC_PHONE 7u
 #define HC_TIMEOUT_MS 15000u
 #define HC_DEVICE_COUNT 7u
 /* Logical ID 8: ALL OFF, TRIGGER only (protocol/README.md). */
@@ -70,10 +72,11 @@ static __attribute__((unused)) int hc_tick(HcState *s, hc_u32 now) {
 }
 /* One slot per button: several commands can be in flight at once, each waiting for its own status
    (the companion's status file, notice.h). A press on a button that is still waiting is ignored. */
-typedef struct { hc_u8 pending, status, seq0, why; hc_u32 started; } HcSlot;
+/* phone: the companion answered this command (interim or final), so a missing outcome is not a missing phone. */
+typedef struct { hc_u8 pending, status, seq0, why, phone; hc_u32 started; } HcSlot;
 static __attribute__((unused)) inline int hc_slot_begin(HcSlot *s, hc_u8 seq0, hc_u32 now) {
     if (s->pending) return 0;
-    s->pending=1; s->status=HC_UNKNOWN; s->why=0; s->seq0=seq0; s->started=now;
+    s->pending=1; s->status=HC_UNKNOWN; s->why=0; s->phone=0; s->seq0=seq0; s->started=now;
     return 1;
 }
 static __attribute__((unused)) inline void hc_slot_end(HcSlot *s, hc_u8 status) { s->pending=0; s->status=status; }

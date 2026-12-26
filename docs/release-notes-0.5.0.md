@@ -6,16 +6,15 @@ Experimental companion, band apps and custom firmware for the Galaxy Fit3 **SM-R
 
 - **Reader app:** read documents, PDFs and pictures on the band, without the phone. Upload text, PDF, Office, EPUB and picture files from the Reader page in **Band apps**. It keeps your place, has dark and light pages, and zooms up to 8x on whole PDF pages.
 - **Sets timer:** save up to five workouts. Set one up on the first page, swipe up and save it. Names are numbered, or typed with the Keyboard app.
+- **Home controls:** a button now shows **Phone OK** as soon as the phone has the command, then **Accepted** or **Failed**. **No result** means the phone took it but no outcome came back.
 - **Credits:** the Reader and Keyboard pages link to the original projects.
-
-The saved sets and the latest Reader screens and zoom have been checked in the emulator, but not yet in everyday use on a band. Please report problems.
 
 **See everything the project does so far in the [feature list](https://github.com/gustavollps/Fit3-Workbench/blob/v0.5/README.md#band-apps).**
 
 ## Updating
 
 1. Install `Fit3-Workbench-0.5.0.apk` over any earlier release; your data is kept.
-2. In **Band apps**, update **Sets timer** and restart the band.
+2. In **Band apps**, update **Sets timer** and **Home controls**, then restart the band.
 3. Install **Reader** and open it once on the band before sending the first document.
 
 Coming from v0.3 or older? Follow the [v0.4 update steps](https://github.com/gustavollps/Fit3-Workbench/releases/tag/v0.4) too.

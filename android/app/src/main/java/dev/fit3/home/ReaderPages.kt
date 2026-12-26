@@ -69,8 +69,8 @@ class ReaderPages(private val ctx: Context, private val textPx: Int, private val
                 if (blank && y == 0) continue         // no empty lines at the top of a page
                 if (y + h > room && y > 0) {
                     page(out, bm, px, c); y = 0; any = false
-                    if (blank) continue
                     if (out.full()) { note = "Only the first ${out.pages} pages fit."; bm.recycle(); return out }
+                    if (blank) continue
                 }
                 c.save(); c.clipRect(0, PAD_TOP + y, W, PAD_TOP + y + h); c.translate(PAD_X.toFloat(), (PAD_TOP + y - top).toFloat()); l.draw(c); c.restore(); y += h; any = any || !blank
             }

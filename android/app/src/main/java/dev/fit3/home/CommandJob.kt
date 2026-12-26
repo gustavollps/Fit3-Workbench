@@ -37,7 +37,9 @@ class CommandJob : JobService() {
                             params.completeWork(item)
                             continue
                         }
-                        CommandRunner.run(settings, command) { device, status -> if (!stop.get()) BandResult.send(this, device, status) }
+                        val receipt = BandResult.received(this, command.device)
+                        try { CommandRunner.run(settings, command) { device, status -> if (!stop.get()) BandResult.send(this, device, status, receipt) } }
+                        finally { BandResult.cancel(receipt) }
                     }
                     if (!stop.get()) { WorkAdmission.release(this, issued); params.completeWork(item) }
                 }

@@ -118,6 +118,19 @@ int main(void) {
         raw[0]=3; raw[1]=HC_BACKEND; assert((n=nt_file_status(raw, 1, a1.seq0))==HC_BACKEND);
         raw[0]=3; raw[1]=HC_OK; assert(nt_file_status(raw, 1, 0)==0);                  /* HC_OK is not a trigger status */
         raw[1]=HC_ACCEPTED+1; assert(nt_file_status(raw, 1, 0)==0);
+        {   /* interim "phone has it", then the outcome */
+            HcSlot p={0}; hc_u8 f[NT_RESULT_SIZE]={0};
+            f[2]=255; assert(hc_slot_begin(&p, nt_file_seq(f, 2), 100) && !p.phone && !nt_slot_file(&p, f, 2));
+            f[2]=1; f[3]=HC_PHONE; assert(nt_file_status(f, 2, 255)==0);           /* a build without HC_PHONE keeps waiting */
+            assert(nt_slot_file(&p, f, 2) && p.pending && p.phone && p.seq0==1 && !nt_slot_file(&p, f, 2));
+            f[2]=2; f[3]=HC_ACCEPTED; assert(nt_slot_file(&p, f, 2) && !p.pending && p.status==HC_ACCEPTED);
+            assert(!nt_slot_file(&p, f, 2));                                       /* no longer waiting */
+            assert(hc_slot_begin(&p, 2, 200) && !p.phone);
+            f[2]=4; f[3]=HC_BACKEND; assert(nt_slot_file(&p, f, 2) && p.status==HC_BACKEND);  /* interim never seen */
+            assert(hc_slot_begin(&p, 4, 300)); f[2]=5; f[3]=HC_PHONE; assert(nt_slot_file(&p, f, 2));
+            assert(hc_slot_tick(&p, 2, 300+HC_TIMEOUT_MS) && p.status==HC_TIMEOUT && p.phone);
+            assert(hc_slot_begin(&p, 5, 400) && !nt_slot_file(&p, f, 2) && !nt_slot_file(&p, f, 0) && !nt_slot_file(&p, f, 25));
+        }
         raw[0]=0; raw[1]=HC_ACCEPTED; assert(nt_file_status(raw, 1, 0)==0);            /* same seq as at press: old answer */
         assert(!hc_slot_tick(&a1, 1, 1000+HC_TIMEOUT_MS-1) && hc_slot_tick(&a1, 1, 1000+HC_TIMEOUT_MS) && a1.status==HC_TIMEOUT && !a1.pending);
         assert(hc_slot_begin(&a1, 0, 5000) && !hc_slot_tick(&a1, HC_ALL_OFF, 5000+HC_TIMEOUT_MS-1) && hc_slot_tick(&a1, HC_ALL_OFF, 5000+HC_TIMEOUT_MS));

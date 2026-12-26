@@ -13,6 +13,7 @@
 #define HOME_LABEL_CLIP 4u
 #define HOME_SEND_GAP_MS 800u   /* minimum gap between two BLE frames, any device (like SQ_GUARD_MS in seq_probe.c) */
 #define HOME_LABEL_WIDTH 80
+#define HOME_LINE_WIDTH 92       /* the result line: "Phone OK" is wider than 80 */
 #define HOME_SCROLL_GRACE 4
 #define style_prop(o, part, prop) F(0x2c27a5ec, u32, (lv_obj_t *, u32, u32))(o, part, prop)
 #define set_style_prop(o, prop, val) F(0x2c27ab0a, void, (lv_obj_t *, u32, u32, u32))(o, prop, val, 0)
@@ -76,11 +77,11 @@ static void home_read(Home *s) {
 }
 static const char *home_outcome(Home *s, unsigned i) {
     const HcSlot *o=&s->slot[i];
-    if (o->pending) return "Sending";
+    if (o->pending) return o->phone ? "Phone OK" : "Sending";
     switch (o->status) {
     case HC_ACCEPTED: return "Accepted";
     case HC_SENT: return "Sent";
-    case HC_TIMEOUT: return "No reply";
+    case HC_TIMEOUT: return o->phone ? "No result" : "No reply"; /* No result: the scene may have run */
     case HC_BACKEND: return "Failed";
     case HC_INVALID: return "Refused";
     default: break;
@@ -123,8 +124,8 @@ static void home_fill(Home *s, unsigned i) {
     if (s->badges[i] && !s->extra[i][1]) { putn(num,s->badges[i],1); mk_text(s->scene[i],85,5,22,ROBOTO_MEDIUM(10),C_WHITE,ALIGN_CENTER,num); }
     s->name[i]=mk_text(s->scene[i],16,70,80,FT_SMALL,C_WHITE,ALIGN_CENTER,label);
     lv_obj_set_size(s->name[i],80,26); home_slow_label(s->name[i]); home_set_label(s->name[i],label,FT_SMALL);
-    s->line[i]=mk_text(s->scene[i],16,72,80,ROBOTO_MEDIUM(10),C_WHITE,ALIGN_CENTER,"");
-    lv_obj_set_size(s->line[i],80,22); home_slow_label(s->line[i]);
+    s->line[i]=mk_text(s->scene[i],(112-HOME_LINE_WIDTH)/2,72,HOME_LINE_WIDTH,ROBOTO_MEDIUM(10),C_WHITE,ALIGN_CENTER,"");
+    lv_obj_set_size(s->line[i],HOME_LINE_WIDTH,22); home_slow_label(s->line[i]);
     if (s->slot[id-1].pending || s->slot[id-1].status) home_render(s,id);
 }
 static void home_send(Home *s, unsigned id) {
@@ -173,9 +174,8 @@ static void home_tick(lv_timer_t *t) {
     for (i=0;i<HOME_CELLS;i++) any|=s->slot[i].pending;
     if (!any) return;
     if (now-s->last_poll>=NT_POLL_MS) { s->last_poll=now; have=transport_results(raw); }
-    for (i=0;i<HOME_CELLS;i++) { HcSlot *o=&s->slot[i]; int st; if (!o->pending) continue;
-        st=have ? nt_file_status(raw,(hc_u8)(i+1),o->seq0) : 0;
-        if (st) { hc_slot_end(o,(hc_u8)st); home_render(s,i+1); }
+    for (i=0;i<HOME_CELLS;i++) { HcSlot *o=&s->slot[i]; if (!o->pending) continue;
+        if (have && nt_slot_file(o,raw,(hc_u8)(i+1))) home_render(s,i+1);
         else if (hc_slot_tick(o,(hc_u8)(i+1),now)) home_render(s,i+1);
     }
 }

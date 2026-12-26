@@ -231,7 +231,8 @@ static __attribute__((unused)) void nt_response(const NtState *t, int status, hc
 }
 /* The companion's status reply for a command it sent no notice about: a 16-byte file written over the band's file
    service (RFCOMM) after the command ran (android BandResult.kt). Entry d-1 (device d, 1..8) is {seq, status}: the
-   companion bumps seq (1..255, never 0) and sets status 1..5 each time a command for that device finishes. The watch
+   companion bumps seq (1..255, never 0) and sets status 1..5 each time a command for that device finishes, and may first
+   do the same with HC_PHONE when it has the command (nt_slot_file). The watch
    remembers the seq it saw when it sent a command and takes the first different one as the answer; it never writes
    the file, so several commands can be in flight. */
 #define NT_RESULT_PATH "/user/home_result.bin"
@@ -243,6 +244,16 @@ static __attribute__((unused)) int nt_file_status(const hc_u8 raw[NT_RESULT_SIZE
     if (device<1 || device>24) return 0;
     st=raw[2u*(device-1u)+1u];
     return (nt_file_seq(raw, device)!=seq0 && st>=HC_INVALID && st<=HC_ACCEPTED) ? st : 0;
+}
+/* Applies `raw` to a waiting slot; 1 when it changed. HC_PHONE keeps the slot waiting and moves seq0 on, so the outcome is
+   the next different seq; an outcome that overwrote HC_PHONE before a poll saw it is taken directly. */
+static __attribute__((unused)) int nt_slot_file(HcSlot *s, const hc_u8 raw[NT_RESULT_SIZE], hc_u8 device) {
+    int st;
+    if (!s->pending || device<1 || device>24) return 0;
+    if (nt_file_seq(raw, device)!=s->seq0 && raw[2u*(device-1u)+1u]==HC_PHONE) { s->seq0=nt_file_seq(raw, device); s->phone=1; return 1; }
+    st=nt_file_status(raw, device, s->seq0);
+    if (!st) return 0;
+    s->phone=1; hc_slot_end(s, (hc_u8)st); return 1;
 }
 /* Writes the NT_BLE_LEN bytes of the frame for command `id`, device `dev` to out (no terminator, nothing else is touched).
    Returns NT_BLE_LEN, or 0 and writes nothing when out is null or dev is not 1..24. */

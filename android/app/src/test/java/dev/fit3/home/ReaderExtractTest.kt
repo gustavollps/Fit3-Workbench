@@ -28,6 +28,13 @@ class ReaderExtractTest {
         assertEquals("HelloWorld".length + 1, t.trim().length); assertTrue(t.contains("Hello\nWorld"))
     }
 
+    /** A deleted paragraph mark is a self-closing w:del: it must not swallow the text up to the next real deletion. */
+    @Test fun docxTrackedChangesKeepTheText() {
+        val x = "<w:document><w:body><w:p><w:pPr><w:rPr><w:del w:id=\"1\" w:author=\"A\"/></w:rPr></w:pPr><w:r><w:t>Keep</w:t></w:r></w:p>" +
+            "<w:p><w:del w:id=\"2\"><w:r><w:delText>Gone</w:delText></w:r></w:del><w:r><w:t>Stay</w:t></w:r></w:p></w:body></w:document>"
+        assertEquals("Keep\nStay", ReaderExtract.text("x.docx", zip("word/document.xml" to x)).trim())
+    }
+
     @Test fun epubFollowsTheSpine() {
         val t = ReaderExtract.text("b.epub", zip(
             "META-INF/container.xml" to "<container><rootfiles><rootfile full-path=\"OEBPS/content.opf\"/></rootfiles></container>",

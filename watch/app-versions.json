@@ -129,6 +129,11 @@
    "file_sha256": "e509babb55e922d3895013ebe3e42322659587c8bd1c6a6f9a17e93ad0228cf7",
    "sha256": "502a7eb8236c8eba1faf0a2607e13b3d078600d857aafa70a8ebf64530c7d10b",
    "version": "1.7"
+  },
+  {
+   "file_sha256": "eb9a1d3188471da9c66b0198b8707b64f05d0a78fed6fe7d662649dd5ebc399c",
+   "sha256": "114d90006d7abf1625bc70fbc9095f263a1fdc1ae0617e6edb84f2c262c86ac9",
+   "version": "1.8"
   }
  ],
  "Keyboard": [

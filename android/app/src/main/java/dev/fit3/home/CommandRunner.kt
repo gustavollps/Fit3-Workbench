@@ -25,10 +25,10 @@ object CommandRunner {
  * BLE route: a [BleCommands.Parsed] command goes through the same admission (8 deep) as the notification route, a persisted
  * tombstone (a retry can never double-toggle a scene) and the existing [Execution.worker], never JobScheduler.
  * The worker takes one task at a time and rejects while busy, so commands wait here and are drained; a command older than
- * [BleCommands.DEDUPE_MS] when its turn comes is dropped and the band is told "no reply" (status 4), as the notification route does.
+ * [BleCommands.DEDUPE_MS] when its turn comes is dropped with status 4, which the band shows as "No result" (the phone had the command).
  */
 object BleCommandRoute {
-    private class Item(val parsed: BleCommands.Parsed, val stamp: Long, val wallMs: Long)
+    private class Item(val parsed: BleCommands.Parsed, val stamp: Long, val wallMs: Long, val receipt: ResultRelay.Receipt)
     private val pending = ArrayDeque<Item>()
     private val main by lazy { Handler(Looper.getMainLooper()) }
     @Volatile var executed = 0; private set
@@ -41,7 +41,8 @@ object BleCommandRoute {
         val app = context.applicationContext
         val stamp = WorkAdmission.claim(app)
         if (stamp == null) { dropped++; return false }
-        synchronized(pending) { pending.addLast(Item(parsed, stamp, System.currentTimeMillis())) }
+        val receipt = BandResult.received(app, parsed.device)   // the band shows "Phone OK" while this waits and runs
+        synchronized(pending) { pending.addLast(Item(parsed, stamp, System.currentTimeMillis(), receipt)) }
         kick(app)
         return true
     }
@@ -58,18 +59,18 @@ object BleCommandRoute {
             val item = synchronized(pending) { pending.removeFirstOrNull() } ?: return
             try { runOne(app, item) }
             catch (e: Exception) { android.util.Log.w("BleCommand", "Command failed before dispatch: ${e.javaClass.simpleName}") }
-            finally { WorkAdmission.release(app, item.stamp) }
+            finally { BandResult.cancel(item.receipt); WorkAdmission.release(app, item.stamp) }
         }
     }
 
     private fun runOne(app: Context, item: Item) {
         val p = item.parsed
         val age = SystemClock.elapsedRealtime() - p.arrivedAt
-        if (age !in 0..BleCommands.DEDUPE_MS) { dropped++; BandResult.send(app, p.device, 4); return }
-        val settings = SettingsStore(app).load() ?: run { dropped++; BandResult.send(app, p.device, 4); return }
-        val command = Notifications.parse(Settings.commandLabels[p.device - 1], 1) ?: run { dropped++; BandResult.send(app, p.device, 4); return }
-        if (!WorkAdmission.beginDispatchKey(app, tombstoneKey(p.id, p.device, item.wallMs))) { dropped++; BandResult.send(app, p.device, 4); return }
+        if (age !in 0..BleCommands.DEDUPE_MS) { dropped++; BandResult.send(app, p.device, 4, item.receipt); return }
+        val settings = SettingsStore(app).load() ?: run { dropped++; BandResult.send(app, p.device, 4, item.receipt); return }
+        val command = Notifications.parse(Settings.commandLabels[p.device - 1], 1) ?: run { dropped++; BandResult.send(app, p.device, 4, item.receipt); return }
+        if (!WorkAdmission.beginDispatchKey(app, tombstoneKey(p.id, p.device, item.wallMs))) { dropped++; BandResult.send(app, p.device, 4, item.receipt); return }
         executed++
-        CommandRunner.run(settings, command) { d, s -> BandResult.send(app, d, s) }
+        CommandRunner.run(settings, command) { d, s -> BandResult.send(app, d, s, item.receipt) }
     }
 }

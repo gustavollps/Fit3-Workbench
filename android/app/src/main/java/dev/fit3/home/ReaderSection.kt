@@ -183,12 +183,11 @@ class ReaderSection(private val act: Activity, private val ui: Ui, private val h
         return BandUiJobs.begin("Band apps", busy)
     }
 
-    private fun onUi(f: () -> Unit) = act.runOnUiThread { if (!act.isDestroyed) f() }
+    /** Runs even when the Activity is gone (rotation, dark mode): [BandUiJobs] outlives it, and a job that is never finished would keep every band action refused. */
+    private fun onUi(f: () -> Unit) = act.runOnUiThread(f)
     private fun fail(e: Throwable) { android.util.Log.w("Reader", "job failed: ${e.javaClass.simpleName}: ${e.message}", e); onUi { BandUiJobs.finish(if (e is IOException && e !is BandFiles.BandException) (e.message ?: "Failed") else host.errorText(e), true, true) } }
-    private fun run(block: () -> Unit) {
-        try { Execution.worker.execute { try { block() } catch (e: Throwable) { fail(e) } } }
-        catch (_: java.util.concurrent.RejectedExecutionException) { BandUiJobs.finish(act.getString(R.string.busy), true) }
-    }
+    /** On its own thread, not [Execution.worker]: an upload takes minutes and Home commands need that worker. [start] allows one job at a time. */
+    private fun run(block: () -> Unit) { Thread({ try { block() } catch (e: Throwable) { fail(e) } }, "reader-job").start() }
 
     private fun readLibrary() {
         if (!start("Reading the Reader documents…")) return
@@ -228,14 +227,22 @@ class ReaderSection(private val act: Activity, private val ui: Ui, private val h
             val confirmed = plan.evict.map { it.gen }.toSet()
             if (confirmed.isEmpty()) { transfer(doc, q, confirmed, pages.note); return@run }
             onUi {
+                val cancelled = "Cancelled. Nothing was sent."
+                if (act.isFinishing || act.isDestroyed) { BandUiJobs.finish(cancelled); return@onUi }
+                var answered = false
                 AppDialog.Builder(act).setTitle("Replace documents?").setCancelable(false)
                     .setView(ui.column().apply {
+                        // The dialog goes away with its Activity without a button press: that is a "no".
+                        addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                            override fun onViewAttachedToWindow(v: View) {}
+                            override fun onViewDetachedFromWindow(v: View) { if (!answered) { answered = true; BandUiJobs.finish(cancelled) } }
+                        })
                         addView(ui.muted("Not enough room under the ${ReaderSync.mb(q)} limit. These will be removed:"))
                         plan.evict.forEach { addView(scrolling(ui.text(it.title, 16f)).apply { setPadding(0, ui.dp(8), 0, 0) }) }
                         addView(ui.muted("To send:").apply { setPadding(0, ui.dp(14), 0, 0) }); addView(scrolling(ui.text(doc.title, 16f))); addView(ui.muted(summary))
                     })
-                    .setPositiveButton("Replace") { _, _ -> run { transfer(doc, q, confirmed, pages.note) } }
-                    .setNegativeButton(R.string.cancel) { _, _ -> BandUiJobs.finish("Cancelled. Nothing was sent.", false) }.show()
+                    .setPositiveButton("Replace") { _, _ -> answered = true; run { transfer(doc, q, confirmed, pages.note) } }
+                    .setNegativeButton(R.string.cancel) { _, _ -> answered = true; BandUiJobs.finish(cancelled) }.show()
             }
         }
     }

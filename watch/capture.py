@@ -112,7 +112,7 @@ for b in buttons:
     assert (coords(name_label)[3] - coords(name_label)[1] + 1) < 32 * lines, ("unexpected wrap", labels(b), coords(name_label))
     # the name and the result line share the lower half of the circle: a result replaces the name (home_render), so they overlap by design
     layout.append({"text": labels(b)[0], "button": coords(b)})
-for LONGEST in ("No phone", "No reply"):   # the widest result texts must fit the line without wrapping
+for LONGEST in ("No phone", "No reply", "Phone OK", "No result"):   # the widest result texts must fit the line without wrapping
   for b in buttons:
     line_label = children(e, b)[2]
     e.call(A["label_set_text"] if "label_set_text" in A else 0x2c28e98c, line_label, e.put_cstr(LONGEST))
@@ -192,6 +192,21 @@ answer("Office", 5); pump(500); assert line("Office") == ["Accepted"] and line("
 answer("Porch", 3); answer("Kitchen", 5); pump(500); assert line("Porch") == ["Failed"] and line("Kitchen") == ["Accepted"], shown()
 shot(app, "watch-controls-failed.png")
 pump(900); press("Pool"); pump(15_100); assert line("Pool") == ["No reply"], shown()
+# 4b. The interim status 7 (the phone has it), then the outcome; and an interim with no outcome.
+pump(900); press("Pool"); answer("Pool", 7); pump(500); assert line("Pool") == ["Phone OK"], shown()
+shot(app, "watch-controls-phone.png")
+# The result line clips or scrolls instead of wrapping, so the drawn text must keep clear of the label's left and right edges.
+def line_fits(name, picture):
+    from PIL import Image
+    x1, y1, x2, y2 = coords(children(e, BY_NAME[name])[2])
+    px = Image.open(output / picture).convert("L")
+    ink = [x for x in range(x1, x2 + 1) if any(px.getpixel((x, y)) > 70 for y in range(max(0, y1), min(px.height - 1, y2) + 1))]
+    assert ink and ink[0] > x1 + 1 and ink[-1] < x2 - 1, ("result text cut off", name, picture, (x1, x2), ink[:1], ink[-1:])
+line_fits("Pool", "watch-controls-phone.png")
+waiting = len(s.sent); pump(900); press("Pool"); assert len(s.sent) == waiting and line("Pool") == ["Phone OK"], shown()   # still waiting: no second send
+answer("Pool", 5); pump(500); assert line("Pool") == ["Accepted"], shown()
+pump(900); press("Pool"); answer("Pool", 7); pump(500); pump(15_100); assert line("Pool") == ["No result"], shown()
+shot(app, "watch-controls-noresult.png"); line_fits("Pool", "watch-controls-noresult.png")
 sent_count = len(s.sent); pump(1000); assert len(s.sent) == sent_count, "no automatic retry"
 # 5. Link drops again: no send, "No phone", the command id does not move.
 s.linked = 0; pump(900); press("Bedroom"); assert len(s.sent) == sent_count and line("Bedroom") == ["No phone"], shown()

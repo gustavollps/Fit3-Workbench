@@ -43,6 +43,7 @@ class ProtocolTest {
         assertEquals(listOf(1, 3), t.takeLast(2).map { it.toInt() and 0xFF })
         assertTrue((t[14].toInt() and 0xFF) in 1..255)       // never 0 after wrapping
         val notice = java.io.File("../../watch/notice.h").takeIf { it.exists() } ?: java.io.File("../watch/notice.h")
+        assertTrue(java.io.File(notice.parentFile, "control.h").readText().contains("#define HC_PHONE ${Protocol.PHONE}u"))
         assertTrue(notice.readText().contains("#define NT_RESULT_PATH \"${BandResult.PATH}\""))
     }
 

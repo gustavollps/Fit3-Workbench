@@ -7,6 +7,8 @@ object Protocol {
     const val GET = 2
     const val TRIGGER = 3
     const val ACCEPTED = 5
+    /** Interim, only in the band's status file: the phone has the command, the outcome follows (watch/control.h HC_PHONE). */
+    const val PHONE = 7
     fun validate(c: Command) {
         require(c.type == SET || c.type == GET || c.type == TRIGGER)
         require(c.device in 1..24 && c.value in 0..1 && c.request in 1..65535)

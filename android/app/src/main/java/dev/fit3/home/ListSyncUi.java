@@ -40,7 +40,7 @@ final class ListSyncUi {
         manual=true;SyncRunner.INSTANCE.request(activity,null);style();
     }
     View newButton(){
-        stopSpin();button=new ImageButton(activity);button.setImageResource(R.drawable.ic_nav_sync);button.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        stopSpin();button=new ImageButton(activity);button.setImageResource(R.drawable.ic_sync);button.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         button.setMinimumWidth(ListUi.dp(activity,44));button.setMinimumHeight(ListUi.dp(activity,44));button.setPadding(ListUi.dp(activity,10),ListUi.dp(activity,10),ListUi.dp(activity,10),ListUi.dp(activity,10));button.setOnClickListener(v->{
             SyncStatus last=SyncRunner.INSTANCE.getStatus();
             if(!SyncRunner.INSTANCE.isRunning() && last!=null && last.getState()==SyncPhase.ERROR){
